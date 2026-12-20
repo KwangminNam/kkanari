@@ -53,7 +53,7 @@ kkanari revert            # 전환한 뒤에 문제를 발견했을 때 직전 s
 
 **아직 확인하지 않은 것**: Sentry 지표 공급자, GitHub Actions 워크플로, 실제 브라우저(뒤로 가기 캐시, 모바일 Safari), 순수 Vite·Next.js static export 밖의 프레임워크
 
-로컬 테스트 293개 통과.
+로컬 테스트 299개 통과.
 
 ## 빠른 시작 (새 프로젝트)
 
@@ -63,10 +63,20 @@ kkanari revert            # 전환한 뒤에 문제를 발견했을 때 직전 s
 
 ### 0. 준비물
 
-- Node 20 이상, npm
-- AWS CLI v2와 자격증명 (`aws sts get-caller-identity`가 성공해야 한다)
-- CloudFormation, S3, CloudFront, IAM 리소스를 만들 수 있는 권한 (처음 한 번만. 이후 배포는 훨씬 좁은 권한으로 된다)
-- 앱이 git 저장소여야 한다. 릴리스 ID가 커밋 해시 7자리다 (git이 없으면 `--release <id>`로 직접 준다)
+**꼭 필요한 것**
+
+- Node 20 이상
+- AWS 자격증명. AWS SDK가 읽을 수 있으면 된다 (`aws configure`, `AWS_PROFILE`, SSO, 환경변수 등)
+- pnpm: kkanari를 소스에서 빌드할 때만 필요하다. npm에 올라가면 필요 없어진다
+
+**처음 한 번만**
+
+- 인프라를 만들 권한 (CloudFormation, S3, CloudFront, IAM). 이후 배포·롤백은 훨씬 좁은 권한으로 된다. 팀이라면 3단계만 인프라 담당자가 해도 된다
+
+**있으면 편한 것**
+
+- AWS CLI v2: 3단계(스택 생성)와 사이트 주소 확인에 쓴다. 없으면 CloudFormation 콘솔에서 템플릿 파일을 올려도 된다
+- git: 있으면 릴리스 이름이 커밋 해시(`7adc3a8`)가 되어 알아보기 쉽다. 커밋하지 않은 변경이 있으면 `7adc3a8-3f2a1c`처럼 뒤에 지문이 붙고, git이 없으면 배포 시각(`r20261220-213455`)이 이름이 된다
 
 ### 1. kkanari 설치 (소스에서)
 
@@ -149,11 +159,10 @@ Vite가 아니면 빌드 도구의 자산 경로 설정(webpack `publicPath` 등
 ### 6. 첫 배포 (약 5초, 사이트 반영 약 10초)
 
 ```bash
-git add -A && git commit -m "kkanari 추가"
 npx kkanari deploy
 ```
 
-첫 릴리스는 비교할 stable이 없어 **바로 stable**이 된다. 주소는 스택 출력의 `DistributionDomainName`이다.
+커밋하지 않아도 배포된다. 첫 릴리스는 비교할 stable이 없어 **바로 stable**이 된다. 주소는 스택 출력의 `DistributionDomainName`이다.
 
 ```bash
 aws cloudformation describe-stacks --stack-name my-shop-canary --region ap-northeast-2 \
@@ -163,7 +172,7 @@ aws cloudformation describe-stacks --stack-name my-shop-canary --region ap-north
 
 ### 7. 두 번째 배포: 카나리
 
-코드를 고치고 커밋한 뒤 다시 배포하면 이번에는 **방문자 5%에게만** 나간다.
+코드를 고치고 다시 배포하면 이번에는 **방문자 5%에게만** 나간다.
 
 ```bash
 npx kkanari deploy

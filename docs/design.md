@@ -381,7 +381,7 @@ KVS를 먼저 쓴다. 실제 사용자에게 영향을 주는 쪽이 진실의 �
 
 ### `deploy`의 단계
 
-1. 릴리스 ID 결정 (`--release`, `build.releaseId`, 기본은 git 짧은 해시).
+1. 릴리스 ID 결정. `--release` → `build.releaseId` → git 짧은 해시. 저장소에 커밋하지 않은 변경이 있으면 그 변경의 지문을 붙이고(`<해시>-<6자리>`), git이 없으면 배포 시각(`r<날짜>-<시각>`). 빌드 결과의 자산 주소에 ID가 들어가므로 빌드 **전에** 정한다.
 2. **빌드 전에** 지금 배포할 수 있는 상태인지 확인. 진행 중인 canary가 있으면 종료 코드 3 (`--replace`로 교체).
 3. `KKANARI_BASE=/<prefix>/<id>/ KKANARI_RELEASE=<id>`로 빌드.
 4. 검사: `index.html`이 있는가, HTML의 스크립트·스타일 주소가 `/<prefix>/<id>/`로 시작하는가. 아니면 종료 코드 2.

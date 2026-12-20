@@ -55,7 +55,7 @@ Testing on real AWS found five bugs that the local test suite missed. All five a
 
 **Not verified yet**: the Sentry metric provider, the GitHub Actions workflows, real browsers (back/forward cache, mobile Safari), frameworks other than plain Vite and Next.js static export.
 
-293 local tests pass.
+299 local tests pass.
 
 ## Quick start (new project)
 
@@ -65,10 +65,20 @@ If your app already runs on S3 + CloudFront, follow [docs/adoption.md](docs/adop
 
 ### 0. Prerequisites
 
-- Node 20+ and npm
-- AWS CLI v2 with credentials (`aws sts get-caller-identity` must succeed)
-- Permission to create CloudFormation, S3, CloudFront and IAM resources. You need this once; day-to-day deploys need much narrower permissions
-- Your app must be a git repository, because the release ID is the 7-character commit hash. Without git, pass `--release <id>`
+**Required**
+
+- Node 20+
+- AWS credentials that the AWS SDK can read (`aws configure`, `AWS_PROFILE`, SSO, environment variables, …)
+- pnpm, only for building kkanari from source. You won't need it once kkanari is on npm
+
+**Once, for the initial setup**
+
+- Permission to create the infrastructure (CloudFormation, S3, CloudFront, IAM). Day-to-day deploys and rollbacks need much narrower permissions. On a team, an infra owner can do step 3 alone
+
+**Nice to have**
+
+- AWS CLI v2, used for step 3 (creating the stack) and for looking up the site address. Without it, upload the template file in the CloudFormation console instead
+- git. With git, release names are commit hashes (`7adc3a8`), which are easy to recognize. Uncommitted changes add a fingerprint (`7adc3a8-3f2a1c`). Without git, the deploy time becomes the name (`r20261220-213455`)
 
 ### 1. Install kkanari (from source)
 
@@ -151,11 +161,10 @@ Not using Vite? Set your build tool's asset base path (for example webpack `publ
 ### 6. First deploy (about 5 s; live on the site in about 10 s)
 
 ```bash
-git add -A && git commit -m "add kkanari"
 npx kkanari deploy
 ```
 
-The first release becomes **stable right away**, because there is no earlier release to compare it with. Your site's address is the stack output `DistributionDomainName`:
+You don't need to commit first. The first release becomes **stable right away**, because there is no earlier release to compare it with. Your site's address is the stack output `DistributionDomainName`:
 
 ```bash
 aws cloudformation describe-stacks --stack-name my-shop-canary --region ap-northeast-2 \
@@ -165,7 +174,7 @@ aws cloudformation describe-stacks --stack-name my-shop-canary --region ap-north
 
 ### 7. Second deploy: a canary
 
-Change something, commit, and deploy again. This time the new release goes to **only 5% of visitors**.
+Change something and deploy again. This time the new release goes to **only 5% of visitors**.
 
 ```bash
 npx kkanari deploy

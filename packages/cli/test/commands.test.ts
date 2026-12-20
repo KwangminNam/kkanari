@@ -1,7 +1,9 @@
-import { rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { deploy } from '../src/commands/deploy.js'
+import { deploy, resolveReleaseId } from '../src/commands/deploy.js'
 import { collectFiles, globToRegExp, verifyOutput } from '../src/commands/files.js'
 import { list, prune } from '../src/commands/releases.js'
 import { runAction } from '../src/commands/run.js'
@@ -127,7 +129,10 @@ describe('배포 (D)', () => {
     for (const release of ['Has_Upper', '../x', 'a'.repeat(33), '_stable', '']) {
       const r = await deploy(ctx, { cwd: '/tmp', skipBuild: true, release })
       expect(r.ok, release).toBe(false)
-      if (!r.ok) expect(r.exitCode, release).toBe(2)
+      if (!r.ok) {
+        expect(r.exitCode, release).toBe(2)
+        expect(r.message, release).toContain('쓸 수 없다')
+      }
     }
   })
   it('D-10 첫 배포는 바로 stable이 되고 미러도 만든다', async () => {
@@ -169,6 +174,95 @@ describe('배포 (D)', () => {
     ok(await deploy(ctx, { cwd, skipBuild: true, release: 'pr-42', preview: true }))
     expect(ctx.store.state).toEqual({ ...idle, previews: ['pr-42'] })
     expect(ctx.storage.rollout?.phase ?? 'idle').toBe('idle')
+  })
+})
+
+describe('릴리스 ID 정하기', () => {
+  const g = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, stdio: 'pipe' }).toString().trim()
+  /** 커밋 하나가 있는 git 저장소 + 빌드 결과 폴더 */
+  function repo(): { cwd: string; head: string } {
+    const { cwd } = makeDist(CANARY)
+    writeFileSync(join(cwd, '.gitignore'), 'node_modules\n')
+    writeFileSync(join(cwd, 'app.ts'), 'export const v = 1\n')
+    g(cwd, 'init', '-q')
+    g(cwd, 'add', '-A')
+    g(cwd, 'commit', '-qm', 'v1')
+    return { cwd, head: g(cwd, 'rev-parse', '--short=7', 'HEAD') }
+  }
+
+  it('깨끗한 저장소면 커밋 해시 7자리', async () => {
+    const ctx = makeCtx()
+    const { cwd, head } = repo()
+    expect(await resolveReleaseId(ctx, { cwd })).toEqual({ id: head, note: null })
+  })
+  it('커밋하지 않은 변경이 있으면 지문을 붙이고, 같은 변경이면 같은 ID', async () => {
+    const ctx = makeCtx()
+    const { cwd, head } = repo()
+    writeFileSync(join(cwd, 'app.ts'), 'export const v = 2\n')
+    const a = await resolveReleaseId(ctx, { cwd })
+    expect(a.id).toMatch(new RegExp(`^${head}-[0-9a-f]{6}$`))
+    expect(a.note).toContain('커밋하지 않은 변경')
+    expect((await resolveReleaseId(ctx, { cwd })).id).toBe(a.id)
+
+    // 변경이 다르면 ID도 다르다 (추적하지 않는 새 파일 포함)
+    writeFileSync(join(cwd, 'new.ts'), 'x')
+    const b = await resolveReleaseId(ctx, { cwd })
+    expect(b.id).not.toBe(a.id)
+    writeFileSync(join(cwd, 'new.ts'), 'y')
+    expect((await resolveReleaseId(ctx, { cwd })).id).not.toBe(b.id)
+  })
+  it('모노레포: 앱 폴더 밖(다른 패키지)만 바뀌어도 변경으로 본다', async () => {
+    const ctx = makeCtx()
+    const root = mkdtempSync(join(tmpdir(), 'kkanari-mono-'))
+    execFileSync('mkdir', ['-p', join(root, 'apps/web/dist'), join(root, 'packages/ui')])
+    writeFileSync(join(root, 'packages/ui/button.ts'), 'export const b = 1\n')
+    writeFileSync(join(root, 'apps/web/main.ts'), 'import "../../packages/ui/button"\n')
+    g(root, 'init', '-q')
+    g(root, 'add', '-A')
+    g(root, 'commit', '-qm', 'v1')
+    const app = join(root, 'apps/web')
+    const head = g(root, 'rev-parse', '--short=7', 'HEAD')
+    expect((await resolveReleaseId(ctx, { cwd: app })).id).toBe(head)
+
+    writeFileSync(join(root, 'packages/ui/button.ts'), 'export const b = 2\n')
+    expect((await resolveReleaseId(ctx, { cwd: app })).id).toMatch(new RegExp(`^${head}-[0-9a-f]{6}$`))
+    // 앱의 빌드 결과 폴더만 바뀐 것은 여전히 깨끗하다
+    g(root, 'checkout', '-q', '--', '.')
+    writeFileSync(join(app, 'dist/index.html'), 'x')
+    expect((await resolveReleaseId(ctx, { cwd: app })).id).toBe(head)
+  })
+  it('빌드 결과 폴더의 변화는 변경으로 치지 않는다', async () => {
+    const ctx = makeCtx()
+    const { cwd, head } = repo()
+    writeFileSync(join(cwd, 'dist', 'index.html'), '<p>새로 빌드됨</p>')
+    writeFileSync(join(cwd, 'dist', 'extra.js'), '1')
+    expect((await resolveReleaseId(ctx, { cwd })).id).toBe(head)
+  })
+  it('git이 없거나 커밋이 없으면 시각으로 정한다', async () => {
+    const ctx = makeCtx()
+    const plain = mkdtempSync(join(tmpdir(), 'kkanari-nogit-'))
+    const r = await resolveReleaseId(ctx, { cwd: plain })
+    expect(r.id).toBe('r20261220-010000')
+    expect(r.note).toContain('시각')
+    g(plain, 'init', '-q')
+    expect((await resolveReleaseId(ctx, { cwd: plain })).id).toBe('r20261220-010000')
+  })
+  it('고치고 커밋하지 않은 채 두 번 배포해도 된다 (예전에는 같은 ID로 거절됐다)', async () => {
+    // 실제 빌드처럼 KKANARI_BASE로 자산 주소를 만든다
+    const command =
+      'mkdir -p dist/assets && printf \'<script type="module" src="%sassets/main.js"></script>\' "$KKANARI_BASE" > dist/index.html && cp app.ts dist/assets/main.js'
+    const ctx = makeCtx({ releases: [STABLE], config: { build: { command, outDir: 'dist' } } })
+    const { cwd, head } = repo()
+    ok(await deploy(ctx, { cwd }))
+    expect(ctx.store.state?.canary).toBe(head)
+    ok(await runAction(ctx, { type: 'rollback', reason: '고친다' }))
+
+    writeFileSync(join(cwd, 'app.ts'), 'export const v = 2\n')
+    const second = ok(await deploy(ctx, { cwd }))
+    expect(second.release).toMatch(new RegExp(`^${head}-[0-9a-f]{6}$`))
+    expect(ctx.store.state?.canary).toBe(second.release)
+    expect(ctx.log.lines.join('\n')).toContain('커밋하지 않은 변경')
   })
 })
 

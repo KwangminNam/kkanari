@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { isReleaseId } from '@kkanari/edge'
@@ -34,16 +35,64 @@ export interface DeployResult {
 
 async function git(cwd: string, ...args: string[]): Promise<string | undefined> {
   try {
-    return (await exec('git', args, { cwd })).stdout.trim() || undefined
+    return (await exec('git', args, { cwd, maxBuffer: 256 * 1024 * 1024 })).stdout.trim() || undefined
   } catch {
     return undefined
   }
 }
 
-async function resolveReleaseId(ctx: Ctx, args: DeployArgs): Promise<string | null> {
-  if (args.release) return args.release
-  if (ctx.config.build.releaseId) return String(await ctx.config.build.releaseId())
-  return (await git(args.cwd, 'rev-parse', '--short=7', 'HEAD')) ?? null
+export interface ReleaseIdChoice {
+  id: string
+  /** 사람에게 알려 줄 것. 없으면 null */
+  note: string | null
+}
+
+/**
+ * 릴리스 ID를 정한다. 빌드 결과 안의 자산 주소에 ID가 들어가므로 **빌드 전에** 정해야 한다.
+ *
+ * 1. --release, build.releaseId가 있으면 그것
+ * 2. git: 커밋 해시 7자리. 저장소 어디든 커밋하지 않은 변경이 있으면 그 변경의 지문을 붙인다(`<해시>-<6자리>`).
+ *    같은 해시로 다른 내용을 올리면 거절되므로(릴리스는 불변이다), 고치고 바로 배포해도 되게 한다.
+ *    같은 변경 상태로 다시 배포하면 같은 ID가 나와 올린 파일을 건너뛴다.
+ * 3. git이 없거나 커밋이 하나도 없으면: 시각 (`r20261220-213455`)
+ */
+export async function resolveReleaseId(
+  ctx: Pick<Ctx, 'config' | 'clock'>,
+  args: Pick<DeployArgs, 'release' | 'cwd'>,
+): Promise<ReleaseIdChoice> {
+  if (args.release !== undefined) return { id: args.release, note: null }
+  if (ctx.config.build.releaseId) return { id: String(await ctx.config.build.releaseId()), note: null }
+
+  const head = await git(args.cwd, 'rev-parse', '--short=7', 'HEAD')
+  if (!head) {
+    const t = ctx.clock.now().toISOString()
+    const id = `r${t.slice(0, 10).replace(/-/g, '')}-${t.slice(11, 19).replace(/:/g, '')}`
+    return { id, note: `git 커밋이 없어 시각으로 릴리스 ID(${id})를 정했다` }
+  }
+
+  // 저장소 전체를 본다. 모노레포에서 앱이 쓰는 다른 패키지만 고쳐도 빌드 결과가 바뀐다.
+  // 빌드 결과 폴더는 지난 빌드의 흔적이라 변경으로 치지 않는다 (경로는 설정 파일 폴더 기준)
+  const scope = ['--', ':/', `:(exclude)${ctx.config.build.outDir}`]
+  const status = await git(args.cwd, 'status', '--porcelain', ...scope)
+  if (!status) return { id: head, note: null }
+
+  const hash = createHash('sha256')
+  hash.update((await git(args.cwd, 'diff', 'HEAD', '--binary', ...scope)) ?? '')
+  const untracked = ((await git(args.cwd, 'ls-files', '--others', '--exclude-standard', '--full-name', '-z', ...scope)) ?? '')
+    .split('\0')
+    .filter(Boolean)
+    .sort()
+  const top = (await git(args.cwd, 'rev-parse', '--show-toplevel')) ?? args.cwd
+  for (const file of untracked) {
+    hash.update(`\0${file}\0`)
+    try {
+      hash.update(await readFile(resolve(top, file)))
+    } catch {
+      // 그새 지워졌다
+    }
+  }
+  const id = `${head}-${hash.digest('hex').slice(0, 6)}`
+  return { id, note: `커밋하지 않은 변경이 있어 릴리스 ID를 ${id}로 정했다 (커밋하면 ${head} 같은 해시만 쓴다)` }
 }
 
 function runBuild(command: string, cwd: string, env: Record<string, string>): Promise<number> {
@@ -57,10 +106,9 @@ function runBuild(command: string, cwd: string, env: Record<string, string>): Pr
 /** 빌드 → 검사 → 업로드 → 카나리 시작 */
 export async function deploy(ctx: Ctx, args: DeployArgs): Promise<CommandResult<DeployResult>> {
   const { config } = ctx
-  const release = await resolveReleaseId(ctx, args)
-  if (!release) {
-    return { ok: false, exitCode: 2, message: '릴리스 ID를 정하지 못했다. git 저장소가 아니면 --release <id>를 준다' }
-  }
+  const chosen = await resolveReleaseId(ctx, args)
+  const release = chosen.id
+  if (chosen.note) ctx.log.info(chosen.note)
   if (!isReleaseId(release)) {
     return { ok: false, exitCode: 2, message: `릴리스 ID '${release}'는 쓸 수 없다. 영문 소문자·숫자·- 32자 이내, 첫 글자는 영문 소문자나 숫자` }
   }
