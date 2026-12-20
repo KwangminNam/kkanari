@@ -294,6 +294,7 @@ module.exports = withCanary({ output: 'export' })
 | [docs/poc-checklist.md](docs/poc-checklist.md) | 실제 AWS 실측 결과와 남은 확인 항목 |
 | [docs/metrics.md](docs/metrics.md) | 자동 롤백용 지표 연결: CloudWatch, Sentry, Datadog, HTTP, 직접 짠 코드 |
 | [docs/security.md](docs/security.md) | 자격증명, 밖으로 나가는 요청, 저장하는 것, 권한, 방문자 쪽 보안 |
+| [docs/roadmap.md](docs/roadmap.md) | 앞으로 할 일 |
 | [docs/archive/design-v1.md](docs/archive/design-v1.md) | 원본 설계 문서. 배경, 레퍼런스, 차별점, 테스트 케이스 목록 |
 | [infra/terraform/README.md](infra/terraform/README.md) | Terraform 모듈 |
 

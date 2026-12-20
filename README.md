@@ -298,6 +298,7 @@ The documentation is currently written in Korean.
 | [docs/poc-checklist.md](docs/poc-checklist.md) | real-AWS test results and what is still unverified |
 | [docs/metrics.md](docs/metrics.md) | metrics for automatic rollback: CloudWatch, Sentry, Datadog, HTTP, custom |
 | [docs/security.md](docs/security.md) | credentials, outbound requests, stored data, permissions, visitor-side security |
+| [docs/roadmap.md](docs/roadmap.md) | what comes next |
 | [infra/terraform/README.md](infra/terraform/README.md) | Terraform module |
 
 ## Development
