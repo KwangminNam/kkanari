@@ -327,7 +327,8 @@ describe('tick 판단 decide (T)', () => {
     expect(decide(at(5), progressing(0), { status: 'disabled' }, config, after(29)).action).toBeNull()
   })
   it('T-02 대기 시간이 지나면 다음 단계', () => {
-    expect(decide(at(5), progressing(0), { status: 'disabled' }, config, after(30)).action).toEqual({ type: 'advance', toStep: 1 })
+    // guard가 없으면 올리되, 오류율을 보지 않았다는 표시를 붙인다
+    expect(decide(at(5), progressing(0), { status: 'disabled' }, config, after(30)).action).toEqual({ type: 'advance', toStep: 1, unguarded: true })
     expect(decide(at(5), progressing(0), pass, guarded, after(31)).action).toEqual({ type: 'advance', toStep: 1 })
   })
   it('T-03 다음 단계가 approval이면 승인을 요청한다', () => {
@@ -358,7 +359,7 @@ describe('tick 판단 decide (T)', () => {
     expect(decide(at(40), progressing(null), { status: 'disabled' }, config, after(600)).action).toBeNull()
   })
   it('T-16 많이 늦게 실행돼도 한 단계만', () => {
-    expect(decide(at(5), progressing(0), { status: 'disabled' }, config, after(24 * 60)).action).toEqual({ type: 'advance', toStep: 1 })
+    expect(decide(at(5), progressing(0), { status: 'disabled' }, config, after(24 * 60)).action).toEqual({ type: 'advance', toStep: 1, unguarded: true })
   })
   it('T-19 canary가 없으면 아무것도 하지 않는다', () => {
     expect(decide(idle, emptyRollout(), fail, guarded, after(1)).action).toBeNull()

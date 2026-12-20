@@ -5,6 +5,7 @@ import { extractOptions } from '@kkanari/edge'
 import { buildTemplate, resourceName } from '../aws/cloudformation.js'
 import { validateConfig } from '../core/config.js'
 import type { CliEnv, ExtraCommand } from './extra.js'
+import { resolveMetrics, type EnvVar, type MetricsSetup } from './init-metrics.js'
 
 /** `kkanari link`가 채우기 전까지 설정 파일에 들어 있는 자리 표시 값 */
 export const PLACEHOLDER_KVS_ARN = 'arn:aws:cloudfront::000000000000:key-value-store/REPLACE_ME'
@@ -16,13 +17,15 @@ type PackageManager = 'pnpm' | 'yarn' | 'npm'
 const CONFIG_FILE = 'kkanari.config.ts'
 const STACK_FILE = 'kkanari-stack.json'
 const WORKFLOW_DIR = '.github/workflows'
-const VALUE_FLAGS = ['app', 'region', 'bucket', 'framework', 'github'] as const
+const VALUE_FLAGS = ['app', 'region', 'bucket', 'framework', 'github', 'metrics', 'sentry-org', 'sentry-project', 'datadog-app-id', 'datadog-site', 'cw-namespace', 'metrics-url'] as const
 
 const USAGE =
-  '사용법: kkanari init [--app <이름>] [--region <리전>] [--bucket <버킷>] [--framework vite|next] [--github <org/repo>] [--with-distribution] [--print] [--force]'
+  '사용법: kkanari init [--app <이름>] [--region <리전>] [--bucket <버킷>] [--framework vite|next] [--github <org/repo>]\n' +
+  '                    [--metrics sentry|datadog-rum|cloudwatch|http|none] [--with-distribution] [--print] [--force]'
 
 /**
- * 새 프로젝트에 필요한 파일을 만든다. 묻지 않고 플래그로만 받는다.
+ * 새 프로젝트에 필요한 파일을 만든다.
+ * 오류 수집 도구만 묻는다(물을 수 있을 때). 나머지는 플래그와 package.json에서 정한다.
  *
  *   kkanari.config.ts, kkanari-stack.json(CloudFormation), .github/workflows/canary-{deploy,control,tick}.yml
  *
@@ -84,12 +87,17 @@ export const init: ExtraCommand = async (env: CliEnv) => {
     return 0
   }
 
+  const pkg = readJson(join(env.cwd, 'package.json'))
+  const deps = { ...(pkg?.dependencies as object | undefined), ...(pkg?.devDependencies as object | undefined) }
+  const metrics = await resolveMetrics(env, { app, deps })
+  if ('error' in metrics) return fail(metrics.error)
+
   const files: [string, string][] = [
-    [CONFIG_FILE, configFile({ app, region, bucket, framework, pm })],
+    [CONFIG_FILE, configFile({ app, region, bucket, framework, pm, metrics })],
     [STACK_FILE, JSON.stringify(template, null, 2) + '\n'],
     [`${WORKFLOW_DIR}/kkanari-deploy.yml`, deployWorkflow(env.cwd, pm, region)],
     [`${WORKFLOW_DIR}/kkanari-control.yml`, controlWorkflow(env.cwd, pm, region)],
-    [`${WORKFLOW_DIR}/kkanari-tick.yml`, tickWorkflow(env.cwd, pm, region)],
+    [`${WORKFLOW_DIR}/kkanari-tick.yml`, tickWorkflow(env.cwd, pm, region, metrics.envVars)],
   ]
   const written: string[] = []
   const skipped: string[] = []
@@ -107,12 +115,23 @@ export const init: ExtraCommand = async (env: CliEnv) => {
   }
 
   if (env.json) {
-    env.result({ ok: true, written, skipped, ...(env.dryRun ? { dryRun: true } : {}) })
+    env.result({
+      ok: true,
+      written,
+      skipped,
+      metrics: { choice: metrics.choice, how: metrics.how, envVars: metrics.envVars.map((v) => v.name), placeholders: metrics.placeholders },
+      ...(env.dryRun ? { dryRun: true } : {}),
+    })
     return 0
   }
 
   for (const path of written) env.out(`${env.dryRun ? '만들 파일' : '만듦'}    ${path}`)
   for (const path of skipped) env.out(`건너뜀  ${path} (이미 있다. 덮어쓰려면 --force)`)
+  const how = { flag: '--metrics', asked: '고름', detected: 'package.json에서 찾음', default: '찾지 못함' }[metrics.how]
+  env.out(`오류 수집 도구: ${metrics.choice === 'none' ? '안 씀 — 비율을 올릴 때마다 사람이 승인한다' : metrics.choice} (${how})`)
+  if (skipped.includes(CONFIG_FILE)) env.out('  설정 파일을 건너뛰어 이 선택은 반영되지 않았다')
+  for (const p of metrics.placeholders) env.out(`  아직 채우지 않은 값: ${p} — ${CONFIG_FILE}에서 채운다`)
+  for (const n of metrics.notes) env.out(`  참고: ${n}`)
 
   const stack = `${app}-canary`
   const x = execPrefix(pm)
@@ -133,6 +152,7 @@ export const init: ExtraCommand = async (env: CliEnv) => {
         `     KKANARI_DEPLOY_ROLE, KKANARI_CONTROL_ROLE. 수동 제어 워크플로는 production 환경을 쓴다`
       : `GitHub 저장소 변수 KKANARI_DEPLOY_ROLE, KKANARI_CONTROL_ROLE에 역할 ARN을 넣는다\n` +
         `     역할까지 만들려면 --github <org/repo>로 다시 만든다`,
+    metricsStep(metrics),
     `첫 배포를 한다. 첫 릴리스는 바로 stable이 된다\n     ${x} kkanari deploy`,
   ].filter((s): s is string => s !== null)
 
@@ -186,7 +206,7 @@ function routingSettings(framework: Framework): { mode: 'spa' } | { mode: 'stati
   return framework === 'next' ? { mode: 'static', trailingSlash: false } : { mode: 'spa' }
 }
 
-function configFile(o: { app: string; region: string; bucket: string; framework: Framework; pm: PackageManager }): string {
+function configFile(o: { app: string; region: string; bucket: string; framework: Framework; pm: PackageManager; metrics: MetricsSetup }): string {
   const build = buildSettings(o.framework, o.pm)
   const routing =
     o.framework === 'next'
@@ -220,26 +240,7 @@ export default defineConfig({
   // routing·sticky는 엣지 함수(${STACK_FILE})에도 박힌다. 바꾸면 함수도 다시 배포해야 한다. \`kkanari doctor\`가 차이를 알려 준다
 ${routing}
 
-  // 단계별 진행. \`kkanari tick\`(예약 워크플로)이 시간을 보고 다음 단계로 올린다
-  rollout: {
-    steps: [
-      { weight: 5, pause: '30m' },
-      { weight: 25, pause: '1h' },
-      // 100%로 올리기 전에 \`kkanari approve\`를 기다린다
-      { weight: 100, approval: true },
-    ],
-  },
-
-  // 자동 롤백. canary의 오류율이 stable보다 눈에 띄게 높으면 되돌린다
-  // 토큰은 적지 않는다. 환경변수 SENTRY_AUTH_TOKEN으로 넘긴다
-  // guard: {
-  //   provider: { type: 'sentry', org: 'my-org', project: '${o.app}' },
-  //   rules: [
-  //     { metric: 'errorRate', compare: 'stable', maxIncrease: 0.5 },
-  //     { metric: 'newIssues', max: 0 },
-  //   ],
-  //   minSamples: 200,
-  // },
+${o.metrics.source}
 
   // notify: { slack: { webhookEnv: 'SLACK_WEBHOOK_URL' } },
 })
@@ -338,7 +339,7 @@ jobs:
     steps:
 ${setupSteps(cwd, pm, region, 'KKANARI_CONTROL_ROLE')}
       # 입력값은 환경변수로만 넘긴다. 명령줄에 바로 끼워 넣으면 스크립트 주입이 된다
-      - name: canary
+      - name: kkanari
         env:
           ACTION: \${{ inputs.action }}
           PERCENT: \${{ inputs.percent }}
@@ -364,11 +365,14 @@ ${setupSteps(cwd, pm, region, 'KKANARI_CONTROL_ROLE')}
               echo "모르는 명령이다: $ACTION" >&2; exit 2
               ;;
           esac
-          ${execPrefix(pm)} canary "\${args[@]}"
+          ${execPrefix(pm)} kkanari "\${args[@]}"
 `
 }
 
-function tickWorkflow(cwd: string, pm: PackageManager, region: string): string {
+function tickWorkflow(cwd: string, pm: PackageManager, region: string, envVars: EnvVar[]): string {
+  const env = envVars.length
+    ? `        # 지표 공급자의 키. 저장소 Secrets에 같은 이름으로 넣어 둔다\n        env:\n${envVars.map((v) => `          ${v.name}: \${{ secrets.${v.name} }}`).join('\n')}\n`
+    : ''
   return `# 5분마다 지표를 보고 한 단계 올리거나 롤백한다. 카나리가 없으면 아무것도 하지 않는다.
 # 자동 롤백이 일어나면 종료 코드 5로 끝나 작업이 실패로 표시된다. 일부러 그렇게 둔다.
 # 저장소 변수 KKANARI_CONTROL_ROLE에 제어 역할 ARN을 넣어 둔다.
@@ -392,8 +396,20 @@ jobs:
     steps:
 ${setupSteps(cwd, pm, region, 'KKANARI_CONTROL_ROLE')}
       - run: ${execPrefix(pm)} kkanari tick
-        # guard를 쓰면 지표 공급자의 토큰을 넘긴다
-        # env:
-        #   SENTRY_AUTH_TOKEN: \${{ secrets.SENTRY_AUTH_TOKEN }}
-`
+${env}`
+}
+
+/** 다음 순서 안내에 넣을 "오류 수집 도구 연결" 단계 */
+function metricsStep(m: MetricsSetup): string | null {
+  if (m.choice === 'none') {
+    return `비율은 사람이 올린다. 카나리 배포 뒤 확인하고 \`kkanari approve\`, 문제가 있으면 \`kkanari rollback\`\n     나중에 자동 롤백을 켜려면 docs/metrics.md를 본다`
+  }
+  const lines = ['오류 수집 도구에 릴리스 ID를 넘긴다 (자동 롤백에 필요)']
+  if (m.appSnippet) lines.push(...m.appSnippet.split('\n').map((l) => `       ${l}`))
+  if (m.envVars.length) {
+    lines.push('     tick·watch가 도는 곳(GitHub 저장소 Secrets, 로컬 환경변수)에 넣는다')
+    for (const v of m.envVars) lines.push(`       ${v.name}  ${v.description}`)
+  }
+  if (m.choice === 'cloudwatch') lines.push('     배포·제어 역할에는 CloudWatch 지표 읽기 권한이 이미 들어 있다')
+  return lines.join('\n')
 }

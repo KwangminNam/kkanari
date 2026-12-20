@@ -53,7 +53,7 @@ kkanari revert            # 전환한 뒤에 문제를 발견했을 때 직전 s
 
 **아직 확인하지 않은 것**: Sentry·Datadog 지표 공급자, GitHub Actions 워크플로, 실제 브라우저(뒤로 가기 캐시, 모바일 Safari), 순수 Vite·Next.js static export 밖의 프레임워크
 
-로컬 테스트 313개 통과.
+로컬 테스트 319개 통과.
 
 ## 빠른 시작 (새 프로젝트)
 
@@ -115,6 +115,11 @@ npx kkanari init --app my-shop --bucket my-shop-releases-<계정ID> --with-distr
 | `--with-distribution` | CloudFront 배포까지 새로 만든다 (새 프로젝트는 이것을 쓴다) |
 | `--region` | 버킷 리전. 기본값은 `AWS_REGION` 또는 `ap-northeast-2` |
 | `--github org/repo` | GitHub Actions용 배포·제어 IAM 역할까지 만든다. 계정에 GitHub OIDC 공급자가 이미 있어야 한다 |
+| `--metrics` | 자동 롤백에 쓸 오류 수집 도구: `sentry`, `datadog-rum`, `cloudwatch`, `http`, `none`. 생략하면 물어본다 |
+
+`init`은 **오류 수집 도구를 하나 물어본다.** `package.json`에서 Sentry·Datadog·CloudWatch RUM을 찾으면 그것을 기본값으로 보여 준다. 고른 도구에 맞춰 설정 파일의 `guard`를 채우고, 앱에 넣을 한 줄과 넣어야 할 비밀값을 알려 준다. 물을 수 없는 환경(CI 등)에서는 찾은 도구를, 못 찾으면 "안 씀"을 고른다.
+
+**"안 씀"이어도 된다.** 비율 조정, 미리 보기, 전환, 롤백은 모두 동작한다. 오류율을 자동으로 보지 않으므로 비율을 올릴 때마다 사람이 확인하고 `kkanari approve`하도록 설정된다.
 
 만들어지는 파일
 
@@ -207,7 +212,7 @@ next     25%
 
 ### 8. 자동 롤백 켜기 (선택)
 
-오류 수집 도구에 릴리스 ID를 넘기고, 설정 파일의 `guard`에 그 도구를 적는다.
+2단계에서 도구를 골랐다면 `guard`는 이미 채워져 있다. 앱에 릴리스 ID를 넘기는 한 줄만 넣는다. 나중에 켜려면 설정 파일의 `guard`에 도구를 적는다.
 
 | 도구 | 앱에서 | `guard.provider.type` |
 |---|---|---|

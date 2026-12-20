@@ -46,15 +46,16 @@ export type Action =
   | { type: 'preview-add'; release: string }
   | { type: 'preview-remove'; release: string }
   // 아래는 tick 전용
-  | { type: 'advance'; toStep: number }
+  /** unguarded: 오류율을 보지 않고 시간만으로 올린다 (guard 없음) */
+  | { type: 'advance'; toStep: number; unguarded?: boolean }
   | { type: 'request-approval'; nextStep: number }
   | { type: 'guard-status'; available: boolean; error?: string }
 
 export type NotifyEvent =
   | { type: 'deployed'; release: string; weight: number; stable: string | null }
-  | { type: 'weight-changed'; release: string; from: number; to: number; auto: boolean }
+  | { type: 'weight-changed'; release: string; from: number; to: number; auto: boolean; unguarded?: boolean }
   | { type: 'awaiting-approval'; release: string; nextWeight: number }
-  | { type: 'promoted'; release: string; previous: string | null }
+  | { type: 'promoted'; release: string; previous: string | null; unguarded?: boolean }
   | { type: 'rolled-back'; release: string; reason: string; auto: boolean }
   | { type: 'reverted'; release: string; from: string }
   | { type: 'paused'; release: string; reason: string; auto: boolean }
@@ -207,7 +208,7 @@ export function applyAction(
   }
 
   /** canary를 stable로 올린 결과 */
-  const promoted = (release: string, reason?: string): Outcome => {
+  const promoted = (release: string, reason?: string, unguarded = false): Outcome => {
     const previous = channel?.stable ?? null
     const next: ChannelState = {
       stable: release,
@@ -220,7 +221,7 @@ export function applyAction(
       next,
       { ...idleFields(rollout), previousStable: previous === release ? rollout.previousStable : previous },
       {
-        events: [{ type: 'promoted', release, previous }],
+        events: [{ type: 'promoted', release, previous, ...(unguarded ? { unguarded } : {}) }],
         requires: [release],
         history: { release, weight: 100, ...(reason ? { reason } : {}) },
       },
@@ -304,12 +305,21 @@ export function applyAction(
       if (!channel?.canary) return conflict('canary가 없다')
       const step = steps[action.toStep]
       if (!step) return invalid(`단계 ${action.toStep}가 없다`)
-      if (step.weight >= 100) return promoted(channel.canary, '마지막 단계 도달')
+      if (step.weight >= 100) return promoted(channel.canary, '마지막 단계 도달', action.unguarded === true)
       return done(
         { ...channel, weight: step.weight },
         { ...rollout, phase: 'progressing', resumePhase: null, step: action.toStep, stepStartedAt: at },
         {
-          events: [{ type: 'weight-changed', release: channel.canary, from: channel.weight, to: step.weight, auto: true }],
+          events: [
+            {
+              type: 'weight-changed',
+              release: channel.canary,
+              from: channel.weight,
+              to: step.weight,
+              auto: true,
+              ...(action.unguarded ? { unguarded: true } : {}),
+            },
+          ],
           requires: [channel.canary, channel.stable],
           history: { release: channel.canary, weight: step.weight },
         },

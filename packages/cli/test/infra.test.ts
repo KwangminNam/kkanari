@@ -241,7 +241,10 @@ describe('kkanari init', () => {
     'kkanari.config.ts',
   ]
 
-  function makeEnv(flags: CliEnv['flags'] = {}, opts: { cwd?: string; json?: boolean; files?: Record<string, string> } = {}) {
+  function makeEnv(
+    flags: CliEnv['flags'] = {},
+    opts: { cwd?: string; json?: boolean; files?: Record<string, string>; prompt?: CliEnv['prompt'] } = {},
+  ) {
     const cwd = opts.cwd ?? mkdtempSync(join(tmpdir(), 'kkanari-init-'))
     for (const [name, content] of Object.entries(opts.files ?? {})) writeFileSync(join(cwd, name), content)
     const lines: string[] = []
@@ -262,6 +265,7 @@ describe('kkanari init', () => {
       out: (text) => void lines.push(text),
       result: (data) => void results.push(data),
       confirm: never,
+      ...(opts.prompt ? { prompt: opts.prompt } : {}),
     }
     const walk = (dir: string): string[] =>
       readdirSync(join(cwd, dir), { withFileTypes: true }).flatMap((e) => {
@@ -291,6 +295,88 @@ describe('kkanari init', () => {
     expect(t.text()).toContain('kkanari link --stack shop-canary')
     expect(t.text()).toContain('docs/adoption.md')
   })
+  describe('오류 수집 도구', () => {
+    const pkg = (deps: Record<string, string>) => ({ 'package.json': JSON.stringify({ name: 'x', dependencies: deps }) })
+    /** 정해 둔 답을 차례로 돌려주는 가짜 질문 도구 */
+    function answers(choice: string, ...inputs: string[]) {
+      const asked: string[] = []
+      const prompt: NonNullable<CliEnv['prompt']> = {
+        choose: async (question, options, fallback) => {
+          asked.push(`${question} [${fallback}] ${options.map((o) => o.label).join(' | ')}`)
+          return (choice || fallback) as never
+        },
+        ask: async (question, fallback) => {
+          asked.push(question)
+          const next = inputs.shift()
+          return next === undefined || next === '' ? fallback : next
+        },
+      }
+      return { prompt, asked }
+    }
+
+    it('물을 수 없으면 package.json에서 찾은 도구로 채운다 (Sentry)', async () => {
+      const t = makeEnv({ app: 'shop' }, { files: pkg({ react: '18', '@sentry/react': '8' }) })
+      expect(await init(t.env)).toBe(0)
+      const res = await loadGenerated(t.cwd)
+      if (!res.ok) throw new Error(JSON.stringify(res.errors))
+      expect(res.config.guard?.provider).toMatchObject({ type: 'sentry', org: 'my-org', project: 'shop', tokenEnv: 'SENTRY_AUTH_TOKEN' })
+      expect(res.config.guard?.rules.map((r) => r.metric)).toEqual(['errorRate', 'newIssues'])
+      expect(res.config.rollout.steps[0]).toMatchObject({ weight: 5, pauseMs: 30 * 60_000 })
+      expect(t.text()).toContain('package.json에서 찾음')
+      expect(t.text()).toContain('아직 채우지 않은 값: --sentry-org')
+      expect(t.text()).toContain('Sentry.init({ dsn: ')
+      // tick 워크플로가 토큰을 넘긴다
+      expect(t.read('.github/workflows/kkanari-tick.yml')).toContain('SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}')
+    })
+    it('물을 수 있으면 감지한 것을 기본값으로 묻고, 답한 값을 넣는다 (Datadog)', async () => {
+      const { prompt, asked } = answers('datadog-rum', 'app-123', 'datadoghq.eu')
+      const t = makeEnv({ app: 'shop' }, { files: pkg({ '@datadog/browser-rum': '5', '@sentry/browser': '8' }), prompt })
+      expect(await init(t.env)).toBe(0)
+      expect(asked[0]).toContain('[sentry]') // 앞선 것이 기본값
+      expect(asked[0]).toContain('Datadog RUM (package.json에서 찾음)')
+      const res = await loadGenerated(t.cwd)
+      if (!res.ok) throw new Error(JSON.stringify(res.errors))
+      expect(res.config.guard?.provider).toMatchObject({ type: 'datadog-rum', applicationId: 'app-123', site: 'datadoghq.eu' })
+      const tick = t.read('.github/workflows/kkanari-tick.yml')
+      expect(tick).toContain('DD_API_KEY: ${{ secrets.DD_API_KEY }}')
+      expect(tick).toContain('DD_APP_KEY: ${{ secrets.DD_APP_KEY }}')
+      expect(t.text()).toContain('version: release')
+    })
+    it('--metrics cloudwatch: 토큰 없이 권한만 필요하다', async () => {
+      const t = makeEnv({ app: 'shop', metrics: 'cloudwatch' }, { json: true })
+      expect(await init(t.env)).toBe(0)
+      expect(t.results[0].metrics).toEqual({ choice: 'cloudwatch', how: 'flag', envVars: [], placeholders: [] })
+      const res = await loadGenerated(t.cwd)
+      if (!res.ok) throw new Error(JSON.stringify(res.errors))
+      expect(res.config.guard?.provider).toMatchObject({ type: 'cloudwatch', namespace: 'shop/Web', samplesMetric: 'Sessions', errorsMetric: 'ErrorSessions' })
+      expect(t.read('.github/workflows/kkanari-tick.yml')).not.toContain('secrets.')
+    })
+    it('--metrics http와 none, 잘못된 값', async () => {
+      const http = makeEnv({ app: 'shop', metrics: 'http', 'metrics-url': 'https://m.internal/k' })
+      expect(await init(http.env)).toBe(0)
+      const res = await loadGenerated(http.cwd)
+      expect(res.ok && res.config.guard?.provider).toMatchObject({ type: 'http', url: 'https://m.internal/k' })
+
+      const none = makeEnv({ app: 'shop', metrics: 'none' }, { files: pkg({ '@sentry/react': '8' }) })
+      expect(await init(none.env)).toBe(0)
+      const r2 = await loadGenerated(none.cwd)
+      expect(r2.ok && r2.config.guard).toBeNull()
+      expect(r2.ok && r2.config.rollout.steps.map((s) => s.approval)).toEqual([false, true, true])
+      expect(none.text()).toContain('비율은 사람이 올린다')
+
+      const bad = makeEnv({ app: 'shop', metrics: 'newrelic' })
+      expect(await init(bad.env)).toBe(2)
+      const badUrl = makeEnv({ app: 'shop', metrics: 'http', 'metrics-url': 'ftp://x' })
+      expect(await init(badUrl.env)).toBe(2)
+    })
+    it('수동 제어 워크플로는 kkanari 명령을 실행한다 (이름을 바꿀 때 남았던 결함)', async () => {
+      const t = makeEnv({ app: 'shop' })
+      await init(t.env)
+      const control = t.read('.github/workflows/kkanari-control.yml')
+      expect(control).toMatch(/npx kkanari "\$\{args\[@\]\}"/)
+      expect(control).not.toMatch(/\bcanary "\$/)
+    })
+  })
   it('만든 설정 파일이 검증을 통과한다', async () => {
     const t = makeEnv({ app: 'shop', region: 'us-east-1', bucket: 'my-bucket' })
     await init(t.env)
@@ -303,9 +389,10 @@ describe('kkanari init', () => {
       routing: { mode: 'spa' },
       guard: null,
     })
+    // 오류 수집 도구를 찾지 못하면 비율을 올릴 때마다 사람이 승인한다
     expect(res.config.rollout.steps).toEqual([
-      { weight: 5, pauseMs: 30 * 60_000, approval: false },
-      { weight: 25, pauseMs: 60 * 60_000, approval: false },
+      { weight: 5, pauseMs: 0, approval: false },
+      { weight: 25, pauseMs: 0, approval: true },
       { weight: 100, pauseMs: 0, approval: true },
     ])
     // 스택의 함수 옵션이 설정 파일과 같다
@@ -385,7 +472,7 @@ describe('kkanari init', () => {
   it('이미 있는 파일은 건너뛴다', async () => {
     const t = makeEnv({ app: 'shop' }, { json: true, files: { 'kkanari.config.ts': '// 내 설정\n' } })
     expect(await init(t.env)).toBe(0)
-    expect(t.results).toEqual([{ ok: true, written: FILES.filter((f) => f !== 'kkanari.config.ts').sort(byInitOrder), skipped: ['kkanari.config.ts'] }])
+    expect(t.results).toMatchObject([{ ok: true, written: FILES.filter((f) => f !== 'kkanari.config.ts').sort(byInitOrder), skipped: ['kkanari.config.ts'] }])
     expect(t.read('kkanari.config.ts')).toBe('// 내 설정\n')
     expect(t.lines).toEqual([])
 

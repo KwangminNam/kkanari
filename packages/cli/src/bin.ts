@@ -6,7 +6,7 @@ import { attach, detach } from './commands/attach.js'
 import type { CommandResult, Ctx } from './commands/context.js'
 import { deploy } from './commands/deploy.js'
 import { doctor } from './commands/doctor.js'
-import type { CliEnv, ExtraCommand } from './commands/extra.js'
+import type { CliEnv, ExtraCommand, Prompt } from './commands/extra.js'
 import { init } from './commands/init.js'
 import { link } from './commands/link.js'
 import { list, prune } from './commands/releases.js'
@@ -187,7 +187,13 @@ async function main(argv: string[]): Promise<number> {
           }
         },
       }
-      return await extra(env)
+      const terminal = process.stdin.isTTY && process.stderr.isTTY && flags.yes !== true && !json ? terminalPrompt() : null
+      if (terminal) env.prompt = terminal.prompt
+      try {
+        return await extra(env)
+      } finally {
+        terminal?.close()
+      }
     }
 
     const action = (a: Action) => async () => finish(await runAction(await createCtx(), a), (d) => formatStatus(d.status), (d) => d.status)
@@ -269,6 +275,57 @@ async function main(argv: string[]): Promise<number> {
     if (e instanceof ConfigLoadError) return fail(2, e.message)
     return fail(1, explain(e))
   }
+}
+
+/**
+ * 터미널에서 묻는다. 출력은 stderr로 보내 stdout(결과)을 더럽히지 않는다.
+ * 입력 리더는 하나만 만들어 끝까지 쓴다. 질문마다 새로 만들면 먼저 들어온 입력(붙여넣기 등)을 첫 리더가 가져가 버린다
+ */
+function terminalPrompt(): { prompt: Prompt; close: () => void } {
+  let rl: ReturnType<typeof createInterface> | null = null
+  const lines: string[] = []
+  const waiting: ((line: string) => void)[] = []
+  const reader = () => {
+    if (!rl) {
+      rl = createInterface({ input: process.stdin, output: process.stderr, terminal: false })
+      rl.on('line', (line) => {
+        const next = waiting.shift()
+        if (next) next(line)
+        else lines.push(line)
+      })
+      rl.on('close', () => {
+        for (const next of waiting.splice(0)) next('')
+      })
+    }
+    return rl
+  }
+  const ask = (question: string): Promise<string> => {
+    reader()
+    process.stderr.write(question)
+    const ready = lines.shift()
+    if (ready !== undefined) return Promise.resolve(ready.trim())
+    return new Promise((done) => waiting.push((line) => done(line.trim())))
+  }
+  const prompt: Prompt = {
+    async choose(question, options, fallback) {
+      process.stderr.write(`\n${question}\n`)
+      options.forEach((o, i) => process.stderr.write(`  ${i + 1}) ${o.label}${o.value === fallback ? '  ← 기본값' : ''}\n`))
+      for (let tries = 0; tries < 5; tries++) {
+        const answer = await ask(`번호 [${options.findIndex((o) => o.value === fallback) + 1}]: `)
+        if (answer === '') return fallback
+        const byNumber = /^\d+$/.test(answer) ? options[Number(answer) - 1] : undefined
+        const picked = byNumber ?? options.find((o) => o.value === answer)
+        if (picked) return picked.value
+        process.stderr.write(`1~${options.length} 중에서 고른다\n`)
+      }
+      return fallback
+    },
+    async ask(question, fallback) {
+      const answer = await ask(`${question}${fallback ? ` [${fallback}]` : ''}: `)
+      return answer === '' ? fallback : answer
+    },
+  }
+  return { prompt, close: () => rl?.close() }
 }
 
 /** AWS 오류를 무엇이 부족한지 알 수 있는 말로 바꾼다. 스택은 KKANARI_DEBUG=1일 때만 */

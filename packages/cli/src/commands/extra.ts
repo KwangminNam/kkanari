@@ -23,6 +23,18 @@ export interface CliEnv {
   result(data: unknown): void
   /** 예/아니오 질문. --yes면 묻지 않고 true */
   confirm(question: string): Promise<boolean>
+  /**
+   * 사람에게 물을 수 있으면 질문 도구. 화면이 없는 환경(CI, 파이프)이나 --yes·--json이면 없다.
+   * 없으면 묻지 않고 기본값으로 진행한다
+   */
+  prompt?: Prompt
+}
+
+export interface Prompt {
+  /** 여러 개 중 하나. 번호나 값으로 답한다. 빈 답은 기본값 */
+  choose<T extends string>(question: string, options: { value: T; label: string }[], fallback: T): Promise<T>
+  /** 한 줄 입력. 빈 답은 기본값 */
+  ask(question: string, fallback: string): Promise<string>
 }
 
 /** 종료 코드를 돌려준다 */

@@ -55,7 +55,7 @@ Testing on real AWS found five bugs that the local test suite missed. All five a
 
 **Not verified yet**: the Sentry and Datadog metric providers, the GitHub Actions workflows, real browsers (back/forward cache, mobile Safari), frameworks other than plain Vite and Next.js static export.
 
-313 local tests pass.
+319 local tests pass.
 
 ## Quick start (new project)
 
@@ -117,6 +117,11 @@ npx kkanari init --app my-shop --bucket my-shop-releases-<account-id> --with-dis
 | `--with-distribution` | Also create a new CloudFront distribution (use this for a new project) |
 | `--region` | Bucket region. Defaults to `AWS_REGION` or `ap-northeast-2` |
 | `--github org/repo` | Also create deploy/control IAM roles for GitHub Actions. Your account must already have the GitHub OIDC provider |
+| `--metrics` | Error tracker for automatic rollback: `sentry`, `datadog-rum`, `cloudwatch`, `http`, `none`. Asked interactively if omitted |
+
+`init` **asks which error tracker you use.** If it finds Sentry, Datadog or CloudWatch RUM in `package.json`, that one is the default. It fills in the config's `guard` for the chosen tool and shows the line to add to your app and the secrets to set. When it cannot ask (for example in CI), it uses the detected tool, or "none" if there is nothing to detect.
+
+**"None" is fine.** Ratio changes, previews, promote and rollback all still work. Because nothing watches the error rate, the config makes every increase wait for a person to check and run `kkanari approve`.
 
 Generated files:
 
@@ -209,7 +214,7 @@ A ratio change takes about 15 seconds to reach visitors.
 
 ### 8. Turn on automatic rollback (optional)
 
-Pass the release ID to your error tracker, then name that tracker in the config's `guard`.
+If you picked a tool in step 2, `guard` is already filled in; just add the line that passes the release ID. To turn it on later, name the tool in the config's `guard`.
 
 | Tool | In your app | `guard.provider.type` |
 |---|---|---|

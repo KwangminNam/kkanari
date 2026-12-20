@@ -374,6 +374,18 @@ describe('자동 진행과 자동 롤백 (T)', () => {
     expect(ctx.storage.mirror).toBe(CANARY)
     expect(ctx.notifier.types().at(-1)).toBe('promoted')
   })
+  it('guard 없이 시간만으로 올리면 알림에 그 사실을 밝힌다', async () => {
+    const { describeEvent } = await import('../src/providers/notify.js')
+    const ctx = makeCtx({ releases: [STABLE] })
+    const { cwd } = makeDist(CANARY)
+    ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY }))
+    ctx.clock.advance(30 * MIN)
+    const t = ok(await tick(ctx))
+    expect(t.reason).toContain('오류율은 보지 않았다')
+    const event = ctx.notifier.events.at(-1)!
+    expect(event).toMatchObject({ type: 'weight-changed', unguarded: true })
+    expect(describeEvent(event)).toContain('guard 없음')
+  })
   it('T-06 마지막 단계가 승인 없는 100이면 tick이 stable로 올린다', async () => {
     const ctx = makeCtx({ releases: [STABLE], config: { rollout: { steps: [{ weight: 5, pause: '10m' }, { weight: 100 }] } } })
     const { cwd } = makeDist(CANARY)

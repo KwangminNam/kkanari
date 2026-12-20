@@ -1,17 +1,19 @@
 import type { NotifyEvent } from '../core/state.js'
 import type { Logger, Notifier } from '../ports/index.js'
 
+const UNGUARDED = ' — 오류율을 보지 않고 대기 시간만으로 올렸다 (guard 없음)'
+
 /** 사람이 읽을 한 줄 */
 export function describeEvent(event: NotifyEvent): string {
   switch (event.type) {
     case 'deployed':
       return `${event.release} 배포. canary ${event.weight}% (stable ${event.stable ?? '없음'})`
     case 'weight-changed':
-      return `${event.release} ${event.from}% → ${event.to}%${event.auto ? ' (자동)' : ''}`
+      return `${event.release} ${event.from}% → ${event.to}%${event.auto ? ' (자동)' : ''}${event.unguarded ? UNGUARDED : ''}`
     case 'awaiting-approval':
       return `${event.release} 다음 단계 ${event.nextWeight}%는 승인이 필요하다 (kkanari approve)`
     case 'promoted':
-      return `${event.release}가 stable이 됐다 (이전 ${event.previous ?? '없음'})`
+      return `${event.release}가 stable이 됐다 (이전 ${event.previous ?? '없음'})${event.unguarded ? UNGUARDED : ''}`
     case 'rolled-back':
       return `${event.release} ${event.auto ? '자동 ' : ''}롤백. ${event.reason}`
     case 'reverted':
@@ -27,6 +29,10 @@ export function describeEvent(event: NotifyEvent): string {
 
 const URGENT: NotifyEvent['type'][] = ['rolled-back', 'reverted', 'guard-unavailable', 'awaiting-approval', 'paused']
 
+function isUrgent(event: NotifyEvent): boolean {
+  return URGENT.includes(event.type) || ('unguarded' in event && event.unguarded === true)
+}
+
 export class LogNotifier implements Notifier {
   constructor(private readonly log: Logger) {}
   async send(event: NotifyEvent): Promise<void> {
@@ -40,7 +46,7 @@ export class SlackNotifier implements Notifier {
     private readonly fetchImpl: typeof fetch = fetch,
   ) {}
   async send(event: NotifyEvent, info: { app: string; actor: string }): Promise<void> {
-    const mark = URGENT.includes(event.type) ? ':warning:' : ':rocket:'
+    const mark = isUrgent(event) ? ':warning:' : ':rocket:'
     const res = await this.fetchImpl(this.webhookUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

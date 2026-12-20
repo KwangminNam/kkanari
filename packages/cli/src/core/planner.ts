@@ -57,6 +57,12 @@ export function decide(
   if (next.approval) {
     return { action: { type: 'request-approval', nextStep: nextIndex }, reason: `다음 단계(${next.weight}%)는 승인이 필요하다` }
   }
+  if (verdict.status === 'disabled') {
+    return {
+      action: { type: 'advance', toStep: nextIndex, unguarded: true },
+      reason: `다음 단계 ${next.weight}%로 올린다. guard가 없어 오류율은 보지 않았다`,
+    }
+  }
   return { action: { type: 'advance', toStep: nextIndex }, reason: `다음 단계 ${next.weight}%로 올린다` }
 }
 
