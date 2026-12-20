@@ -53,7 +53,7 @@ kkanari revert            # 전환한 뒤에 문제를 발견했을 때 직전 s
 
 **아직 확인하지 않은 것**: Sentry 지표 공급자, GitHub Actions 워크플로, 실제 브라우저(뒤로 가기 캐시, 모바일 Safari), 순수 Vite·Next.js static export 밖의 프레임워크
 
-로컬 테스트 299개 통과.
+로컬 테스트 300개 통과.
 
 ## 빠른 시작 (새 프로젝트)
 
@@ -246,6 +246,21 @@ module.exports = withCanary({ output: 'export' })
 
 `init`은 `package.json`에서 `next`를 감지하면 설정 파일의 `routing`을 `{ mode: 'static' }`, `build.outDir`를 `out`으로 둔다. (Next.js 연동은 단위 테스트만 했고 실제 배포는 아직이다)
 
+## 보안
+
+**kkanari는 서버도, 계정도, 중앙 서비스도 없다.** 내 컴퓨터나 내 CI에서 돌고, 내 AWS 계정에만 접근하고, 내 S3 버킷과 KeyValueStore에만 쓴다. kkanari 쪽으로 보내지는 데이터는 없다.
+
+- **자격증명을 받지도 저장하지도 않는다.** AWS CLI와 같은 방식(AWS SDK 기본 방식)으로 읽고, 파일에 쓰거나 화면에 찍거나 AWS 밖으로 보내지 않는다. 그 자격증명이 원래 할 수 있는 일보다 더 할 수 있는 것은 없다.
+- **설정 파일에 비밀을 적을 수 없다.** `token`, `secret` 같은 항목은 검증에서 거부한다. 토큰은 환경변수 이름만 적는다.
+- **밖으로 나가는 요청은 정해져 있다.** 내 AWS 계정, 설정에서 켠 Sentry·Slack·webhook, `doctor --live`가 확인하는 내 사이트뿐이다. 사용 통계(텔레메트리)는 없다.
+- **권한이 좁다.** 처음 인프라를 만들 때만 넓은 권한이 필요하다. 이후 배포 역할은 릴리스를 올리고 KVS 값만 바꾸며, 승인·롤백용 제어 역할은 릴리스 폴더에 아예 쓸 수 없다. GitHub Actions는 OIDC 단기 자격증명을 쓰므로 저장소에 액세스 키를 넣지 않는다.
+- **방문자에게 내부 파일이 나가지 않는다.** 진행 상태와 배포 기록은 엣지 함수와 버킷 정책이 이중으로 막는다(함수를 뗀 상태에서도 막히는 것을 실측했다). 옛 릴리스를 주소로 직접 여는 것과 경로 조작도 막는다.
+- **방문자 쿠키에 IP가 그대로 들어가지 않는다.** 설치마다 다른 비밀값과 함께 해시한 값이고 `HttpOnly`다.
+
+주의할 점: `init`이 만든 `kkanari-stack.json`과 Terraform 상태 파일에는 엣지 함수의 비밀값이 들어 있어 공개 저장소에 올리지 않는다. 외부 보안 감사는 받지 않았다.
+
+자세한 내용: [docs/security.md](docs/security.md)
+
 ## 패키지
 
 | 패키지 | 내용 |
@@ -266,6 +281,7 @@ module.exports = withCanary({ output: 'export' })
 | [docs/adoption.md](docs/adoption.md) | 운영 중인 환경에 무중단으로 붙이는 절차 |
 | [docs/operations.md](docs/operations.md) | 상황별 명령, 권한, 자동 롤백, 장애 대응 |
 | [docs/poc-checklist.md](docs/poc-checklist.md) | 실제 AWS 실측 결과와 남은 확인 항목 |
+| [docs/security.md](docs/security.md) | 자격증명, 밖으로 나가는 요청, 저장하는 것, 권한, 방문자 쪽 보안 |
 | [docs/archive/design-v1.md](docs/archive/design-v1.md) | 원본 설계 문서. 배경, 레퍼런스, 차별점, 테스트 케이스 목록 |
 | [infra/terraform/README.md](infra/terraform/README.md) | Terraform 모듈 |
 

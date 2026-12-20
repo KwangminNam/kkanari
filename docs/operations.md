@@ -81,7 +81,7 @@ CI에서 역할을 받을 때는 **리전 STS 엔드포인트**를 쓴다. KVS A
 
 ### 버킷 정책
 
-CloudFront(OAC)에는 `<prefix>/*`의 `s3:GetObject`만 준다. 진행 상태 파일은 엣지 함수가 403으로 막지만, 함수가 떨어져 있을 때를 대비해 버킷 정책에서도 `<prefix>/_canary/*`를 빼 두면 더 안전하다.
+CloudFront(OAC)에는 `<prefix>/*`의 `s3:GetObject`만 주고, `<prefix>/_canary/*`와 `<prefix>/*/_release.json`은 거부한다. 진행 상태와 배포 기록이 엣지 함수 연결이 빠졌을 때도 방문자에게 나가지 않게 하기 위해서다. `init` 템플릿에는 들어 있고, 직접 관리하는 버킷은 [infra/terraform/README.md](../infra/terraform/README.md#버킷-정책)의 예시를 따른다. 자세한 내용은 [security.md](security.md)에 있다.
 
 ## 릴리스 정리
 

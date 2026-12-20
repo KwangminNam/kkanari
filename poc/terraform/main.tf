@@ -101,6 +101,23 @@ data "aws_iam_policy_document" "bucket" {
       values   = [aws_cloudfront_distribution.web.arn]
     }
   }
+  statement {
+    effect  = "Deny"
+    actions = ["s3:GetObject"]
+    resources = [
+      "${aws_s3_bucket.web.arn}/releases/_canary/*",
+      "${aws_s3_bucket.web.arn}/releases/*/_release.json",
+    ]
+    principals {
+      type        = "Service"
+      identifiers = ["cloudfront.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "AWS:SourceArn"
+      values   = [aws_cloudfront_distribution.web.arn]
+    }
+  }
 }
 
 resource "aws_s3_bucket_policy" "web" {

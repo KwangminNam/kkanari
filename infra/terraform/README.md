@@ -131,6 +131,28 @@ data "aws_iam_policy_document" "site_bucket" {
       values   = [aws_cloudfront_distribution.site.arn]
     }
   }
+
+  # 진행 상태와 릴리스 메타데이터(배포한 사람·커밋)는 CloudFront로 나가지 않게 한다.
+  # 엣지 함수도 막지만, 함수 연결이 빠졌을 때를 대비한다. CLI는 IAM 권한으로 읽으므로 영향이 없다
+  statement {
+    effect    = "Deny"
+    actions   = ["s3:GetObject"]
+    resources = [
+      "${aws_s3_bucket.site.arn}/releases/_canary/*",
+      "${aws_s3_bucket.site.arn}/releases/*/_release.json",
+    ]
+
+    principals {
+      type        = "Service"
+      identifiers = ["cloudfront.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "AWS:SourceArn"
+      values   = [aws_cloudfront_distribution.site.arn]
+    }
+  }
 }
 
 resource "aws_s3_bucket_policy" "site" {

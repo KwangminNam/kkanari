@@ -90,10 +90,20 @@ describe('CloudFormation 템플릿', () => {
   })
   it('버킷 정책은 배포에게 릴리스 폴더 읽기만 허용한다', () => {
     const statement = template({ withDistribution: true }).Resources.BucketPolicy!.Properties.PolicyDocument.Statement
-    expect(statement).toHaveLength(1)
+    expect(statement).toHaveLength(2)
     expect(statement[0]).toMatchObject({ Effect: 'Allow', Principal: { Service: 'cloudfront.amazonaws.com' }, Action: 's3:GetObject' })
     expect(JSON.stringify(statement[0].Resource)).toContain(':s3:::shop-releases/releases/*')
     expect(JSON.stringify(statement[0].Condition.StringEquals['AWS:SourceArn'])).toContain('distribution/${Distribution}')
+  })
+  it('진행 상태와 릴리스 메타데이터는 함수가 빠져도 CloudFront로 나가지 않는다', () => {
+    const [, deny] = template({ withDistribution: true }).Resources.BucketPolicy!.Properties.PolicyDocument.Statement
+    expect(deny).toMatchObject({ Effect: 'Deny', Principal: { Service: 'cloudfront.amazonaws.com' }, Action: 's3:GetObject' })
+    const resources = JSON.stringify(deny.Resource)
+    expect(resources).toContain('shop-releases/releases/_canary/*')
+    expect(resources).toContain('shop-releases/releases/*/_release.json')
+    // 404 페이지와 stable 미러의 화면 파일은 막지 않는다
+    expect(resources).not.toContain('_stable')
+    expect(resources).not.toContain('.html')
   })
   it('404 페이지 연결은 static 라우팅에만 넣는다', () => {
     const errors = (mode: 'spa' | 'static') =>

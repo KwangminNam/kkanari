@@ -145,6 +145,13 @@ export function buildTemplate(config: ResolvedConfig, opts: TemplateOptions): Re
         },
       },
     }
+    const distributionOnly = {
+      StringEquals: {
+        'AWS:SourceArn': {
+          'Fn::Sub': 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}',
+        },
+      },
+    }
     resources.BucketPolicy = {
       Type: 'AWS::S3::BucketPolicy',
       Properties: {
@@ -158,13 +165,17 @@ export function buildTemplate(config: ResolvedConfig, opts: TemplateOptions): Re
               Principal: { Service: 'cloudfront.amazonaws.com' },
               Action: 's3:GetObject',
               Resource: objects('*'),
-              Condition: {
-                StringEquals: {
-                  'AWS:SourceArn': {
-                    'Fn::Sub': 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}',
-                  },
-                },
-              },
+              Condition: distributionOnly,
+            },
+            {
+              // 진행 상태와 릴리스 메타데이터에는 배포한 사람·커밋이 들어 있다.
+              // 엣지 함수도 막지만, 함수 연결이 빠졌을 때를 대비해 버킷에서도 막는다. CLI는 IAM 권한으로 읽는다
+              Sid: 'CloudFrontNeverReadsToolFiles',
+              Effect: 'Deny',
+              Principal: { Service: 'cloudfront.amazonaws.com' },
+              Action: 's3:GetObject',
+              Resource: [objects('_canary/*'), objects('*/_release.json')],
+              Condition: distributionOnly,
             },
           ],
         },

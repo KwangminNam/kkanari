@@ -1,7 +1,7 @@
 node_modules
 dist
 *.tsbuildinfo
-.canary
+.kkanari
 .terraform
 
 # 실측용 (계정 ID가 들어 있다)
