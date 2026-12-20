@@ -80,7 +80,7 @@ export async function verifyOutput(
       const sample = [...bad].slice(0, 3).join(', ')
       problems.push(
         `${file.path}: 자산 주소가 ${base}로 시작하지 않는다 (${sample}${bad.size > 3 ? ' 외' : ''}). ` +
-          '빌드 플러그인(@kkanari/vite, @kkanari/next)을 넣었는지, CANARY_BASE를 base로 쓰는지 확인한다',
+          '빌드 플러그인(@kkanari/vite, @kkanari/next)을 넣었는지, KKANARI_BASE를 base로 쓰는지 확인한다',
       )
     }
   }

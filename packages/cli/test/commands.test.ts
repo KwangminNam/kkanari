@@ -41,7 +41,7 @@ describe('배포 (D)', () => {
     expect(ctx.store.writes).toBe(0)
     expect(ctx.storage.releases.has(CANARY)).toBe(false)
   })
-  it('빌드 명령에 CANARY_BASE와 CANARY_RELEASE를 넘긴다', async () => {
+  it('빌드 명령에 KKANARI_BASE와 KKANARI_RELEASE를 넘긴다', async () => {
     const ctx = makeCtx({
       releases: [STABLE],
       config: { build: { command: 'printf "%s %s" "$KKANARI_BASE" "$KKANARI_RELEASE" > dist/env.txt', outDir: 'dist' } },

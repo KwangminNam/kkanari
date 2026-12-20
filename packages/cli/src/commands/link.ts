@@ -407,12 +407,20 @@ export async function runLink(env: CliEnv, deps: LinkDeps = {}): Promise<number>
     const stack = flagString(env, 'stack')
     const terraformDir = flagString(env, 'from-terraform')
     const distributionId = flagString(env, 'distribution')
-    const region = flagString(env, 'region')
     const bucket = flagString(env, 'bucket')
+    // --region → AWS_REGION → 설정 파일에 이미 적힌 리전 (init이 적어 둔다)
+    let region = flagString(env, 'region') ?? envRegion()
+    if (!region) {
+      try {
+        region = (await env.loadConfig()).provider.region
+      } catch {
+        // 설정 파일이 없거나 아직 틀리다
+      }
+    }
 
     let found: Discovery
     if (stack) {
-      const stackRegion = region ?? envRegion()
+      const stackRegion = region
       if (!stackRegion) return fail(env, 2, '스택이 있는 리전을 알 수 없다. --region=<리전>으로 지정한다')
       found = await discoverFromStack(deps.cfn ?? new CloudFormationClient({ region: stackRegion }), { stack, region: stackRegion })
     } else if (terraformDir) {

@@ -285,7 +285,7 @@ export default defineConfig({
   },
 
   build: {
-    command: 'pnpm build',        // KKANARI_BASE, CANARY_RELEASE와 함께 실행된다
+    command: 'pnpm build',        // KKANARI_BASE, KKANARI_RELEASE와 함께 실행된다
     outDir: 'dist',
     exclude: ['**/*.map'],
   },

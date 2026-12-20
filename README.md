@@ -3,6 +3,8 @@
 **English** · [한국어](README.ko.md)
 
 > ⚠️ **Work in progress.** kkanari is not released yet and is **not published to npm**. APIs, package names and config fields may still change. Do not use it in production yet.
+>
+> CLI messages and most documentation are currently in Korean only. English output is planned.
 
 Canary deployments for static frontends on AWS. Ship a new build to 5% of visitors, watch the error rate, then roll forward or back — in seconds, without rebuilding and without cache invalidation.
 
@@ -53,39 +55,181 @@ Testing on real AWS found five bugs that the local test suite missed. All five a
 
 **Not verified yet**: the Sentry metric provider, the GitHub Actions workflows, real browsers (back/forward cache, mobile Safari), frameworks other than plain Vite and Next.js static export.
 
-292 local tests pass.
+293 local tests pass.
 
 ## Quick start (new project)
 
-> kkanari is not on npm yet. To try it, clone this repository and run the CLI from source (see [Development](#development)).
+We followed these exact steps with a fresh React (Vite) app and deployed it to real AWS on 2026-12-20. The timings below come from that run.
+
+If your app already runs on S3 + CloudFront, follow [docs/adoption.md](docs/adoption.md) instead. These steps create a **new** bucket and a **new** CloudFront distribution.
+
+### 0. Prerequisites
+
+- Node 20+ and npm
+- AWS CLI v2 with credentials (`aws sts get-caller-identity` must succeed)
+- Permission to create CloudFormation, S3, CloudFront and IAM resources. You need this once; day-to-day deploys need much narrower permissions
+- Your app must be a git repository, because the release ID is the 7-character commit hash. Without git, pass `--release <id>`
+
+### 1. Install kkanari (from source)
+
+kkanari is not on npm yet, so build this repository and install the packed tarballs.
 
 ```bash
-# 1. Generate a config file, GitHub Actions workflows and a CloudFormation template
-kkanari init --app shop --with-distribution --github my-org/shop
-
-# 2. Create the infrastructure
-aws cloudformation deploy --template-file kkanari-stack.json \
-  --stack-name shop-canary --capabilities CAPABILITY_NAMED_IAM
-
-# 3. Fill the created resource IDs into the config file
-kkanari link --stack shop-canary
+git clone https://github.com/KwangminNam/kkanari.git
+cd kkanari
+pnpm install && pnpm build
+mkdir -p /tmp/kkanari-pkgs
+for p in edge cli vite runtime next; do (cd packages/$p && pnpm pack --pack-destination /tmp/kkanari-pkgs); done
 ```
 
-Add the build plugin to your app:
+In your app folder:
+
+```bash
+# the CLI depends on @kkanari/edge, so install it in the same command
+npm install -D /tmp/kkanari-pkgs/kkanari-edge-0.1.0.tgz \
+               /tmp/kkanari-pkgs/kkanari-cli-0.1.0.tgz \
+               /tmp/kkanari-pkgs/kkanari-vite-0.1.0.tgz
+npm install    /tmp/kkanari-pkgs/kkanari-runtime-0.1.0.tgz   # optional: read the release ID in your app
+
+npx kkanari --help
+```
+
+### 2. Generate the config and the infrastructure template
+
+```bash
+npx kkanari init --app my-shop --bucket my-shop-releases-<account-id> --with-distribution
+```
+
+| Option | Meaning |
+|---|---|
+| `--app` | App name. Used as a prefix for resource names |
+| `--bucket` | Name of the new S3 bucket. **Must be globally unique**; appending your account ID avoids clashes. Defaults to `<app>-releases` |
+| `--with-distribution` | Also create a new CloudFront distribution (use this for a new project) |
+| `--region` | Bucket region. Defaults to `AWS_REGION` or `ap-northeast-2` |
+| `--github org/repo` | Also create deploy/control IAM roles for GitHub Actions. Your account must already have the GitHub OIDC provider |
+
+Generated files:
+
+| File | Contents |
+|---|---|
+| `kkanari.config.ts` | Config file. The KVS ARN and distribution ID are still `REPLACE_ME`; step 4 fills them in |
+| `kkanari-stack.json` | CloudFormation template: bucket, KeyValueStore, two edge functions, CloudFront distribution |
+| `.github/workflows/kkanari-*.yml` | Workflows for deploy, manual control (buttons) and automatic progression (every 5 min) |
+
+### 3. Create the infrastructure (about 4 minutes)
+
+```bash
+aws cloudformation deploy --template-file kkanari-stack.json \
+  --stack-name my-shop-canary --capabilities CAPABILITY_NAMED_IAM --region ap-northeast-2
+```
+
+### 4. Write the created resources into the config
+
+```bash
+npx kkanari link --stack my-shop-canary
+```
+
+This reads the KVS ARN and distribution ID from the stack outputs and writes them into `kkanari.config.ts`.
+
+### 5. Add the build plugin
 
 ```ts
 // vite.config.ts
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
 import { canary } from '@kkanari/vite'
-export default defineConfig({ plugins: [react(), canary()] })
+
+export default defineConfig({
+  plugins: [react(), canary()],
+})
 ```
 
+The plugin makes the built JS and CSS URLs point at this release's folder (`/releases/<id>/…`). The URL in the browser's address bar stays the same, so your router config does not change. If you forget the plugin, `deploy` stops before uploading anything.
+
+Not using Vite? Set your build tool's asset base path (for example webpack `publicPath`) to the `KKANARI_BASE` environment variable. For Next.js, see [below](#nextjs).
+
+### 6. First deploy (about 5 s; live on the site in about 10 s)
+
+```bash
+git add -A && git commit -m "add kkanari"
+npx kkanari deploy
+```
+
+The first release becomes **stable right away**, because there is no earlier release to compare it with. Your site's address is the stack output `DistributionDomainName`:
+
+```bash
+aws cloudformation describe-stacks --stack-name my-shop-canary --region ap-northeast-2 \
+  --query "Stacks[0].Outputs[?OutputKey=='DistributionDomainName'].OutputValue" --output text
+# → dxxxxxxxxxxxx.cloudfront.net
+```
+
+### 7. Second deploy: a canary
+
+Change something, commit, and deploy again. This time the new release goes to **only 5% of visitors**.
+
+```bash
+npx kkanari deploy
+npx kkanari status
+```
+
+```
+stable   7adc3a8
+canary   dea9baa   5%   step 1/3
+next     25%
+```
+
+From here you can:
+
+| Goal | How |
+|---|---|
+| See the new release in your own browser | `https://<domain>/?__canary=<canary id>` (undo with `?__canary=off`) |
+| Change the ratio | `npx kkanari set 50` |
+| Ship it to everyone | `npx kkanari promote` |
+| Stop the canary | `npx kkanari rollback` |
+| Undo a promote | `npx kkanari revert` |
+| List stored releases | `npx kkanari list` |
+| Measure the real ratio and check the setup | `npx kkanari doctor --live https://<domain>/` |
+
+A ratio change takes about 15 seconds to reach visitors.
+
+> **Steps (5% → 25% → 100%) do not advance by themselves.** Something has to run `kkanari tick` regularly. There are two ways:
+> - Deploy and keep watching: `npx kkanari deploy --watch` (checks every minute and stops at an approval step)
+> - The generated GitHub Actions workflow `kkanari-tick.yml` (every 5 minutes)
+>
+> Without either of these, move forward yourself with `set` and `promote`. Edit `rollout.steps` in the config to change the steps and wait times.
+
+### 8. Turn on automatic rollback (optional)
+
+Pass the release ID to your error tracker, then uncomment the `guard` block in the config. Provide the token through the `SENTRY_AUTH_TOKEN` environment variable.
+
 ```ts
-// pass the release ID to your error tracker (needed for automatic rollback)
+import * as Sentry from '@sentry/react'
 import { release } from '@kkanari/runtime'
+
 Sentry.init({ dsn: '…', release })
 ```
 
-Next.js (static export only):
+If the canary's error rate is clearly higher than stable's, `tick` and `watch` roll it back automatically. "Clearly" means statistically significant, not just a few unlucky sessions. The decision logic was verified on real AWS. The Sentry integration itself has not been tested yet.
+
+### 9. Move to GitHub Actions (optional)
+
+1. Run `init` again with `--github org/repo` to get a template that includes the IAM roles, then update the stack. Your account needs the GitHub OIDC provider (`token.actions.githubusercontent.com`).
+2. Put the stack outputs `DeployRoleArn` and `ControlRoleArn` into the repository variables `KKANARI_DEPLOY_ROLE` and `KKANARI_CONTROL_ROLE`.
+3. The manual-control workflow uses the `production` environment. Add required reviewers to that environment to limit who can approve, promote and roll back.
+
+The workflows have not been run on real GitHub yet.
+
+### 10. Clean up
+
+```bash
+aws cloudformation delete-stack --stack-name my-shop-canary --region ap-northeast-2
+```
+
+The bucket is **kept** when the stack is deleted, so you cannot lose it by accident. Versioning is also enabled. Empty the bucket in the S3 console (including all versions), then delete it.
+
+### Next.js
+
+Only static export is supported.
 
 ```js
 // next.config.js
@@ -93,14 +237,7 @@ const { withCanary } = require('@kkanari/next')
 module.exports = withCanary({ output: 'export' })
 ```
 
-Deploy. The first release becomes stable right away because there is nothing to compare it with.
-
-```bash
-kkanari deploy
-kkanari status
-```
-
-Already running S3 + CloudFront in production? Follow [docs/adoption.md](docs/adoption.md) to attach kkanari without downtime.
+When `init` finds `next` in `package.json`, it sets `routing` to `{ mode: 'static' }` and `build.outDir` to `out`. The Next.js integration has unit tests only and has not been deployed yet.
 
 ## Packages
 

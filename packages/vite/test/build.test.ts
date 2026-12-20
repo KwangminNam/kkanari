@@ -120,7 +120,7 @@ describe('Vite 플러그인으로 빌드한 결과 (B)', () => {
     expect(verified.ok).toBe(false)
   })
 
-  it('vite.config의 base가 CANARY_BASE와 다르면 빌드를 멈춘다', () => {
+  it('vite.config의 base가 KKANARI_BASE와 다르면 빌드를 멈춘다', () => {
     const plugin = canary({ base: BASE, release: RELEASE })
     const config = plugin.config as (c: { base?: string }) => unknown
     expect(() => config({ base: '/app/' })).toThrow('KKANARI_BASE')

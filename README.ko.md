@@ -53,39 +53,181 @@ kkanari revert            # 전환한 뒤에 문제를 발견했을 때 직전 s
 
 **아직 확인하지 않은 것**: Sentry 지표 공급자, GitHub Actions 워크플로, 실제 브라우저(뒤로 가기 캐시, 모바일 Safari), 순수 Vite·Next.js static export 밖의 프레임워크
 
-로컬 테스트 292개 통과.
+로컬 테스트 293개 통과.
 
 ## 빠른 시작 (새 프로젝트)
 
-> 아직 npm에 없다. 써 보려면 이 레포를 받아 소스에서 CLI를 실행한다 ([개발](#개발) 참고).
+새 React(Vite) 앱을 만들어 아래 순서를 그대로 따라 실제 AWS에 배포해 확인했다(2026-12-20). 걸린 시간도 그때 잰 값이다.
+
+이미 S3 + CloudFront로 운영 중인 앱이면 이 절차가 아니라 [docs/adoption.md](docs/adoption.md)를 따른다. 이 절차는 버킷과 CloudFront 배포를 **새로** 만든다.
+
+### 0. 준비물
+
+- Node 20 이상, npm
+- AWS CLI v2와 자격증명 (`aws sts get-caller-identity`가 성공해야 한다)
+- CloudFormation, S3, CloudFront, IAM 리소스를 만들 수 있는 권한 (처음 한 번만. 이후 배포는 훨씬 좁은 권한으로 된다)
+- 앱이 git 저장소여야 한다. 릴리스 ID가 커밋 해시 7자리다 (git이 없으면 `--release <id>`로 직접 준다)
+
+### 1. kkanari 설치 (소스에서)
+
+아직 npm에 없어서 이 레포를 빌드해 패키지 파일(tarball)로 설치한다.
 
 ```bash
-# 1. 설정 파일, GitHub Actions 워크플로, CloudFormation 템플릿을 만든다
-kkanari init --app shop --with-distribution --github my-org/shop
-
-# 2. 인프라를 만든다
-aws cloudformation deploy --template-file kkanari-stack.json \
-  --stack-name shop-canary --capabilities CAPABILITY_NAMED_IAM
-
-# 3. 만들어진 리소스를 설정 파일에 채운다
-kkanari link --stack shop-canary
+git clone https://github.com/KwangminNam/kkanari.git
+cd kkanari
+pnpm install && pnpm build
+mkdir -p /tmp/kkanari-pkgs
+for p in edge cli vite runtime next; do (cd packages/$p && pnpm pack --pack-destination /tmp/kkanari-pkgs); done
 ```
 
-앱에는 빌드 플러그인을 넣는다.
+앱 폴더에서:
+
+```bash
+# edge는 cli가 의존하는 패키지라 함께 설치해야 한다
+npm install -D /tmp/kkanari-pkgs/kkanari-edge-0.1.0.tgz \
+               /tmp/kkanari-pkgs/kkanari-cli-0.1.0.tgz \
+               /tmp/kkanari-pkgs/kkanari-vite-0.1.0.tgz
+npm install    /tmp/kkanari-pkgs/kkanari-runtime-0.1.0.tgz   # 선택: 앱에서 릴리스 ID를 읽을 때
+
+npx kkanari --help
+```
+
+### 2. 설정 파일과 인프라 템플릿 만들기
+
+```bash
+npx kkanari init --app my-shop --bucket my-shop-releases-<계정ID> --with-distribution
+```
+
+| 옵션 | 뜻 |
+|---|---|
+| `--app` | 앱 이름. 리소스 이름 앞에 붙는다 |
+| `--bucket` | 새로 만들 S3 버킷 이름. **전 세계에서 하나뿐이어야 한다.** 계정 ID를 붙이면 겹치지 않는다. 생략하면 `<app>-releases` |
+| `--with-distribution` | CloudFront 배포까지 새로 만든다 (새 프로젝트는 이것을 쓴다) |
+| `--region` | 버킷 리전. 기본값은 `AWS_REGION` 또는 `ap-northeast-2` |
+| `--github org/repo` | GitHub Actions용 배포·제어 IAM 역할까지 만든다. 계정에 GitHub OIDC 공급자가 이미 있어야 한다 |
+
+만들어지는 파일
+
+| 파일 | 내용 |
+|---|---|
+| `kkanari.config.ts` | 설정 파일. KVS ARN과 배포 ID는 아직 `REPLACE_ME`다 (4단계에서 채운다) |
+| `kkanari-stack.json` | CloudFormation 템플릿: 버킷, KeyValueStore, 엣지 함수 2개, CloudFront 배포 |
+| `.github/workflows/kkanari-*.yml` | 배포, 수동 제어(버튼), 자동 진행(5분마다) 워크플로 |
+
+### 3. 인프라 만들기 (약 4분)
+
+```bash
+aws cloudformation deploy --template-file kkanari-stack.json \
+  --stack-name my-shop-canary --capabilities CAPABILITY_NAMED_IAM --region ap-northeast-2
+```
+
+### 4. 만든 리소스를 설정 파일에 채우기
+
+```bash
+npx kkanari link --stack my-shop-canary
+```
+
+스택 출력에서 KVS ARN과 배포 ID를 읽어 `kkanari.config.ts`에 적는다.
+
+### 5. 빌드 플러그인 넣기
 
 ```ts
 // vite.config.ts
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
 import { canary } from '@kkanari/vite'
-export default defineConfig({ plugins: [react(), canary()] })
+
+export default defineConfig({
+  plugins: [react(), canary()],
+})
 ```
 
+빌드 결과의 JS·CSS 주소가 이 릴리스의 폴더(`/releases/<id>/…`)를 가리키게 한다. 브라우저 주소는 그대로라 라우터 설정은 바꾸지 않는다. 플러그인을 빠뜨리면 `deploy`가 올리기 전에 막는다.
+
+Vite가 아니면 빌드 도구의 자산 경로 설정(webpack `publicPath` 등)을 환경변수 `KKANARI_BASE`로 둔다. Next.js는 [아래](#nextjs)를 본다.
+
+### 6. 첫 배포 (약 5초, 사이트 반영 약 10초)
+
+```bash
+git add -A && git commit -m "kkanari 추가"
+npx kkanari deploy
+```
+
+첫 릴리스는 비교할 stable이 없어 **바로 stable**이 된다. 주소는 스택 출력의 `DistributionDomainName`이다.
+
+```bash
+aws cloudformation describe-stacks --stack-name my-shop-canary --region ap-northeast-2 \
+  --query "Stacks[0].Outputs[?OutputKey=='DistributionDomainName'].OutputValue" --output text
+# → dxxxxxxxxxxxx.cloudfront.net
+```
+
+### 7. 두 번째 배포: 카나리
+
+코드를 고치고 커밋한 뒤 다시 배포하면 이번에는 **방문자 5%에게만** 나간다.
+
+```bash
+npx kkanari deploy
+npx kkanari status
+```
+
+```
+stable   7adc3a8
+canary   dea9baa   5%   단계 1/3
+next     25%
+```
+
+여기서 할 수 있는 것
+
+| 하고 싶은 것 | 방법 |
+|---|---|
+| 내 브라우저에서 새 버전 보기 | `https://<주소>/?__canary=<canary ID>` (해제: `?__canary=off`) |
+| 비율 바꾸기 | `npx kkanari set 50` |
+| 모두에게 내보내기 | `npx kkanari promote` |
+| 카나리 중단 | `npx kkanari rollback` |
+| 전환한 뒤 문제를 발견해 되돌리기 | `npx kkanari revert` |
+| 보관 중인 릴리스 보기 | `npx kkanari list` |
+| 실제 비율과 설정 점검 | `npx kkanari doctor --live https://<주소>/` |
+
+비율 변경은 15초 안팎에 반영된다.
+
+> **단계(5% → 25% → 100%)는 저절로 올라가지 않는다.** 누군가 주기적으로 `kkanari tick`을 실행해야 한다. 방법은 둘이다.
+> - 배포하고 이어서 지켜보기: `npx kkanari deploy --watch` (1분마다 판단, 승인 단계에서 멈춘다)
+> - 만들어진 GitHub Actions 워크플로 `kkanari-tick.yml` (5분마다)
+>
+> 둘 다 없으면 `set`·`promote`로 직접 올린다. 설정 파일의 `rollout.steps`에서 단계와 대기 시간을 바꾼다.
+
+### 8. 자동 롤백 켜기 (선택)
+
+오류 수집 도구에 릴리스 ID를 넘기고, 설정 파일의 `guard` 주석을 푼다. 토큰은 환경변수 `SENTRY_AUTH_TOKEN`으로 넘긴다.
+
 ```ts
-// 오류 수집 도구에 릴리스 ID를 넘긴다 (자동 롤백에 필요)
+import * as Sentry from '@sentry/react'
 import { release } from '@kkanari/runtime'
+
 Sentry.init({ dsn: '…', release })
 ```
 
-Next.js는 static export만 된다.
+canary 오류율이 stable보다 통계적으로 확실히 높으면 `tick`/`watch`가 자동으로 롤백한다. (판정 로직은 실제 AWS에서 확인했지만 Sentry 연동 자체는 아직 확인하지 않았다)
+
+### 9. GitHub Actions로 옮기기 (선택)
+
+1. `init`을 `--github org/repo`와 함께 다시 실행해 IAM 역할이 든 템플릿을 만들고 스택을 갱신한다. 계정에 GitHub OIDC 공급자(`token.actions.githubusercontent.com`)가 있어야 한다.
+2. 스택 출력의 `DeployRoleArn`, `ControlRoleArn`을 저장소 변수 `KKANARI_DEPLOY_ROLE`, `KKANARI_CONTROL_ROLE`에 넣는다.
+3. 수동 제어 워크플로는 `production` 환경을 쓴다. 저장소 설정에서 이 환경에 승인자를 지정하면 승인·전환·롤백을 누를 수 있는 사람을 제한한다.
+
+(워크플로는 아직 실제 GitHub에서 돌려 보지 않았다)
+
+### 10. 다 쓴 뒤 지우기
+
+```bash
+aws cloudformation delete-stack --stack-name my-shop-canary --region ap-northeast-2
+```
+
+버킷은 실수로 지우지 않도록 스택을 지워도 **남는다**(버전 관리도 켜져 있다). 콘솔의 S3 화면에서 버킷을 "비우기"(모든 버전 포함)한 뒤 삭제한다.
+
+### Next.js
+
+static export만 된다.
 
 ```js
 // next.config.js
@@ -93,14 +235,7 @@ const { withCanary } = require('@kkanari/next')
 module.exports = withCanary({ output: 'export' })
 ```
 
-배포한다. 첫 배포는 비교할 stable이 없어 바로 stable이 된다.
-
-```bash
-kkanari deploy
-kkanari status
-```
-
-이미 S3 + CloudFront로 운영 중이면 [docs/adoption.md](docs/adoption.md)를 따라 무중단으로 붙인다.
+`init`은 `package.json`에서 `next`를 감지하면 설정 파일의 `routing`을 `{ mode: 'static' }`, `build.outDir`를 `out`으로 둔다. (Next.js 연동은 단위 테스트만 했고 실제 배포는 아직이다)
 
 ## 패키지
 

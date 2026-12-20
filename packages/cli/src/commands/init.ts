@@ -131,7 +131,7 @@ export const init: ExtraCommand = async (env: CliEnv) => {
     github
       ? `GitHub 저장소 변수에 역할 ARN을 넣는다 (스택 output의 DeployRoleArn, ControlRoleArn)\n` +
         `     KKANARI_DEPLOY_ROLE, KKANARI_CONTROL_ROLE. 수동 제어 워크플로는 production 환경을 쓴다`
-      : `GitHub 저장소 변수 KKANARI_DEPLOY_ROLE, CANARY_CONTROL_ROLE에 역할 ARN을 넣는다\n` +
+      : `GitHub 저장소 변수 KKANARI_DEPLOY_ROLE, KKANARI_CONTROL_ROLE에 역할 ARN을 넣는다\n` +
         `     역할까지 만들려면 --github <org/repo>로 다시 만든다`,
     `첫 배포를 한다. 첫 릴리스는 바로 stable이 된다\n     ${x} kkanari deploy`,
   ].filter((s): s is string => s !== null)
@@ -283,7 +283,7 @@ function setupSteps(cwd: string, pm: PackageManager, region: string, roleVar: st
 
 function deployWorkflow(cwd: string, pm: PackageManager, region: string): string {
   return `# main에 올라오면 빌드해서 올리고 카나리를 시작한다.
-# 저장소 변수 CANARY_DEPLOY_ROLE에 배포 역할 ARN을 넣어 둔다.
+# 저장소 변수 KKANARI_DEPLOY_ROLE에 배포 역할 ARN을 넣어 둔다.
 name: kkanari-deploy
 
 on:
@@ -309,7 +309,7 @@ ${setupSteps(cwd, pm, region, 'KKANARI_DEPLOY_ROLE')}
 function controlWorkflow(cwd: string, pm: PackageManager, region: string): string {
   return `# 비율 조정·승인·롤백을 손으로 실행한다.
 # production 환경을 거치므로 환경 보호 규칙(승인자)을 걸 수 있다.
-# 저장소 변수 CANARY_CONTROL_ROLE에 제어 역할 ARN을 넣어 둔다.
+# 저장소 변수 KKANARI_CONTROL_ROLE에 제어 역할 ARN을 넣어 둔다.
 name: kkanari-control
 
 on:
@@ -371,7 +371,7 @@ ${setupSteps(cwd, pm, region, 'KKANARI_CONTROL_ROLE')}
 function tickWorkflow(cwd: string, pm: PackageManager, region: string): string {
   return `# 5분마다 지표를 보고 한 단계 올리거나 롤백한다. 카나리가 없으면 아무것도 하지 않는다.
 # 자동 롤백이 일어나면 종료 코드 5로 끝나 작업이 실패로 표시된다. 일부러 그렇게 둔다.
-# 저장소 변수 CANARY_CONTROL_ROLE에 제어 역할 ARN을 넣어 둔다.
+# 저장소 변수 KKANARI_CONTROL_ROLE에 제어 역할 ARN을 넣어 둔다.
 name: kkanari-tick
 
 on:

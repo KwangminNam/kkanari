@@ -228,6 +228,24 @@ describe('link: 값 찾기', () => {
     expect(env.results[0]).toMatchObject({ written: false, provider: { kvsArn: KVS, bucket: 'b' } })
     expect(existsSync(join(env.cwd, 'kkanari.config.ts'))).toBe(false)
   })
+  it('--stack에 --region이 없으면 설정 파일의 리전으로 찾는다 (init 안내 그대로 쳤을 때)', async () => {
+    const saved = { a: process.env.AWS_REGION, b: process.env.AWS_DEFAULT_REGION }
+    delete process.env.AWS_REGION
+    delete process.env.AWS_DEFAULT_REGION
+    try {
+      const env = makeEnv({ flags: { stack: 'shop-canary' }, dryRun: true, json: true })
+      const cfn = {
+        send: async () => ({
+          Stacks: [{ Outputs: [{ OutputKey: 'KvsArn', OutputValue: KVS }, { OutputKey: 'BucketName', OutputValue: 'b' }] }],
+        }),
+      }
+      expect(await runLink(env, { cfn } as never)).toBe(0)
+      expect(env.results[0]).toMatchObject({ provider: { region: 'ap-northeast-2', kvsArn: KVS } })
+    } finally {
+      if (saved.a !== undefined) process.env.AWS_REGION = saved.a
+      if (saved.b !== undefined) process.env.AWS_DEFAULT_REGION = saved.b
+    }
+  })
   it('viewer-request에 함수가 없으면 --function을 안내하고 종료 코드 3', async () => {
     const { cf } = fakeCf({ GetDistributionConfigCommand: () => ({ DistributionConfig: dist() }) })
     const env = makeEnv({ flags: { distribution: DIST }, json: true })
