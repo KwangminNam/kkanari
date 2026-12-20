@@ -39,7 +39,9 @@
    ```
 
 2. `kkanari.config.ts`에 `guard`를 넣는다.
-3. `tick`·`watch`가 도는 곳에 토큰이 있다 (`SENTRY_AUTH_TOKEN`).
+3. `tick`·`watch`가 도는 곳에 토큰이 있다 (Sentry는 `SENTRY_AUTH_TOKEN`, Datadog은 `DD_API_KEY`·`DD_APP_KEY`, CloudWatch는 권한만).
+
+도구별 설정은 [metrics.md](metrics.md)에 있다.
 
 동작하지 않는 경우
 
@@ -63,6 +65,7 @@
 | `s3:DeleteObject` | `<bucket>/<prefix>/_stable/*` |
 | `s3:ListBucket` | `<bucket>` |
 | `cloudfront-keyvaluestore:DescribeKeyValueStore`, `GetKey`, `PutKey` | KVS |
+| `cloudwatch:GetMetricData` | `*` (`deploy --watch`가 CloudWatch 지표를 읽을 때) |
 
 **제어 역할** — `set`, `approve`, `promote`, `rollback`, `revert`, `pause`, `resume`, `tick`, `watch`, `status`, `list`
 
@@ -72,6 +75,7 @@
 | `s3:PutObject`, `s3:DeleteObject` | `<bucket>/<prefix>/_canary/*`, `<bucket>/<prefix>/_stable/*` |
 | `s3:ListBucket` | `<bucket>` |
 | KVS 세 동작 | KVS |
+| `cloudwatch:GetMetricData` | `*` (guard가 CloudWatch 지표를 쓸 때) |
 
 제어 역할은 릴리스 폴더에 쓸 수 없다. 승인 버튼을 누를 수 있는 사람이 코드를 바꿔치기할 수는 없다.
 

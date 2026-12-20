@@ -223,6 +223,8 @@ export function buildTemplate(config: ResolvedConfig, opts: TemplateOptions): Re
       ],
       Resource: kvsArn,
     }
+    // guard가 CloudWatch 지표를 쓸 때 tick·watch가 읽는다. GetMetricData는 리소스로 좁힐 수 없는 읽기 전용 권한이다
+    const metrics = { Sid: 'ReadGuardMetrics', Effect: 'Allow', Action: 'cloudwatch:GetMetricData', Resource: '*' }
     const mirrorCleanup = {
       Sid: 'MirrorCleanup',
       Effect: 'Allow',
@@ -245,6 +247,7 @@ export function buildTemplate(config: ResolvedConfig, opts: TemplateOptions): Re
       mirrorCleanup,
       list,
       kvs,
+      metrics,
     ])
     // set·approve·promote·rollback·tick 등. 릴리스 폴더에는 쓰지 못한다.
     // production 환경을 거친 수동 실행과 main에서 도는 예약 실행(tick)이 받는다
@@ -263,6 +266,7 @@ export function buildTemplate(config: ResolvedConfig, opts: TemplateOptions): Re
         mirrorCleanup,
         list,
         kvs,
+        metrics,
       ],
     )
     outputs.DeployRoleArn = { Value: { 'Fn::GetAtt': ['DeployRole', 'Arn'] } }

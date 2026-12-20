@@ -47,15 +47,15 @@ kkanari works with any frontend that builds to static files and is served from S
 - deploy, ratio changes, promote, rollback and revert reach visitors in about 12–15 seconds
 - a 50% canary measured 47.3% over 400 simulated visitors; the cache did not split per visitor
 - automatic progression 10% → 30% → stable with no human step
-- automatic rollback of a release with a 5% error rate, on the first check
+- automatic rollback of a release with a 5% error rate, on the first check (also with CloudWatch metrics as the source)
 - **zero Terraform drift** after more than ten deploys, rollbacks and promotes
 - the CloudFormation quick-start template deploys and serves traffic
 
 Testing on real AWS found five bugs that the local test suite missed. All five are fixed. One of them, an `await` placement that CloudFront's JavaScript runtime rejects, made every request return 503. Details: [docs/poc-checklist.md](docs/poc-checklist.md).
 
-**Not verified yet**: the Sentry metric provider, the GitHub Actions workflows, real browsers (back/forward cache, mobile Safari), frameworks other than plain Vite and Next.js static export.
+**Not verified yet**: the Sentry and Datadog metric providers, the GitHub Actions workflows, real browsers (back/forward cache, mobile Safari), frameworks other than plain Vite and Next.js static export.
 
-300 local tests pass.
+313 local tests pass.
 
 ## Quick start (new project)
 
@@ -209,16 +209,22 @@ A ratio change takes about 15 seconds to reach visitors.
 
 ### 8. Turn on automatic rollback (optional)
 
-Pass the release ID to your error tracker, then uncomment the `guard` block in the config. Provide the token through the `SENTRY_AUTH_TOKEN` environment variable.
+Pass the release ID to your error tracker, then name that tracker in the config's `guard`.
+
+| Tool | In your app | `guard.provider.type` |
+|---|---|---|
+| CloudWatch metrics | Emit session and error metrics with a `Release` dimension | `cloudwatch` |
+| Sentry | `Sentry.init({ dsn, release })` | `sentry` |
+| Datadog RUM | `datadogRum.init({ …, version: release })` | `datadog-rum` |
+| Anything else (New Relic, in-house logs, …) | Expose an endpoint or module that returns per-release counts | `http`, `custom` |
 
 ```ts
-import * as Sentry from '@sentry/react'
-import { release } from '@kkanari/runtime'
-
-Sentry.init({ dsn: '…', release })
+import { release } from '@kkanari/runtime'   // this build's release ID
 ```
 
-If the canary's error rate is clearly higher than stable's, `tick` and `watch` roll it back automatically. "Clearly" means statistically significant, not just a few unlucky sessions. The decision logic was verified on real AWS. The Sentry integration itself has not been tested yet.
+If the canary's error rate is clearly higher than stable's, `tick` and `watch` roll it back automatically. "Clearly" means statistically significant, so a few unlucky sessions do not trigger a rollback. Progression and rollback were verified end to end on real AWS with CloudWatch. Sentry and Datadog have not been tested against real accounts yet.
+
+Per-tool configuration and caveats (Korean): [docs/metrics.md](docs/metrics.md)
 
 ### 9. Move to GitHub Actions (optional)
 
@@ -285,6 +291,7 @@ The documentation is currently written in Korean.
 | [docs/adoption.md](docs/adoption.md) | attaching to a running production environment |
 | [docs/operations.md](docs/operations.md) | commands by situation, IAM, automatic rollback, incidents |
 | [docs/poc-checklist.md](docs/poc-checklist.md) | real-AWS test results and what is still unverified |
+| [docs/metrics.md](docs/metrics.md) | metrics for automatic rollback: CloudWatch, Sentry, Datadog, HTTP, custom |
 | [docs/security.md](docs/security.md) | credentials, outbound requests, stored data, permissions, visitor-side security |
 | [infra/terraform/README.md](infra/terraform/README.md) | Terraform module |
 

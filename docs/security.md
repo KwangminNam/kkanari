@@ -12,7 +12,7 @@ kkanari가 무엇에 접근하고, 무엇을 어디에 저장하고, 무엇을 �
 
 - kkanari는 AWS 자격증명을 **직접 받거나 저장하지 않는다.** AWS SDK의 기본 방식으로 읽는다. AWS CLI와 같은 방식이라 `aws configure`, `AWS_PROFILE`, SSO, CI가 넣어 준 단기 자격증명을 그대로 쓴다.
 - 자격증명을 파일에 쓰거나, 화면에 찍거나, AWS 밖으로 보내지 않는다. 오류 메시지에도 넣지 않는다. 스택 트레이스는 `KKANARI_DEBUG=1`일 때만 나온다.
-- 설정 파일(`kkanari.config.ts`)에는 비밀을 적을 수 없다. `token`, `secret`, `password`, `accessKey` 같은 항목이 있으면 설정 검증에서 **거부한다.** Sentry 토큰이나 Slack 주소는 환경변수 **이름**만 적고(`tokenEnv: 'SENTRY_AUTH_TOKEN'`), 값은 실행할 때 환경변수에서 읽는다.
+- 설정 파일(`kkanari.config.ts`)에는 비밀을 적을 수 없다. `token`, `secret`, `password`, `accessKey` 같은 항목이 있으면 설정 검증에서 **거부한다.** Sentry 토큰, Datadog 키, Slack 주소는 환경변수 **이름**만 적고(`tokenEnv: 'SENTRY_AUTH_TOKEN'`), 값은 실행할 때 환경변수에서 읽는다.
 
 ### AWS CLI가 이미 깔려 있어도 괜찮은가
 
@@ -25,8 +25,9 @@ kkanari는 AWS CLI가 쓰는 자격증명을 함께 쓸 뿐, 더 많은 권한�
 
 | 대상 | 언제 | 무엇을 |
 |---|---|---|
-| 내 AWS 계정 (S3, CloudFront, KeyValueStore, STS, CloudFormation) | 모든 명령 | AWS SDK 호출 |
-| Sentry | `guard`에 Sentry를 설정했을 때만 | 릴리스 ID로 세션·이슈 수를 조회한다 (읽기만) |
+| 내 AWS 계정 (S3, CloudFront, KeyValueStore, STS, CloudFormation, CloudWatch) | 모든 명령. CloudWatch는 `guard`에 설정했을 때만 | AWS SDK 호출 |
+| Sentry, Datadog | `guard`에 설정했을 때만 | 릴리스 ID로 세션·오류 수를 조회한다 (읽기만) |
+| 직접 정한 지표 엔드포인트 | `guard`에 `http`를 설정했을 때만 | 릴리스 ID와 구간을 쿼리로 보낸다 |
 | Slack, webhook | `notify`를 설정했을 때만 | 배포·전환·롤백 알림 한 줄 |
 | 내 사이트 주소 | `doctor --live <주소>`, `attach`/`detach`의 반영 확인 | 일반 GET 요청 |
 
@@ -50,7 +51,7 @@ kkanari는 AWS CLI가 쓰는 자격증명을 함께 쓸 뿐, 더 많은 권한�
 |---|---|---|---|
 | 인프라 생성 | 처음 한 번, 인프라 담당자 | 버킷·함수·KVS·배포 만들기 | — |
 | **배포 역할** | `deploy` (CI) | `<prefix>/` 아래에 쓰기(릴리스 업로드, 진행 상태), KVS 값 바꾸기 | 함수·배포·IAM 수정, `<prefix>/` 밖의 버킷 경로에 쓰기, 릴리스 지우기 |
-| **제어 역할** | `set`, `promote`, `rollback`, `tick` 등 | KVS 값 바꾸기, 진행 상태 쓰기 | **릴리스 폴더에 쓰기** |
+| **제어 역할** | `set`, `promote`, `rollback`, `tick` 등 | KVS 값 바꾸기, 진행 상태 쓰기, CloudWatch 지표 읽기 | **릴리스 폴더에 쓰기** |
 
 - 제어 역할은 릴리스 폴더에 쓸 수 없다. 승인·전환 버튼을 누를 수 있는 사람이 코드를 바꿔치기할 수 없다.
 - 일상 배포에는 CloudFront 함수나 배포 설정을 고칠 권한이 필요 없다. 그 권한이 필요한 것은 IaC 없는 환경용 `attach`/`detach`뿐이다.

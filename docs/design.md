@@ -337,7 +337,7 @@ export interface ReleaseStats {
 }
 ```
 
-`guard.provider: { type: 'custom', module: './metrics.mjs' }`로 이 인터페이스를 default export하는 파일을 지정한다.
+내장 공급자는 `cloudwatch`, `sentry`, `datadog-rum`, `http`이고, `guard.provider: { type: 'custom', module: './metrics.mjs' }`로 이 인터페이스를 default export하는 파일을 지정할 수도 있다. 도구별 설정: [metrics.md](metrics.md)
 
 ---
 

@@ -99,8 +99,67 @@ export type GuardRule =
 
 export type MetricProviderConfig =
   | { type: 'sentry'; org: string; project: string; tokenEnv?: string; host?: string; environment?: string }
+  | DatadogRumConfig
+  | CloudWatchMetricsConfig
+  | HttpMetricsConfig
   /** MetricProvider를 default export하는 파일 경로 (설정 파일 기준 상대 경로) */
   | { type: 'custom'; module: string }
+
+/**
+ * Datadog RUM. 앱에서 `datadogRum.init({ version: release })`로 릴리스 ID를 넘긴다.
+ * 표본 = 세션 수, 오류 = 오류가 하나라도 난 세션 수, 오류 종류 = issueFacet별 그룹
+ */
+export interface DatadogRumConfig {
+  type: 'datadog-rum'
+  applicationId: string
+  /** Datadog 사이트. 기본값 'datadoghq.com'. 예: 'datadoghq.eu', 'us5.datadoghq.com', 'ap1.datadoghq.com' */
+  site?: string
+  /** 기본값 'DD_API_KEY' */
+  apiKeyEnv?: string
+  /** 기본값 'DD_APP_KEY'. rum_apps_read 권한이 있어야 한다 */
+  appKeyEnv?: string
+  /** 릴리스로 거르는 검색어. `{release}`가 릴리스 ID로 바뀐다. 기본값 'version:{release}' */
+  versionQuery?: string
+  /** 오류 종류로 묶을 속성. 기본값 '@issue.id' */
+  issueFacet?: string
+  /** 검색어에 덧붙일 조건. 예: 'env:production' */
+  extraQuery?: string
+}
+
+/**
+ * CloudWatch 지표. 릴리스 차원이 붙은 지표 두 개(표본, 오류)를 합산한다.
+ * CloudWatch RUM의 기본 지표에는 버전 차원이 없어서 직접 남긴 지표(PutMetricData, 로그 지표 필터 등)를 쓴다.
+ */
+export interface CloudWatchMetricsConfig {
+  type: 'cloudwatch'
+  namespace: string
+  /** 표본(세션·페이지뷰) 수 지표 이름 */
+  samplesMetric: string
+  /** 오류 지표 이름 */
+  errorsMetric: string
+  /** 릴리스 ID가 들어 있는 차원 이름. 기본값 'Release' */
+  releaseDimension?: string
+  /** 함께 걸 고정 차원. 예: { Environment: 'production' } */
+  dimensions?: Record<string, string>
+  /**
+   * 오류 지표가 무엇을 세는가. 기본값 'sessions'(오류가 난 표본 수).
+   * 'events'면 오류 횟수로 보고 표본 수를 넘지 않게 자른다 (세션당 여러 번 나는 오류가 과장된다)
+   */
+  errorsAre?: 'sessions' | 'events'
+  /** 기본값은 provider.region */
+  region?: string
+}
+
+/**
+ * 직접 만든 HTTP 엔드포인트. 사내 로그·다른 도구를 연결할 때 쓴다.
+ * GET <url>?release=<id>&since=<ISO>&until=<ISO> → { "samples": 1234, "errored": 5, "issueIds": ["a"] }
+ */
+export interface HttpMetricsConfig {
+  type: 'http'
+  url: string
+  /** 요청 헤더. 값은 환경변수 이름이다. 예: { Authorization: 'METRICS_TOKEN' } */
+  headersEnv?: Record<string, string>
+}
 
 export interface NotifyConfig {
   slack?: { webhookEnv: string }
@@ -342,10 +401,64 @@ export function validateConfig(raw: unknown): ValidateResult {
           host: typeof g.provider.host === 'string' ? g.provider.host : 'https://sentry.io',
           ...(typeof g.provider.environment === 'string' ? { environment: g.provider.environment } : {}),
         }
+      } else if (g.provider.type === 'datadog-rum') {
+        const p = g.provider
+        known(p, 'guard.provider', ['type', 'applicationId', 'site', 'apiKeyEnv', 'appKeyEnv', 'versionQuery', 'issueFacet', 'extraQuery'])
+        const opt = (k: string): string | undefined => (p[k] === undefined ? undefined : str(p[k], `guard.provider.${k}`))
+        const versionQuery = opt('versionQuery')
+        if (versionQuery !== undefined && !versionQuery.includes('{release}')) {
+          err('guard.provider.versionQuery', '{release} 자리가 있어야 한다')
+        }
+        const site = opt('site')
+        if (site !== undefined && !/^[a-z0-9.-]+$/.test(site)) err('guard.provider.site', "'datadoghq.com' 같은 사이트 이름이어야 한다")
+        mp = {
+          type: 'datadog-rum',
+          applicationId: str(p.applicationId, 'guard.provider.applicationId'),
+          site: site ?? 'datadoghq.com',
+          apiKeyEnv: opt('apiKeyEnv') ?? 'DD_API_KEY',
+          appKeyEnv: opt('appKeyEnv') ?? 'DD_APP_KEY',
+          versionQuery: versionQuery ?? 'version:{release}',
+          issueFacet: opt('issueFacet') ?? '@issue.id',
+          ...(opt('extraQuery') ? { extraQuery: opt('extraQuery') as string } : {}),
+        }
+      } else if (g.provider.type === 'cloudwatch') {
+        const p = g.provider
+        known(p, 'guard.provider', ['type', 'namespace', 'samplesMetric', 'errorsMetric', 'releaseDimension', 'dimensions', 'errorsAre', 'region'])
+        let dimensions: Record<string, string> = {}
+        if (p.dimensions !== undefined) {
+          if (isObj(p.dimensions) && Object.values(p.dimensions).every((v) => typeof v === 'string')) {
+            dimensions = p.dimensions as Record<string, string>
+          } else err('guard.provider.dimensions', '{ 이름: 값 } 형태의 문자열 객체여야 한다')
+        }
+        if (p.errorsAre !== undefined && p.errorsAre !== 'sessions' && p.errorsAre !== 'events') {
+          err('guard.provider.errorsAre', "'sessions' 또는 'events'여야 한다")
+        }
+        mp = {
+          type: 'cloudwatch',
+          namespace: str(p.namespace, 'guard.provider.namespace'),
+          samplesMetric: str(p.samplesMetric, 'guard.provider.samplesMetric'),
+          errorsMetric: str(p.errorsMetric, 'guard.provider.errorsMetric'),
+          releaseDimension: p.releaseDimension === undefined ? 'Release' : str(p.releaseDimension, 'guard.provider.releaseDimension'),
+          dimensions,
+          errorsAre: p.errorsAre === 'events' ? 'events' : 'sessions',
+          ...(p.region === undefined ? {} : { region: str(p.region, 'guard.provider.region') }),
+        }
+      } else if (g.provider.type === 'http') {
+        const p = g.provider
+        known(p, 'guard.provider', ['type', 'url', 'headersEnv'])
+        const url = str(p.url, 'guard.provider.url')
+        if (url && !/^https?:\/\//.test(url)) err('guard.provider.url', 'http:// 또는 https://로 시작해야 한다')
+        let headersEnv: Record<string, string> = {}
+        if (p.headersEnv !== undefined) {
+          if (isObj(p.headersEnv) && Object.values(p.headersEnv).every((v) => typeof v === 'string')) {
+            headersEnv = p.headersEnv as Record<string, string>
+          } else err('guard.provider.headersEnv', '{ 헤더 이름: 환경변수 이름 } 형태여야 한다')
+        }
+        mp = { type: 'http', url, headersEnv }
       } else if (g.provider.type === 'custom') {
         known(g.provider, 'guard.provider', ['type', 'module'])
         mp = { type: 'custom', module: str(g.provider.module, 'guard.provider.module') }
-      } else err('guard.provider.type', "'sentry' 또는 'custom'이어야 한다")
+      } else err('guard.provider.type', "'sentry', 'datadog-rum', 'cloudwatch', 'http', 'custom' 중 하나여야 한다")
 
       const rules: GuardRule[] = []
       if (!Array.isArray(g.rules) || g.rules.length === 0) err('guard.rules', '규칙이 하나 이상 있어야 한다')
@@ -376,6 +489,10 @@ export function validateConfig(raw: unknown): ValidateResult {
             rules.push({ metric: 'newIssues', max: typeof rule.max === 'number' ? rule.max : 0 })
           } else err(`${at}.metric`, "'errorRate' 또는 'newIssues'여야 한다")
         })
+      }
+
+      if (mp.type === 'cloudwatch' && rules.some((r) => r.metric === 'newIssues')) {
+        err('guard.rules', "CloudWatch 지표로는 오류 종류를 알 수 없어 'newIssues' 규칙을 쓸 수 없다")
       }
 
       let minSamples = 200

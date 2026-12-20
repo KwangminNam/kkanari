@@ -95,6 +95,13 @@ describe('CloudFormation 템플릿', () => {
     expect(JSON.stringify(statement[0].Resource)).toContain(':s3:::shop-releases/releases/*')
     expect(JSON.stringify(statement[0].Condition.StringEquals['AWS:SourceArn'])).toContain('distribution/${Distribution}')
   })
+  it('배포·제어 역할은 guard용 CloudWatch 지표를 읽을 수 있다 (deploy --watch, tick)', () => {
+    const t = template({ withDistribution: true, githubRepository: 'my-org/shop' }).Resources
+    for (const name of ['DeployRole', 'ControlRole']) {
+      const statements = t[name]!.Properties.Policies[0].PolicyDocument.Statement
+      expect(statements, name).toContainEqual({ Sid: 'ReadGuardMetrics', Effect: 'Allow', Action: 'cloudwatch:GetMetricData', Resource: '*' })
+    }
+  })
   it('진행 상태와 릴리스 메타데이터는 함수가 빠져도 CloudFront로 나가지 않는다', () => {
     const [, deny] = template({ withDistribution: true }).Resources.BucketPolicy!.Properties.PolicyDocument.Statement
     expect(deny).toMatchObject({ Effect: 'Deny', Principal: { Service: 'cloudfront.amazonaws.com' }, Action: 's3:GetObject' })

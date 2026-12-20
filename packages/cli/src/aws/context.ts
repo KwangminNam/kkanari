@@ -6,6 +6,9 @@ import type { Ctx } from '../commands/context.js'
 import type { ResolvedConfig } from '../core/config.js'
 import type { Logger, MetricProvider, Notifier } from '../ports/index.js'
 import { LogNotifier, MultiNotifier, SlackNotifier, WebhookNotifier } from '../providers/notify.js'
+import { createCloudWatchProvider } from '../providers/cloudwatch.js'
+import { DatadogRumMetricProvider } from '../providers/datadog.js'
+import { HttpMetricProvider } from '../providers/http.js'
 import { SentryMetricProvider } from '../providers/sentry.js'
 import { KvsChannelStore } from './kvs.js'
 import { S3ReleaseStorage } from './s3.js'
@@ -36,6 +39,46 @@ async function createMetrics(config: ResolvedConfig, configPath: string): Promis
       host: guard.provider.host ?? 'https://sentry.io',
       ...(guard.provider.environment ? { environment: guard.provider.environment } : {}),
     })
+  }
+  if (guard.provider.type === 'datadog-rum') {
+    const p = guard.provider
+    const apiKey = process.env[p.apiKeyEnv ?? 'DD_API_KEY']
+    const appKey = process.env[p.appKeyEnv ?? 'DD_APP_KEY']
+    if (!apiKey || !appKey) {
+      throw new Error(`guard를 쓰려면 환경변수 ${p.apiKeyEnv ?? 'DD_API_KEY'}, ${p.appKeyEnv ?? 'DD_APP_KEY'}에 Datadog 키가 있어야 한다`)
+    }
+    return new DatadogRumMetricProvider({
+      applicationId: p.applicationId,
+      site: p.site ?? 'datadoghq.com',
+      apiKey,
+      appKey,
+      versionQuery: p.versionQuery ?? 'version:{release}',
+      issueFacet: p.issueFacet ?? '@issue.id',
+      ...(p.extraQuery ? { extraQuery: p.extraQuery } : {}),
+    })
+  }
+  if (guard.provider.type === 'cloudwatch') {
+    const p = guard.provider
+    return createCloudWatchProvider(
+      {
+        namespace: p.namespace,
+        samplesMetric: p.samplesMetric,
+        errorsMetric: p.errorsMetric,
+        releaseDimension: p.releaseDimension ?? 'Release',
+        dimensions: p.dimensions ?? {},
+        errorsAre: p.errorsAre ?? 'sessions',
+      },
+      p.region ?? config.provider.region,
+    )
+  }
+  if (guard.provider.type === 'http') {
+    const headers: Record<string, string> = {}
+    for (const [name, envName] of Object.entries(guard.provider.headersEnv ?? {})) {
+      const value = process.env[envName]
+      if (!value) throw new Error(`guard의 지표 엔드포인트 헤더 ${name}에 쓸 환경변수 ${envName}가 없다`)
+      headers[name] = value
+    }
+    return new HttpMetricProvider(guard.provider.url, headers)
   }
   const file = resolve(dirname(configPath), guard.provider.module)
   const mod = (await import(pathToFileURL(file).href)) as { default?: MetricProvider }

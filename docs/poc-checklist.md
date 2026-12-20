@@ -34,6 +34,7 @@
 | 쿠키가 달라도 HTML 캐시가 갈리지 않는다 | ✅ 두 번째 요청부터 `Hit from cloudfront` |
 | 자동 진행 10% → 30% → stable (대기 1분) | ✅ 사람 개입 없이 131초 |
 | 자동 롤백 (canary 오류율 5%, stable 0.2%) | ✅ 첫 판단(4초)에 롤백, 종료 코드 5 (결함 2를 고친 뒤) |
+| CloudWatch 지표로 자동 진행·자동 롤백 (`PutMetricData`로 `Release` 차원 지표를 넣음) | ✅ 정상 릴리스 10% → 30% → stable (135초), 오류 세션 5% 릴리스는 지표를 넣은 뒤 첫 판단에 롤백. 판정에 찍힌 값(1000개 중 50개, stable 0.20%)이 넣은 값과 같다 |
 | 롤백된 릴리스의 JS 조각을 나중에 요청 (열린 탭) | ✅ 200 |
 | 강제 지정: 허용 목록 밖은 무시, 미리 보기 302 + 고정 쿠키, `?__canary=off` 해제 | ✅ |
 | `link --from-terraform`, `link --stack` | ✅ |
@@ -57,7 +58,7 @@
 
 | # | 항목 | 이유 |
 |---|---|---|
-| 1 | Sentry 지표 공급자 | Sentry 계정이 없다. 자동 롤백 로직은 `custom` 공급자로 실측했다. Sentry API 응답 형식만 남았다 (`packages/cli/src/providers/sentry.ts`) |
+| 1 | Sentry·Datadog 지표 공급자 | 계정이 없다. 자동 롤백 로직은 `custom`·`cloudwatch` 공급자로 실측했다. 남은 것은 각 API의 응답 형식이다. Datadog은 버전 검색어와 오류 종류 속성 이름도 문서로 확인하지 못했다 (`packages/cli/src/providers/`) |
 | 2 | GitHub Actions 워크플로 (OIDC 역할, cron 지연) | 저장소가 없다 |
 | 3 | `attach --prepare` (KVS·함수를 CLI가 만들기) | 테스트 환경은 Terraform이 만들었다 |
 | 4 | 서울 밖 엣지의 반영 시간 | 서울에서만 쟀다 |

@@ -99,6 +99,12 @@ data "aws_iam_policy_document" "deploy" {
     actions   = local.kvs_actions
     resources = [aws_cloudfront_key_value_store.this.arn]
   }
+  # guard가 CloudWatch 지표를 쓸 때 tick·watch가 읽는다. 리소스로 좁힐 수 없는 읽기 전용 권한이다
+  statement {
+    sid       = "ReadGuardMetrics"
+    actions   = ["cloudwatch:GetMetricData"]
+    resources = ["*"]
+  }
 }
 
 # set, approve, promote, rollback, revert, pause, resume, tick, watch, status, list
@@ -143,6 +149,12 @@ data "aws_iam_policy_document" "control" {
     sid       = "ChannelState"
     actions   = local.kvs_actions
     resources = [aws_cloudfront_key_value_store.this.arn]
+  }
+  # guard가 CloudWatch 지표를 쓸 때 tick·watch가 읽는다. 리소스로 좁힐 수 없는 읽기 전용 권한이다
+  statement {
+    sid       = "ReadGuardMetrics"
+    actions   = ["cloudwatch:GetMetricData"]
+    resources = ["*"]
   }
 }
 

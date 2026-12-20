@@ -45,15 +45,15 @@ kkanari revert            # 전환한 뒤에 문제를 발견했을 때 직전 s
 - 배포·비율 변경·전환·롤백·되돌리기가 약 12~15초 안에 방문자에게 반영된다
 - 50% 카나리를 방문자 400명으로 재니 47.3%. 방문자마다 캐시가 갈리지 않았다
 - 10% → 30% → stable 자동 진행. 사람 개입 없음
-- 오류율 5% 릴리스를 첫 판단에서 자동 롤백
+- 오류율 5% 릴리스를 첫 판단에서 자동 롤백 (CloudWatch 지표로도 확인)
 - 배포·롤백·전환을 10번 넘게 한 뒤에도 **Terraform 드리프트 0**
 - 빠른 시작용 CloudFormation 템플릿이 배포되고 트래픽을 받는다
 
 로컬 테스트를 모두 통과한 상태에서 실제 AWS가 결함 5개를 찾아냈고 모두 고쳤다. 그중 하나는 CloudFront 자바스크립트 런타임이 받지 않는 `await` 위치 때문에 모든 요청이 503이 나는 결함이었다. 자세한 내용: [docs/poc-checklist.md](docs/poc-checklist.md)
 
-**아직 확인하지 않은 것**: Sentry 지표 공급자, GitHub Actions 워크플로, 실제 브라우저(뒤로 가기 캐시, 모바일 Safari), 순수 Vite·Next.js static export 밖의 프레임워크
+**아직 확인하지 않은 것**: Sentry·Datadog 지표 공급자, GitHub Actions 워크플로, 실제 브라우저(뒤로 가기 캐시, 모바일 Safari), 순수 Vite·Next.js static export 밖의 프레임워크
 
-로컬 테스트 300개 통과.
+로컬 테스트 313개 통과.
 
 ## 빠른 시작 (새 프로젝트)
 
@@ -207,16 +207,22 @@ next     25%
 
 ### 8. 자동 롤백 켜기 (선택)
 
-오류 수집 도구에 릴리스 ID를 넘기고, 설정 파일의 `guard` 주석을 푼다. 토큰은 환경변수 `SENTRY_AUTH_TOKEN`으로 넘긴다.
+오류 수집 도구에 릴리스 ID를 넘기고, 설정 파일의 `guard`에 그 도구를 적는다.
+
+| 도구 | 앱에서 | `guard.provider.type` |
+|---|---|---|
+| CloudWatch 지표 | 릴리스 차원(`Release`)을 붙여 세션·오류 지표를 남긴다 | `cloudwatch` |
+| Sentry | `Sentry.init({ dsn, release })` | `sentry` |
+| Datadog RUM | `datadogRum.init({ …, version: release })` | `datadog-rum` |
+| 그 밖의 도구 (New Relic, 사내 로그 등) | 릴리스별 숫자를 돌려주는 엔드포인트나 모듈을 둔다 | `http`, `custom` |
 
 ```ts
-import * as Sentry from '@sentry/react'
-import { release } from '@kkanari/runtime'
-
-Sentry.init({ dsn: '…', release })
+import { release } from '@kkanari/runtime'   // 이 빌드의 릴리스 ID
 ```
 
-canary 오류율이 stable보다 통계적으로 확실히 높으면 `tick`/`watch`가 자동으로 롤백한다. (판정 로직은 실제 AWS에서 확인했지만 Sentry 연동 자체는 아직 확인하지 않았다)
+canary 오류율이 stable보다 통계적으로 확실히 높으면 `tick`/`watch`가 자동으로 롤백한다. 몇 세션의 우연으로는 롤백하지 않는다. CloudWatch로는 실제 AWS에서 자동 진행과 자동 롤백까지 확인했다. Sentry·Datadog 연동은 아직 실제 계정으로 확인하지 않았다.
+
+도구별 설정 예시와 주의할 점: [docs/metrics.md](docs/metrics.md)
 
 ### 9. GitHub Actions로 옮기기 (선택)
 
@@ -281,6 +287,7 @@ module.exports = withCanary({ output: 'export' })
 | [docs/adoption.md](docs/adoption.md) | 운영 중인 환경에 무중단으로 붙이는 절차 |
 | [docs/operations.md](docs/operations.md) | 상황별 명령, 권한, 자동 롤백, 장애 대응 |
 | [docs/poc-checklist.md](docs/poc-checklist.md) | 실제 AWS 실측 결과와 남은 확인 항목 |
+| [docs/metrics.md](docs/metrics.md) | 자동 롤백용 지표 연결: CloudWatch, Sentry, Datadog, HTTP, 직접 짠 코드 |
 | [docs/security.md](docs/security.md) | 자격증명, 밖으로 나가는 요청, 저장하는 것, 권한, 방문자 쪽 보안 |
 | [docs/archive/design-v1.md](docs/archive/design-v1.md) | 원본 설계 문서. 배경, 레퍼런스, 차별점, 테스트 케이스 목록 |
 | [infra/terraform/README.md](infra/terraform/README.md) | Terraform 모듈 |
