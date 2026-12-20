@@ -1,0 +1,120 @@
+# 운영
+
+## 평소 배포
+
+```
+10:00  PR 머지 → kkanari deploy --watch → c3d4e5f 5%
+10:30  watch: 지표 정상 → 25%
+11:30  watch: 다음 단계는 승인 필요 → Slack 알림, 작업 종료
+11:42  승인자가 control 워크플로에서 approve → c3d4e5f가 stable
+```
+
+`rollout.steps`가 없으면 `deploy`는 5%로 시작하고, 이후는 `set`·`promote`·`rollback`으로 직접 조절한다.
+
+## 상황별
+
+| 상황 | 명령 |
+|---|---|
+| canary에 문제가 있다 | `kkanari rollback --reason "결제 버튼 오류"` |
+| **promote한 뒤에** 문제를 발견했다 | `kkanari revert` — 직전 stable로 돌아간다 |
+| 더 예전 버전으로 가야 한다 | `kkanari list` → `kkanari promote <id>` |
+| 잠깐 진행을 멈추고 지켜보고 싶다 | `kkanari pause` … `kkanari resume` |
+| 비율을 직접 정하고 싶다 | `kkanari set 40` (자동 진행은 멈춘다) |
+| 급해서 바로 전체에 내보낸다 | `kkanari deploy --weight 100` 또는 진행 중이면 `kkanari promote` |
+| 진행 중인 canary를 새 커밋으로 바꾼다 | `kkanari deploy --replace` |
+| QA가 미리 본다 | `https://shop.com/?__canary=<id>` (해제는 `?__canary=off`) |
+| PR을 실제 도메인에서 본다 | `kkanari deploy --preview --release pr-123` → `?__canary=pr-123` → `kkanari preview rm pr-123` |
+| 지금 누가 무엇을 보는지 모르겠다 | `kkanari status`, `kkanari simulate /경로 --cookie <방문자 ID>` |
+| 뭔가 이상하다 | `kkanari doctor`, `kkanari doctor --live https://shop.com/` |
+
+`rollback`과 `revert`의 차이: `rollback`은 **canary를 멈춘다**(stable은 그대로). `revert`는 **stable을 바꾼다**.
+
+## 자동 롤백이 동작하려면
+
+1. 앱에서 오류 수집 도구의 release에 릴리스 ID를 넣는다.
+
+   ```ts
+   import { release } from '@kkanari/runtime'
+   Sentry.init({ dsn: '…', release })
+   ```
+
+2. `kkanari.config.ts`에 `guard`를 넣는다.
+3. `tick`·`watch`가 도는 곳에 토큰이 있다 (`SENTRY_AUTH_TOKEN`).
+
+동작하지 않는 경우
+
+| 상태 | 뜻 | 조치 |
+|---|---|---|
+| `판단 보류  표본 40/200` | canary 표본이 `minSamples`보다 적다. 올리지도 내리지도 않는다 | 기다리거나, 트래픽이 적은 서비스면 `minSamples`를 낮추거나 수동으로 운영한다 |
+| `지표를 읽지 못함` | 공급자 호출 실패. 3회 연속이면 알림이 간다 | 토큰과 공급자 상태를 본다. **이 동안 자동 롤백은 없다** |
+| 표본이 계속 0 | release 태그가 안 붙는다 | 1번을 확인한다. `release`가 `local`이면 플러그인이 빠진 것이다 |
+
+오류가 명백하면(예: 세션 50개 중 30개 오류) `minSamples`를 기다리지 않고 롤백한다.
+
+## 권한
+
+역할을 둘로 나눈다. Terraform 모듈과 `init`의 템플릿이 만들어 준다.
+
+**배포 역할** — `deploy`
+
+| 동작 | 대상 |
+|---|---|
+| `s3:PutObject`, `s3:GetObject` | `<bucket>/<prefix>/*` |
+| `s3:DeleteObject` | `<bucket>/<prefix>/_stable/*` |
+| `s3:ListBucket` | `<bucket>` |
+| `cloudfront-keyvaluestore:DescribeKeyValueStore`, `GetKey`, `PutKey` | KVS |
+
+**제어 역할** — `set`, `approve`, `promote`, `rollback`, `revert`, `pause`, `resume`, `tick`, `watch`, `status`, `list`
+
+| 동작 | 대상 |
+|---|---|
+| `s3:GetObject` | `<bucket>/<prefix>/*` |
+| `s3:PutObject`, `s3:DeleteObject` | `<bucket>/<prefix>/_canary/*`, `<bucket>/<prefix>/_stable/*` |
+| `s3:ListBucket` | `<bucket>` |
+| KVS 세 동작 | KVS |
+
+제어 역할은 릴리스 폴더에 쓸 수 없다. 승인 버튼을 누를 수 있는 사람이 코드를 바꿔치기할 수는 없다.
+
+`prune`에는 `<prefix>/*`의 `s3:DeleteObject`가 더 필요하다. 따로 둔다.
+
+CI에서 역할을 받을 때는 **리전 STS 엔드포인트**를 쓴다. KVS API는 SigV4A 서명을 쓰고, 전역 엔드포인트(`sts.amazonaws.com`)가 주는 토큰은 거절된다. `aws-actions/configure-aws-credentials`에 `aws-region`을 주면 된다.
+
+### 버킷 정책
+
+CloudFront(OAC)에는 `<prefix>/*`의 `s3:GetObject`만 준다. 진행 상태 파일은 엣지 함수가 403으로 막지만, 함수가 떨어져 있을 때를 대비해 버킷 정책에서도 `<prefix>/_canary/*`를 빼 두면 더 안전하다.
+
+## 릴리스 정리
+
+```bash
+kkanari prune --dry-run
+kkanari prune
+```
+
+남기는 것: stable, canary, 직전 stable, 미리 보기, 최근 `retention.keep`개, 최근 `retention.minAgeDays`일 안에 트래픽을 받았던 릴리스, 올라가는 중일 수 있는 폴더(24시간).
+
+마지막 항목이 중요하다. 탭을 열어 둔 사용자는 며칠 뒤에도 그 릴리스의 JS 조각을 요청할 수 있다. 폴더를 지우면 화면 이동이 실패한다. 앱에 `reloadOnChunkError()`를 넣어 두면 그때 한 번 새로고침해 지금 버전을 받는다.
+
+## KVS에 장애가 나면
+
+엣지 함수가 KVS를 못 읽으면 모든 방문자를 `<prefix>/_stable/` 폴더로 보낸다. canary는 나가지 않는다.
+
+이 폴더는 stable이 바뀔 때마다 CLI가 새 stable과 같게 만든다. 복사가 실패하면 명령이 경고를 내고, `kkanari status`가 계속 알린다. `kkanari doctor --fix`로 다시 맞춘다.
+
+## 사람이 KVS를 직접 고쳤다면
+
+콘솔에서 KVS 값을 직접 고쳐도 동작한다(급할 때의 마지막 수단이다). 다음 명령이나 tick이 진행 상태를 KVS에 맞춘다. 단계 정보는 잃으므로 "수동 조작 중"이 되고 자동 진행은 멈춘다.
+
+값 형식은 [design.md의 5.1](design.md#51-kvs-값)에 있다. 형식이 틀리면 함수는 `_stable`로 물러난다.
+
+## 종료 코드
+
+| 코드 | 의미 | CI에서 |
+|---|---|---|
+| 0 | 성공 | |
+| 1 | 일반 오류 (빌드 실패, 네트워크, 권한) | 실패 |
+| 2 | 설정·입력 오류 | 실패 |
+| 3 | 상태 충돌 (이미 카나리 진행 중, 없는 릴리스 등) | 실패. 사람이 봐야 한다 |
+| 4 | 동시 수정 충돌이 반복됨 | 다시 실행 |
+| 5 | guard 실패로 롤백됨 | 실패로 두어 눈에 띄게 한다 |
+
+스택 트레이스는 `KKANARI_DEBUG=1`일 때만 나온다.

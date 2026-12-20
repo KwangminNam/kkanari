@@ -1,0 +1,74 @@
+import { userInfo } from 'node:os'
+import { dirname, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts'
+import type { Ctx } from '../commands/context.js'
+import type { ResolvedConfig } from '../core/config.js'
+import type { Logger, MetricProvider, Notifier } from '../ports/index.js'
+import { LogNotifier, MultiNotifier, SlackNotifier, WebhookNotifier } from '../providers/notify.js'
+import { SentryMetricProvider } from '../providers/sentry.js'
+import { KvsChannelStore } from './kvs.js'
+import { S3ReleaseStorage } from './s3.js'
+
+/** 기록에 남길 실행 주체. CI에서는 GitHub 사용자, 로컬에서는 AWS 호출자 */
+async function resolveActor(region: string): Promise<string> {
+  if (process.env.GITHUB_ACTOR) return `github:${process.env.GITHUB_ACTOR}`
+  try {
+    const id = await new STSClient({ region }).send(new GetCallerIdentityCommand({}))
+    if (id.Arn) return id.Arn
+  } catch {
+    // 권한이 없으면 로컬 사용자 이름으로
+  }
+  return `local:${userInfo().username}`
+}
+
+async function createMetrics(config: ResolvedConfig, configPath: string): Promise<MetricProvider | null> {
+  const guard = config.guard
+  if (!guard) return null
+  if (guard.provider.type === 'sentry') {
+    const env = guard.provider.tokenEnv ?? 'SENTRY_AUTH_TOKEN'
+    const token = process.env[env]
+    if (!token) throw new Error(`guard를 쓰려면 환경변수 ${env}에 Sentry 토큰이 있어야 한다`)
+    return new SentryMetricProvider({
+      org: guard.provider.org,
+      project: guard.provider.project,
+      token,
+      host: guard.provider.host ?? 'https://sentry.io',
+      ...(guard.provider.environment ? { environment: guard.provider.environment } : {}),
+    })
+  }
+  const file = resolve(dirname(configPath), guard.provider.module)
+  const mod = (await import(pathToFileURL(file).href)) as { default?: MetricProvider }
+  if (typeof mod.default?.getStats !== 'function') {
+    throw new Error(`${file}은 getStats를 가진 객체를 default export해야 한다`)
+  }
+  return mod.default
+}
+
+function createNotifier(config: ResolvedConfig, log: Logger): Notifier {
+  const targets: Notifier[] = [new LogNotifier(log)]
+  const slack = config.notify.slack && process.env[config.notify.slack.webhookEnv]
+  if (slack) targets.push(new SlackNotifier(slack))
+  else if (config.notify.slack) log.warn(`환경변수 ${config.notify.slack.webhookEnv}가 없어 Slack 알림을 건너뛴다`)
+  const hook = config.notify.webhook && process.env[config.notify.webhook.urlEnv]
+  if (hook) targets.push(new WebhookNotifier(hook))
+  else if (config.notify.webhook) log.warn(`환경변수 ${config.notify.webhook.urlEnv}가 없어 webhook 알림을 건너뛴다`)
+  return new MultiNotifier(targets)
+}
+
+export async function createAwsContext(
+  config: ResolvedConfig,
+  opts: { configPath: string; log: Logger; dryRun: boolean; needMetrics: boolean },
+): Promise<Ctx> {
+  return {
+    config,
+    store: new KvsChannelStore(config.provider.kvsArn, config.provider.key),
+    storage: new S3ReleaseStorage(config.provider.bucket, config.provider.prefix, config.provider.region),
+    metrics: opts.needMetrics ? await createMetrics(config, opts.configPath) : null,
+    notifier: createNotifier(config, opts.log),
+    clock: { now: () => new Date(), sleep: (ms) => new Promise((done) => setTimeout(done, ms)) },
+    actor: await resolveActor(config.provider.region),
+    log: opts.log,
+    dryRun: opts.dryRun,
+  }
+}

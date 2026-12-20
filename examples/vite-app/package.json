@@ -1,0 +1,8 @@
+{
+  "name": "example-vite-app",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite", "build": "vite build" },
+  "dependencies": { "@kkanari/runtime": "workspace:*" },
+  "devDependencies": { "@kkanari/cli": "workspace:*", "@kkanari/vite": "workspace:*", "vite": "^5.4.0" }
+}

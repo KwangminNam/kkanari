@@ -1,0 +1,88 @@
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { readdir, readFile, stat } from 'node:fs/promises'
+import { join, posix, sep } from 'node:path'
+import type { LocalFile } from '../ports/index.js'
+
+/** `**`는 여러 구간, `*`는 한 구간 안에서 맞춘다. 슬래시가 없는 패턴은 파일 이름만 본다 */
+export function globToRegExp(glob: string): RegExp {
+  const pattern = glob.includes('/') ? glob.replace(/^\//, '') : `**/${glob}`
+  const src = pattern
+    .replace(/[.+^${}()|[\]\\?]/g, '\\$&')
+    .replace(/\*\*\//g, '\u0000')
+    .replace(/\*\*/g, '\u0001')
+    .replace(/\*/g, '[^/]*')
+    .replace(/\u0000/g, '(?:.*/)?')
+    .replace(/\u0001/g, '.*')
+  return new RegExp(`^${src}$`)
+}
+
+async function md5(path: string): Promise<string> {
+  const hash = createHash('md5')
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer)
+  return hash.digest('hex')
+}
+
+/** 빌드 결과 폴더의 파일 목록. `_release.json`은 도구가 쓰는 이름이라 받지 않는다 */
+export async function collectFiles(dir: string, exclude: string[] = []): Promise<LocalFile[]> {
+  const skip = exclude.map(globToRegExp)
+  const out: LocalFile[] = []
+  const walk = async (abs: string, rel: string) => {
+    for (const entry of await readdir(abs, { withFileTypes: true })) {
+      const childAbs = join(abs, entry.name)
+      const childRel = rel ? posix.join(rel, entry.name) : entry.name
+      if (entry.isDirectory()) {
+        await walk(childAbs, childRel)
+      } else if (entry.isFile()) {
+        if (skip.some((re) => re.test(childRel))) continue
+        out.push({ path: childRel, abs: childAbs, size: (await stat(childAbs)).size, md5: await md5(childAbs) })
+      }
+    }
+  }
+  await walk(dir, '')
+  return out.sort((a, b) => a.path.localeCompare(b.path))
+}
+
+const ASSET_ATTR_RE = /<(script|link|img|source|video|audio)\b[^>]*?\s(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>/gi
+
+/**
+ * 업로드 전에 빌드 결과를 검사한다.
+ * - index.html이 있는가
+ * - HTML이 가리키는 스크립트·스타일이 이 릴리스의 폴더(/<prefix>/<id>/)를 가리키는가
+ *   그렇지 않으면 열린 탭에서 버전이 섞이고 immutable 캐시가 어긋난다. 보통 빌드 플러그인을 빠뜨린 경우다.
+ */
+export async function verifyOutput(
+  dir: string,
+  files: LocalFile[],
+  releaseId: string,
+  prefix: string,
+): Promise<{ ok: true } | { ok: false; problems: string[] }> {
+  const problems: string[] = []
+  if (!files.some((f) => f.path === 'index.html')) {
+    problems.push(`${dir}${sep}index.html이 없다. build.outDir가 맞는지 확인한다`)
+  }
+  if (files.some((f) => f.path === '_release.json')) {
+    problems.push('_release.json은 도구가 쓰는 이름이다. 빌드 결과에서 뺀다')
+  }
+  const base = `/${prefix}/${releaseId}/`
+  for (const file of files.filter((f) => /\.html?$/i.test(f.path))) {
+    const html = await readFile(file.abs, 'utf8')
+    const bad = new Set<string>()
+    for (const m of html.matchAll(ASSET_ATTR_RE)) {
+      const tag = (m[1] as string).toLowerCase()
+      const url = (m[2] ?? m[3] ?? m[4] ?? '').trim()
+      if (tag === 'link' && !/rel\s*=\s*["']?(stylesheet|modulepreload|preload)/i.test(m[0])) continue
+      if (tag !== 'script' && tag !== 'link') continue
+      if (!url || /^(https?:)?\/\//i.test(url) || /^(data|blob):/i.test(url)) continue
+      if (!url.startsWith(base)) bad.add(url)
+    }
+    if (bad.size) {
+      const sample = [...bad].slice(0, 3).join(', ')
+      problems.push(
+        `${file.path}: 자산 주소가 ${base}로 시작하지 않는다 (${sample}${bad.size > 3 ? ' 외' : ''}). ` +
+          '빌드 플러그인(@kkanari/vite, @kkanari/next)을 넣었는지, CANARY_BASE를 base로 쓰는지 확인한다',
+      )
+    }
+  }
+  return problems.length ? { ok: false, problems } : { ok: true }
+}

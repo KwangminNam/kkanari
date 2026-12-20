@@ -1,0 +1,11 @@
+node_modules
+dist
+*.tsbuildinfo
+.canary
+.terraform
+
+# 실측용 (계정 ID가 들어 있다)
+examples/vite-app/kkanari.poc*.config.ts
+examples/vite-app/poc-metrics.mjs
+poc/*.json
+.terraform.lock.hcl

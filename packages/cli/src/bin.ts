@@ -1,0 +1,297 @@
+#!/usr/bin/env node
+import { dirname } from 'node:path'
+import { createInterface } from 'node:readline/promises'
+import { createAwsContext } from './aws/context.js'
+import { attach, detach } from './commands/attach.js'
+import type { CommandResult, Ctx } from './commands/context.js'
+import { deploy } from './commands/deploy.js'
+import { doctor } from './commands/doctor.js'
+import type { CliEnv, ExtraCommand } from './commands/extra.js'
+import { init } from './commands/init.js'
+import { link } from './commands/link.js'
+import { list, prune } from './commands/releases.js'
+import { runAction } from './commands/run.js'
+import { simulate } from './commands/simulate.js'
+import { status, tick, watch } from './commands/tick.js'
+import { parseDuration, type ResolvedConfig } from './core/config.js'
+import type { Action } from './core/state.js'
+import { formatList, formatStatus } from './format.js'
+import { ConfigLoadError, findConfigPath, loadConfig } from './load-config.js'
+
+const HELP = `kkanari — 정적 프론트엔드 카나리 배포
+
+사용법: kkanari <명령> [옵션]
+
+배포
+  deploy [--weight <n>] [--release <id>] [--skip-build] [--replace] [--preview] [--watch]
+                      빌드 → 업로드 → 카나리 시작
+  status              현재 상태
+  set <percent>       비율 직접 지정 (자동 진행은 멈춘다)
+  approve             승인 대기 중인 단계 진행
+  promote [id]        canary(또는 지정한 릴리스)를 stable로
+  rollback [--reason <사유>]   canary 중단, 모두 stable로
+  revert [--reason <사유>]     stable을 직전 stable로 되돌린다 (promote 뒤에 문제를 발견했을 때)
+  pause / resume      자동 진행 멈춤 / 재개
+
+자동 진행
+  tick                스케줄러용. 지표를 보고 한 단계 진행하거나 롤백
+  watch [--interval 1m] [--timeout 5h] [--through-approval]
+                      카나리가 끝날 때까지 tick을 반복
+
+릴리스
+  list                보관 중인 릴리스
+  prune               오래된 릴리스 폴더 삭제
+  preview rm <id>     미리 보기 허용 해제
+
+인프라
+  init                새 프로젝트용 설정 파일·워크플로·CloudFormation 템플릿 생성
+  link                기존 리소스를 찾아 설정 파일의 provider를 채운다
+  attach / detach     IaC 없는 기존 배포에 엣지 함수를 연결 / 해제
+  doctor              설정·권한·인프라 점검 (--preflight, --live <url>, --fix)
+  simulate <경로>     주소 하나가 어느 릴리스로 가는지 계산
+
+공통 옵션
+  --config <path>     설정 파일 (기본 ./kkanari.config.ts)
+  --json              결과를 JSON 한 줄로
+  --yes               확인 질문 생략
+  --dry-run           바꾸지 않고 할 일만 출력
+
+종료 코드  0 성공 · 1 오류 · 2 설정·입력 오류 · 3 상태 충돌 · 4 동시 수정 충돌 · 5 guard 실패로 롤백됨
+`
+
+const EXTRA: Record<string, ExtraCommand> = { init, link, attach, detach, doctor, simulate }
+/** 지표 공급자가 필요한 명령 */
+const NEEDS_METRICS = new Set(['status', 'tick', 'watch'])
+
+/** 값을 받지 않는 플래그. 여기 없는 `--이름`은 뒤의 인자를 값으로 가져간다 */
+const BOOLEAN_FLAGS = new Set([
+  'json', 'yes', 'dry-run', 'help', 'skip-build', 'replace', 'preview', 'watch', 'through-approval',
+  'print', 'with-distribution', 'force', 'prepare', 'preflight', 'fix', 'no-wait',
+])
+
+export function parseFlags(argv: string[]): { flags: Record<string, string | boolean | undefined>; positionals: string[] } {
+  const flags: Record<string, string | boolean | undefined> = {}
+  const positionals: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === '--') {
+      positionals.push(...argv.slice(i + 1))
+      break
+    }
+    if (arg === '-y') flags.yes = true
+    else if (arg === '-h') flags.help = true
+    else if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=')
+      const name = eq < 0 ? arg.slice(2) : arg.slice(2, eq)
+      const next = argv[i + 1]
+      if (eq >= 0) flags[name] = arg.slice(eq + 1)
+      else if (BOOLEAN_FLAGS.has(name) || next === undefined || next.startsWith('--')) flags[name] = true
+      else {
+        flags[name] = next
+        i++
+      }
+    } else positionals.push(arg)
+  }
+  return { flags, positionals }
+}
+
+async function main(argv: string[]): Promise<number> {
+  const { flags, positionals } = parseFlags(argv)
+  const [command, ...rest] = positionals
+  const json = flags.json === true
+  const cwd = process.cwd()
+
+  if (!command || flags.help || command === 'help') {
+    process.stdout.write(HELP)
+    return command || flags.help ? 0 : 2
+  }
+
+  const out = (text: string) => {
+    if (!json) process.stdout.write(text + '\n')
+  }
+  const result = (data: unknown) => {
+    if (json) process.stdout.write(JSON.stringify(data) + '\n')
+  }
+  const log = {
+    info: (m: string) => process.stderr.write(m + '\n'),
+    warn: (m: string) => process.stderr.write(`경고: ${m}\n`),
+  }
+  const fail = (exitCode: number, message: string): number => {
+    if (json) result({ ok: false, exitCode, message })
+    else process.stderr.write(`오류: ${message}\n`)
+    return exitCode
+  }
+
+  let cachedPath: string | undefined
+  let cachedConfig: ResolvedConfig | undefined
+  const configPath = () => (cachedPath ??= findConfigPath(cwd, typeof flags.config === 'string' ? flags.config : undefined))
+  const getConfig = async () => (cachedConfig ??= await loadConfig(configPath()))
+  const createCtx = async (): Promise<Ctx> =>
+    createAwsContext(await getConfig(), {
+      configPath: configPath(),
+      log,
+      dryRun: flags['dry-run'] === true,
+      // deploy --watch도 이어서 tick을 돌린다
+      needMetrics: NEEDS_METRICS.has(command) || flags.watch === true,
+    })
+
+  /** 결과를 출력하고 종료 코드를 돌려준다 */
+  const finish = <T>(r: CommandResult<T>, render: (data: T) => string, toJson: (data: T) => unknown = (d) => d): number => {
+    if (!r.ok) return fail(r.exitCode, r.message)
+    if (json) result({ ok: true, ...(toJson(r.data) as object), notes: r.notes })
+    else {
+      out(render(r.data))
+      for (const note of r.notes) out(`참고: ${note}`)
+    }
+    return 0
+  }
+
+  const number = (value: unknown, name: string): number | null => {
+    const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN
+    if (!Number.isFinite(n)) {
+      fail(2, `${name}은 숫자여야 한다`)
+      return null
+    }
+    return n
+  }
+  const duration = (value: unknown, fallback: number, name: string): number | null => {
+    if (value === undefined) return fallback
+    const ms = parseDuration(value)
+    if (ms === null) fail(2, `${name}은 '30s', '5m', '2h' 같은 형식이어야 한다`)
+    return ms
+  }
+
+  try {
+    const extra = EXTRA[command]
+    if (extra) {
+      const env: CliEnv = {
+        cwd,
+        positionals: rest,
+        flags,
+        json,
+        yes: flags.yes === true,
+        dryRun: flags['dry-run'] === true,
+        configPath,
+        loadConfig: getConfig,
+        createCtx,
+        out,
+        result,
+        confirm: async (question) => {
+          if (flags.yes === true) return true
+          if (!process.stdin.isTTY) return false
+          const rl = createInterface({ input: process.stdin, output: process.stderr })
+          try {
+            return /^(y|yes|예|네)$/i.test((await rl.question(`${question} [y/N] `)).trim())
+          } finally {
+            rl.close()
+          }
+        },
+      }
+      return await extra(env)
+    }
+
+    const action = (a: Action) => async () => finish(await runAction(await createCtx(), a), (d) => formatStatus(d.status), (d) => d.status)
+
+    const commands: Record<string, () => Promise<number>> = {
+      deploy: async () => {
+        let weight: number | undefined
+        if (flags.weight !== undefined) {
+          const n = number(flags.weight, '--weight')
+          if (n === null) return 2
+          weight = n
+        }
+        const ctx = await createCtx()
+        const r = await deploy(ctx, {
+          cwd: dirname(configPath()),
+          ...(weight !== undefined ? { weight } : {}),
+          ...(typeof flags.release === 'string' ? { release: flags.release } : {}),
+          skipBuild: flags['skip-build'] === true,
+          replace: flags.replace === true,
+          preview: flags.preview === true,
+        })
+        const code = finish(
+          r,
+          (d) => `릴리스 ${d.release}  올림 ${d.uploaded} / 건너뜀 ${d.skipped}\n${formatStatus(d.status)}`,
+          (d) => ({ release: d.release, uploaded: d.uploaded, skipped: d.skipped, ...d.status }),
+        )
+        if (code !== 0 || flags.watch !== true || !r.ok || !r.data.status.canary) return code
+        return commands.watch!()
+      },
+      status: async () => finish(await status(await createCtx()), formatStatus),
+      set: async () => {
+        const n = number(rest[0], '비율')
+        if (n === null) return 2
+        return action({ type: 'set', weight: n })()
+      },
+      approve: action({ type: 'approve' }),
+      promote: async () =>
+        finish(
+          await runAction(await createCtx(), { type: 'promote', ...(rest[0] ? { release: rest[0] } : {}) }),
+          (d) => formatStatus(d.status),
+          (d) => d.status,
+        ),
+      rollback: action({ type: 'rollback', reason: typeof flags.reason === 'string' ? flags.reason : '수동 롤백' }),
+      revert: action({ type: 'revert', ...(typeof flags.reason === 'string' ? { reason: flags.reason } : {}) }),
+      pause: action({ type: 'pause', ...(typeof flags.reason === 'string' ? { reason: flags.reason } : {}) }),
+      resume: action({ type: 'resume' }),
+      preview: async () => {
+        if (rest[0] !== 'rm' || !rest[1]) return fail(2, '사용법: kkanari preview rm <id>  (추가는 kkanari deploy --preview)')
+        return action({ type: 'preview-remove', release: rest[1] })()
+      },
+      tick: async () =>
+        finish(
+          await tick(await createCtx()),
+          (d) => `${d.did === 'none' ? '변화 없음' : d.did}: ${d.reason}\n${formatStatus(d.status)}`,
+          (d) => ({ did: d.did, reason: d.reason, ...d.status }),
+        ),
+      watch: async () => {
+        const intervalMs = duration(flags.interval, 60_000, '--interval')
+        const timeoutMs = duration(flags.timeout, 5 * 3_600_000, '--timeout')
+        if (intervalMs === null || timeoutMs === null) return 2
+        return finish(
+          await watch(await createCtx(), { intervalMs, timeoutMs, throughApproval: flags['through-approval'] === true }),
+          (d) => formatStatus(d.status),
+          (d) => ({ did: d.did, reason: d.reason, ...d.status }),
+        )
+      },
+      list: async () => finish(await list(await createCtx()), formatList, (rows) => ({ releases: rows })),
+      prune: async () =>
+        finish(
+          await prune(await createCtx()),
+          (d) => (d.removed.length ? `삭제 ${d.removed.length}개: ${d.removed.join(', ')}` : '지울 릴리스가 없다') + `\n남김 ${d.kept.length}개`,
+        ),
+    }
+
+    const run = commands[command]
+    if (!run) return fail(2, `모르는 명령이다: ${command}\n\`kkanari --help\`로 목록을 본다`)
+    return await run()
+  } catch (e) {
+    if (e instanceof ConfigLoadError) return fail(2, e.message)
+    return fail(1, explain(e))
+  }
+}
+
+/** AWS 오류를 무엇이 부족한지 알 수 있는 말로 바꾼다. 스택은 KKANARI_DEBUG=1일 때만 */
+function explain(e: unknown): string {
+  const err = e as { name?: string; message?: string; stack?: string }
+  if (process.env.KKANARI_DEBUG) return err.stack ?? String(e)
+  const name = err.name ?? ''
+  if (name === 'CredentialsProviderError' || /could not load credentials/i.test(err.message ?? '')) {
+    return 'AWS 자격증명을 찾지 못했다. AWS_PROFILE을 지정하거나 CI에서 역할을 먼저 받는다 (aws-actions/configure-aws-credentials)'
+  }
+  if (name === 'AccessDenied' || name === 'AccessDeniedException' || /not authorized|access denied/i.test(err.message ?? '')) {
+    return `AWS 권한이 부족하다: ${err.message}\n필요한 권한은 docs/operations.md의 IAM 절을 본다`
+  }
+  if (name === 'ExpiredToken' || name === 'ExpiredTokenException') return 'AWS 자격증명이 만료됐다. 다시 로그인한다'
+  return `${name ? `${name}: ` : ''}${err.message ?? String(e)}  (자세히 보려면 KKANARI_DEBUG=1)`
+}
+
+main(process.argv.slice(2)).then(
+  (code) => {
+    process.exitCode = code
+  },
+  (e) => {
+    process.stderr.write(`오류: ${explain(e)}\n`)
+    process.exitCode = 1
+  },
+)

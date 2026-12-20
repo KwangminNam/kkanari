@@ -1,0 +1,458 @@
+import { DEFAULT_ALWAYS_STABLE, DEFAULT_STABLE_USER_AGENTS, PROTO, type EdgeOptions } from '@kkanari/edge'
+
+// ───────────────────────── 사용자가 쓰는 형태 ─────────────────────────
+
+export type Duration = `${number}${'s' | 'm' | 'h' | 'd'}`
+
+export interface CanaryConfig {
+  /** 앱 이름. 알림과 상태 출력에 쓴다 */
+  app: string
+  provider: AwsProvider
+  build: BuildConfig
+  /** 기본값 { mode: 'spa' } */
+  routing?: RoutingConfig
+  sticky?: StickyConfig
+  /** 생략하면 deploy는 initialWeight로 시작하고 이후는 전부 수동이다 */
+  rollout?: RolloutConfig
+  /** 생략하면 자동 롤백이 없다 */
+  guard?: GuardConfig
+  notify?: NotifyConfig
+  retention?: RetentionConfig
+}
+
+export interface AwsProvider {
+  type: 'aws'
+  region: string
+  bucket: string
+  kvsArn: string
+  /** doctor·attach가 쓴다. 일상 명령에는 필요 없다 */
+  distributionId?: string
+  /** 릴리스 폴더 접두어. 기본값 'releases' */
+  prefix?: string
+  /** KVS 키 이름. 기본값 'state'. KVS 하나를 여러 앱이 쓰면 앱마다 다르게 준다 */
+  key?: string
+}
+
+export interface BuildConfig {
+  /** KKANARI_BASE, KKANARI_RELEASE 환경변수와 함께 실행된다 */
+  command: string
+  outDir: string
+  /** 릴리스 ID 생성. 기본값은 git 짧은 해시 7자 */
+  releaseId?: () => string | Promise<string>
+  /** 업로드에서 뺄 파일 glob. 예: ['**\/*.map'] */
+  exclude?: string[]
+}
+
+export type RoutingConfig =
+  /** 확장자 없는 모든 경로 → index.html */
+  | { mode: 'spa'; pagePatterns?: string[]; alwaysStable?: string[] }
+  /** Next.js static export. /products → /products.html (trailingSlash면 /products/index.html) */
+  | { mode: 'static'; trailingSlash?: boolean; pagePatterns?: string[]; alwaysStable?: string[] }
+
+export interface StickyConfig {
+  /** 기본값 '__cv' */
+  cookie?: string
+  /** 기본값 30 */
+  maxAgeDays?: number
+  /** 이 User-Agent(부분 문자열)는 항상 stable. 기본값은 주요 검색·미리보기 봇. []면 끈다 */
+  stableUserAgents?: string[]
+}
+
+export interface RolloutConfig {
+  steps: RolloutStep[]
+  /** steps가 없을 때 deploy의 시작 비율. 기본값 5 */
+  initialWeight?: number
+}
+
+export interface RolloutStep {
+  /** 0 초과 100 이하. 뒤 단계일수록 커야 한다. 100이면 promote와 같다 */
+  weight: number
+  /** 이 단계에 머무는 최소 시간. 마지막 단계에서는 무시한다 */
+  pause?: Duration
+  /** true면 이 단계로 들어가기 전에 `kkanari approve`를 기다린다. 첫 단계에 두면 0%로 올려 두고 기다린다 */
+  approval?: boolean
+}
+
+export interface GuardConfig {
+  provider: MetricProviderConfig
+  rules: GuardRule[]
+  /** canary 표본이 이보다 적으면 통과시키지 않는다(단계를 올리지 않는다). 기본값 200 */
+  minSamples?: number
+  /** 지표를 보는 구간. 'rollout'(기본)은 카나리 시작부터 지금까지 */
+  window?: Duration | 'rollout'
+  /** 실패 판정에 요구하는 신뢰 수준. 기본값 0.95 */
+  confidence?: number
+  /** 기본값 'rollback'. 'pause'는 진행만 멈추고 알린다 */
+  onFail?: 'rollback' | 'pause'
+}
+
+export type GuardRule =
+  /**
+   * canary 오류율이 stable보다 maxIncrease(0.5 = 50%) 넘게 높으면 실패.
+   * canary 오류율이 minErrorRate(기본 0.005) 미만이면 통과로 본다.
+   */
+  | { metric: 'errorRate'; compare: 'stable'; maxIncrease: number; minErrorRate?: number }
+  /** canary 오류율이 max를 넘으면 실패 */
+  | { metric: 'errorRate'; max: number }
+  /** canary에만 나타난 오류 종류가 max개를 넘으면 실패 */
+  | { metric: 'newIssues'; max: number }
+
+export type MetricProviderConfig =
+  | { type: 'sentry'; org: string; project: string; tokenEnv?: string; host?: string; environment?: string }
+  /** MetricProvider를 default export하는 파일 경로 (설정 파일 기준 상대 경로) */
+  | { type: 'custom'; module: string }
+
+export interface NotifyConfig {
+  slack?: { webhookEnv: string }
+  /** 이벤트 JSON을 그대로 POST한다 */
+  webhook?: { urlEnv: string }
+}
+
+export interface RetentionConfig {
+  /** prune이 남길 최근 릴리스 수. 기본값 10 */
+  keep?: number
+  /** 최근 이 기간 안에 stable·canary였던 릴리스는 keep과 상관없이 남긴다. 기본값 7 */
+  minAgeDays?: number
+}
+
+export function defineConfig(config: CanaryConfig): CanaryConfig {
+  return config
+}
+
+// ───────────────────────── 기본값을 채운 형태 ─────────────────────────
+
+export interface ResolvedConfig {
+  app: string
+  provider: Required<Omit<AwsProvider, 'distributionId'>> & { distributionId: string | null }
+  build: { command: string; outDir: string; releaseId: (() => string | Promise<string>) | null; exclude: string[] }
+  routing: {
+    mode: 'spa' | 'static'
+    trailingSlash: boolean
+    pagePatterns: string[]
+    alwaysStable: string[]
+  }
+  sticky: { cookie: string; maxAgeDays: number; stableUserAgents: string[] }
+  rollout: { steps: ResolvedStep[]; initialWeight: number }
+  guard: ResolvedGuard | null
+  notify: NotifyConfig
+  retention: { keep: number; minAgeDays: number }
+}
+
+export interface ResolvedStep {
+  weight: number
+  /** 밀리초 */
+  pauseMs: number
+  approval: boolean
+}
+
+export interface ResolvedGuard {
+  provider: MetricProviderConfig
+  rules: GuardRule[]
+  minSamples: number
+  /** 밀리초. null이면 카나리 시작부터 */
+  windowMs: number | null
+  confidence: number
+  onFail: 'rollback' | 'pause'
+}
+
+export interface ConfigError {
+  path: string
+  message: string
+}
+
+export type ValidateResult = { ok: true; config: ResolvedConfig } | { ok: false; errors: ConfigError[] }
+
+const DURATION_RE = /^(\d+(?:\.\d+)?)(s|m|h|d)$/
+const UNIT_MS = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as const
+
+export function parseDuration(value: unknown): number | null {
+  if (typeof value !== 'string') return null
+  const m = DURATION_RE.exec(value)
+  if (!m) return null
+  return Number(m[1]) * UNIT_MS[m[2] as keyof typeof UNIT_MS]
+}
+
+/** weight는 소수 둘째 자리까지 (버킷이 10000칸이다) */
+export function isValidWeight(n: unknown): n is number {
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 100 && Math.abs(n * 100 - Math.round(n * 100)) < 1e-9
+}
+
+const PREFIX_RE = /^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*$/
+const COOKIE_RE = /^[A-Za-z0-9_-]{1,32}$/
+/** 설정 파일에 자격증명을 적지 못하게 한다. 토큰은 환경변수 이름으로만 받는다 */
+const SECRET_KEY_RE = /(secret|password|token|accesskey|credential|apikey|privatekey)$/i
+
+export function validateConfig(raw: unknown): ValidateResult {
+  const errors: ConfigError[] = []
+  const err = (path: string, message: string) => void errors.push({ path, message })
+
+  const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+  const str = (v: unknown, path: string): string => {
+    if (typeof v === 'string' && v.trim() !== '') return v
+    err(path, '비어 있지 않은 문자열이어야 한다')
+    return ''
+  }
+  const strList = (v: unknown, path: string, fallback: string[]): string[] => {
+    if (v === undefined) return fallback
+    if (Array.isArray(v) && v.every((x) => typeof x === 'string')) return v as string[]
+    err(path, '문자열 배열이어야 한다')
+    return fallback
+  }
+  const known = (obj: Record<string, unknown>, path: string, keys: string[]) => {
+    for (const k of Object.keys(obj)) {
+      const at = path ? `${path}.${k}` : k
+      if (SECRET_KEY_RE.test(k) && typeof obj[k] === 'string') {
+        err(at, '설정 파일에 자격증명을 적을 수 없다. 환경변수 이름(…Env)으로 넘긴다')
+      } else if (!keys.includes(k)) {
+        err(at, '알 수 없는 항목이다')
+      }
+    }
+  }
+
+  if (!isObj(raw)) return { ok: false, errors: [{ path: '', message: '설정은 객체여야 한다' }] }
+  known(raw, '', ['app', 'provider', 'build', 'routing', 'sticky', 'rollout', 'guard', 'notify', 'retention'])
+
+  const app = str(raw.app, 'app')
+
+  // provider
+  const p = isObj(raw.provider) ? raw.provider : (err('provider', '필수 항목이다'), {})
+  known(p, 'provider', ['type', 'region', 'bucket', 'kvsArn', 'distributionId', 'prefix', 'key'])
+  if (isObj(raw.provider) && p.type !== 'aws') err('provider.type', "'aws'만 지원한다")
+  const prefix = p.prefix === undefined ? 'releases' : str(p.prefix, 'provider.prefix')
+  if (prefix && !PREFIX_RE.test(prefix)) err('provider.prefix', '앞뒤 슬래시 없이 영문·숫자·-·_ 구간으로 적는다')
+  const kvsArn = str(p.kvsArn, 'provider.kvsArn')
+  if (kvsArn && !/^arn:aws[a-z-]*:cloudfront::\d{12}:key-value-store\/.+/.test(kvsArn)) {
+    err('provider.kvsArn', 'CloudFront KeyValueStore ARN이 아니다')
+  }
+  const provider: ResolvedConfig['provider'] = {
+    type: 'aws',
+    region: str(p.region, 'provider.region'),
+    bucket: str(p.bucket, 'provider.bucket'),
+    kvsArn,
+    distributionId: p.distributionId === undefined ? null : str(p.distributionId, 'provider.distributionId'),
+    prefix,
+    key: p.key === undefined ? 'state' : str(p.key, 'provider.key'),
+  }
+
+  // build
+  const b = isObj(raw.build) ? raw.build : (err('build', '필수 항목이다'), {})
+  known(b, 'build', ['command', 'outDir', 'releaseId', 'exclude'])
+  if (b.releaseId !== undefined && typeof b.releaseId !== 'function') err('build.releaseId', '함수여야 한다')
+  const build: ResolvedConfig['build'] = {
+    command: str(b.command, 'build.command'),
+    outDir: str(b.outDir, 'build.outDir'),
+    releaseId: typeof b.releaseId === 'function' ? (b.releaseId as () => string) : null,
+    exclude: strList(b.exclude, 'build.exclude', []),
+  }
+
+  // routing
+  const r = raw.routing === undefined ? { mode: 'spa' } : isObj(raw.routing) ? raw.routing : (err('routing', '객체여야 한다'), {})
+  known(r, 'routing', ['mode', 'trailingSlash', 'pagePatterns', 'alwaysStable'])
+  if (r.mode !== 'spa' && r.mode !== 'static') err('routing.mode', "'spa' 또는 'static'이어야 한다")
+  if (r.mode === 'spa' && r.trailingSlash !== undefined) err('routing.trailingSlash', "'static' 모드에서만 쓴다")
+  if (r.trailingSlash !== undefined && typeof r.trailingSlash !== 'boolean') err('routing.trailingSlash', '불리언이어야 한다')
+  const routing: ResolvedConfig['routing'] = {
+    mode: r.mode === 'static' ? 'static' : 'spa',
+    trailingSlash: r.trailingSlash === true,
+    pagePatterns: strList(r.pagePatterns, 'routing.pagePatterns', []),
+    alwaysStable: strList(r.alwaysStable, 'routing.alwaysStable', DEFAULT_ALWAYS_STABLE),
+  }
+  for (const key of ['pagePatterns', 'alwaysStable'] as const) {
+    routing[key].forEach((g, i) => {
+      if (!g.startsWith('/')) err(`routing.${key}[${i}]`, "'/'로 시작해야 한다")
+    })
+  }
+
+  // sticky
+  const s = raw.sticky === undefined ? {} : isObj(raw.sticky) ? raw.sticky : (err('sticky', '객체여야 한다'), {})
+  known(s, 'sticky', ['cookie', 'maxAgeDays', 'stableUserAgents'])
+  const cookie = s.cookie === undefined ? '__cv' : str(s.cookie, 'sticky.cookie')
+  if (cookie && !COOKIE_RE.test(cookie)) err('sticky.cookie', '영문·숫자·-·_ 32자 이내여야 한다')
+  let maxAgeDays = 30
+  if (s.maxAgeDays !== undefined) {
+    if (typeof s.maxAgeDays === 'number' && Number.isInteger(s.maxAgeDays) && s.maxAgeDays >= 1 && s.maxAgeDays <= 400) {
+      maxAgeDays = s.maxAgeDays
+    } else err('sticky.maxAgeDays', '1~400 사이의 정수여야 한다')
+  }
+  const sticky: ResolvedConfig['sticky'] = {
+    cookie,
+    maxAgeDays,
+    stableUserAgents: strList(s.stableUserAgents, 'sticky.stableUserAgents', DEFAULT_STABLE_USER_AGENTS).map((u) =>
+      u.toLowerCase(),
+    ),
+  }
+
+  // rollout
+  const rollout: ResolvedConfig['rollout'] = { steps: [], initialWeight: 5 }
+  if (raw.rollout !== undefined) {
+    if (!isObj(raw.rollout)) err('rollout', '객체여야 한다')
+    else {
+      known(raw.rollout, 'rollout', ['steps', 'initialWeight'])
+      const ro = raw.rollout
+      if (ro.initialWeight !== undefined) {
+        if (isValidWeight(ro.initialWeight)) rollout.initialWeight = ro.initialWeight
+        else err('rollout.initialWeight', '0~100 사이여야 한다 (소수 둘째 자리까지)')
+      }
+      if (ro.steps !== undefined) {
+        if (!Array.isArray(ro.steps) || ro.steps.length === 0) err('rollout.steps', '단계가 하나 이상 있어야 한다')
+        else {
+          let prev = 0
+          ro.steps.forEach((step: unknown, i: number) => {
+            const at = `rollout.steps[${i}]`
+            if (!isObj(step)) return err(at, '객체여야 한다')
+            known(step, at, ['weight', 'pause', 'approval'])
+            let weight = 0
+            if (!isValidWeight(step.weight) || step.weight <= 0) {
+              err(`${at}.weight`, '0 초과 100 이하여야 한다 (소수 둘째 자리까지)')
+            } else {
+              weight = step.weight
+              if (weight <= prev) err(`${at}.weight`, `앞 단계(${prev})보다 커야 한다`)
+              prev = weight
+            }
+            let pauseMs = 0
+            if (step.pause !== undefined) {
+              const ms = parseDuration(step.pause)
+              if (ms === null) err(`${at}.pause`, "'30m', '1h', '1d' 같은 형식이어야 한다")
+              else pauseMs = ms
+            }
+            if (step.approval !== undefined && typeof step.approval !== 'boolean') err(`${at}.approval`, '불리언이어야 한다')
+            rollout.steps.push({ weight, pauseMs, approval: step.approval === true })
+          })
+        }
+      }
+    }
+  }
+
+  // guard
+  let guard: ResolvedGuard | null = null
+  if (raw.guard !== undefined) {
+    if (!isObj(raw.guard)) err('guard', '객체여야 한다')
+    else {
+      const g = raw.guard
+      known(g, 'guard', ['provider', 'rules', 'minSamples', 'window', 'confidence', 'onFail'])
+      let mp: MetricProviderConfig = { type: 'custom', module: '' }
+      if (!isObj(g.provider)) err('guard.provider', '필수 항목이다')
+      else if (g.provider.type === 'sentry') {
+        known(g.provider, 'guard.provider', ['type', 'org', 'project', 'tokenEnv', 'host', 'environment'])
+        mp = {
+          type: 'sentry',
+          org: str(g.provider.org, 'guard.provider.org'),
+          project: str(g.provider.project, 'guard.provider.project'),
+          tokenEnv: typeof g.provider.tokenEnv === 'string' ? g.provider.tokenEnv : 'SENTRY_AUTH_TOKEN',
+          host: typeof g.provider.host === 'string' ? g.provider.host : 'https://sentry.io',
+          ...(typeof g.provider.environment === 'string' ? { environment: g.provider.environment } : {}),
+        }
+      } else if (g.provider.type === 'custom') {
+        known(g.provider, 'guard.provider', ['type', 'module'])
+        mp = { type: 'custom', module: str(g.provider.module, 'guard.provider.module') }
+      } else err('guard.provider.type', "'sentry' 또는 'custom'이어야 한다")
+
+      const rules: GuardRule[] = []
+      if (!Array.isArray(g.rules) || g.rules.length === 0) err('guard.rules', '규칙이 하나 이상 있어야 한다')
+      else {
+        g.rules.forEach((rule: unknown, i: number) => {
+          const at = `guard.rules[${i}]`
+          const rate = (v: unknown, path: string) => {
+            if (typeof v === 'number' && v >= 0 && v <= 1) return v
+            err(path, '0~1 사이의 비율이어야 한다')
+            return 0
+          }
+          if (!isObj(rule)) return err(at, '객체여야 한다')
+          if (rule.metric === 'errorRate' && rule.compare === 'stable') {
+            known(rule, at, ['metric', 'compare', 'maxIncrease', 'minErrorRate'])
+            if (typeof rule.maxIncrease !== 'number' || rule.maxIncrease < 0) err(`${at}.maxIncrease`, '0 이상의 수여야 한다')
+            rules.push({
+              metric: 'errorRate',
+              compare: 'stable',
+              maxIncrease: typeof rule.maxIncrease === 'number' ? rule.maxIncrease : 0,
+              minErrorRate: rule.minErrorRate === undefined ? 0.005 : rate(rule.minErrorRate, `${at}.minErrorRate`),
+            })
+          } else if (rule.metric === 'errorRate') {
+            known(rule, at, ['metric', 'max'])
+            rules.push({ metric: 'errorRate', max: rate(rule.max, `${at}.max`) })
+          } else if (rule.metric === 'newIssues') {
+            known(rule, at, ['metric', 'max'])
+            if (typeof rule.max !== 'number' || !Number.isInteger(rule.max) || rule.max < 0) err(`${at}.max`, '0 이상의 정수여야 한다')
+            rules.push({ metric: 'newIssues', max: typeof rule.max === 'number' ? rule.max : 0 })
+          } else err(`${at}.metric`, "'errorRate' 또는 'newIssues'여야 한다")
+        })
+      }
+
+      let minSamples = 200
+      if (g.minSamples !== undefined) {
+        if (typeof g.minSamples === 'number' && Number.isInteger(g.minSamples) && g.minSamples >= 1) minSamples = g.minSamples
+        else err('guard.minSamples', '1 이상의 정수여야 한다')
+      }
+      let windowMs: number | null = null
+      if (g.window !== undefined && g.window !== 'rollout') {
+        windowMs = parseDuration(g.window)
+        if (windowMs === null || windowMs <= 0) err('guard.window', "'rollout' 또는 '10m' 같은 형식이어야 한다")
+      }
+      let confidence = 0.95
+      if (g.confidence !== undefined) {
+        if (typeof g.confidence === 'number' && g.confidence >= 0.5 && g.confidence < 1) confidence = g.confidence
+        else err('guard.confidence', '0.5 이상 1 미만이어야 한다')
+      }
+      if (g.onFail !== undefined && g.onFail !== 'rollback' && g.onFail !== 'pause') err('guard.onFail', "'rollback' 또는 'pause'여야 한다")
+      guard = { provider: mp, rules, minSamples, windowMs, confidence, onFail: g.onFail === 'pause' ? 'pause' : 'rollback' }
+    }
+  }
+
+  // notify
+  const notify: NotifyConfig = {}
+  if (raw.notify !== undefined) {
+    if (!isObj(raw.notify)) err('notify', '객체여야 한다')
+    else {
+      known(raw.notify, 'notify', ['slack', 'webhook'])
+      if (raw.notify.slack !== undefined) {
+        if (!isObj(raw.notify.slack)) err('notify.slack', '객체여야 한다')
+        else {
+          known(raw.notify.slack, 'notify.slack', ['webhookEnv'])
+          notify.slack = { webhookEnv: str(raw.notify.slack.webhookEnv, 'notify.slack.webhookEnv') }
+        }
+      }
+      if (raw.notify.webhook !== undefined) {
+        if (!isObj(raw.notify.webhook)) err('notify.webhook', '객체여야 한다')
+        else {
+          known(raw.notify.webhook, 'notify.webhook', ['urlEnv'])
+          notify.webhook = { urlEnv: str(raw.notify.webhook.urlEnv, 'notify.webhook.urlEnv') }
+        }
+      }
+    }
+  }
+
+  // retention
+  const retention = { keep: 10, minAgeDays: 7 }
+  if (raw.retention !== undefined) {
+    if (!isObj(raw.retention)) err('retention', '객체여야 한다')
+    else {
+      known(raw.retention, 'retention', ['keep', 'minAgeDays'])
+      for (const key of ['keep', 'minAgeDays'] as const) {
+        const v = raw.retention[key]
+        if (v === undefined) continue
+        if (typeof v === 'number' && Number.isInteger(v) && v >= (key === 'keep' ? 1 : 0)) retention[key] = v
+        else err(`retention.${key}`, key === 'keep' ? '1 이상의 정수여야 한다' : '0 이상의 정수여야 한다')
+      }
+    }
+  }
+
+  if (errors.length) return { ok: false, errors }
+  return { ok: true, config: { app, provider, build, routing, sticky, rollout, guard, notify, retention } }
+}
+
+/** 설정 파일에서 엣지 함수 옵션을 만든다. attach·init·doctor(비교)가 쓴다 */
+export function toEdgeOptions(config: ResolvedConfig, secret: string): EdgeOptions {
+  return {
+    proto: PROTO,
+    key: config.provider.key,
+    prefix: config.provider.prefix,
+    routing: config.routing.mode,
+    trailingSlash: config.routing.trailingSlash,
+    pagePatterns: config.routing.pagePatterns,
+    alwaysStable: config.routing.alwaysStable,
+    cookie: config.sticky.cookie,
+    maxAgeDays: config.sticky.maxAgeDays,
+    secret,
+    stableUserAgents: config.sticky.stableUserAgents,
+  }
+}

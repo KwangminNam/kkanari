@@ -1,0 +1,88 @@
+// CloudFront Function (viewer-request) 접착 코드.
+// 위쪽에 route.ts의 컴파일 결과가 붙고, 맨 위에 `import cf from 'cloudfront'`가 붙는다.
+// 여기서는 CloudFront 이벤트를 route()의 입력·출력으로 번역만 한다.
+
+var OPTIONS = "__CANARY_OPTIONS__";
+var DEPS = {
+  sha256: function (s) {
+    return require('crypto').createHash('sha256').update(s).digest('hex');
+  },
+};
+
+function headerValue(headers, name) {
+  return headers[name] ? headers[name].value : '';
+}
+
+function toInput(event) {
+  var req = event.request;
+  var cookies = {};
+  var names = Object.keys(req.cookies || {});
+  for (var i = 0; i < names.length; i++) cookies[names[i]] = req.cookies[names[i]].value;
+  var q = req.querystring && req.querystring[PIN_QUERY];
+  return {
+    uri: req.uri,
+    pinQuery: q ? q.value : undefined,
+    cookies: cookies,
+    ip: (event.viewer && event.viewer.ip) || '',
+    userAgent: headerValue(req.headers, 'user-agent'),
+    acceptLanguage: headerValue(req.headers, 'accept-language'),
+  };
+}
+
+async function handler(event) {
+  var req = event.request;
+
+  // 요청자가 넣은 x-canary-* 헤더는 믿지 않는다
+  var names = Object.keys(req.headers);
+  for (var i = 0; i < names.length; i++) {
+    if (names[i].indexOf('x-canary-') === 0) delete req.headers[names[i]];
+  }
+
+  var state = null;
+  try {
+    // CloudFront 런타임은 함수 인자 자리의 await를 받지 않는다 (SyntaxError: await in arguments)
+    var raw = await cf.kvs().get(OPTIONS.key, { format: 'json' });
+    state = parseState(raw);
+  } catch (e) {}
+
+  var input = toInput(event);
+  var result;
+  try {
+    result = route(input, state, OPTIONS, DEPS);
+  } catch (e) {
+    try {
+      result = route(input, null, OPTIONS, DEPS);
+    } catch (e2) {
+      return req;
+    }
+  }
+
+  if (result.kind === 'pass') {
+    req.uri = result.uri;
+    return req;
+  }
+  if (result.kind === 'deny') {
+    return { statusCode: result.status, statusDescription: result.status === 403 ? 'Forbidden' : result.status === 404 ? 'Not Found' : 'Bad Request' };
+  }
+  if (result.kind === 'redirect') {
+    var res = {
+      statusCode: 302,
+      statusDescription: 'Found',
+      headers: {
+        location: { value: req.uri + buildQuery(req.querystring, PIN_QUERY) },
+        'cache-control': { value: 'no-store' },
+      },
+      cookies: {},
+    };
+    res.cookies[OPTIONS.cookie + '_pin'] =
+      result.pin === 'clear'
+        ? { value: '', attributes: 'Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax' }
+        : { value: result.pin, attributes: 'Path=/; Secure; HttpOnly; SameSite=Lax' };
+    return res;
+  }
+
+  req.uri = result.uri;
+  req.headers['x-canary-release'] = { value: result.release };
+  req.headers['x-canary-channel'] = { value: result.channel };
+  return req;
+}

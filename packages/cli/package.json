@@ -1,0 +1,38 @@
+{
+  "name": "@kkanari/cli",
+  "version": "0.1.0",
+  "description": "정적 프론트엔드 카나리 배포 CLI (S3 + CloudFront Functions + KeyValueStore)",
+  "type": "module",
+  "bin": {
+    "kkanari": "./dist/bin.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@aws-sdk/client-cloudformation": "^3.1194.0",
+    "@aws-sdk/client-cloudfront": "^3.700.0",
+    "@aws-sdk/client-cloudfront-keyvaluestore": "^3.700.0",
+    "@aws-sdk/client-s3": "^3.700.0",
+    "@aws-sdk/client-sts": "^3.700.0",
+    "@aws-sdk/signature-v4a": "^3.700.0",
+    "@kkanari/edge": "workspace:*",
+    "jiti": "^2.4.0"
+  }
+}

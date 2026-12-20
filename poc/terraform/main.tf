@@ -1,0 +1,116 @@
+# kkanari 실측용 테스트 환경. 운영에 쓰지 않는다.
+# 만든 뒤: terraform output → kkanari.config.ts / 다 쓰면 terraform destroy
+
+terraform {
+  required_version = ">= 1.3"
+  required_providers {
+    aws    = { source = "hashicorp/aws", version = "~> 5.80" }
+    random = { source = "hashicorp/random", version = "~> 3.6" }
+  }
+}
+
+provider "aws" {
+  region = "ap-northeast-2"
+  default_tags {
+    tags = { Project = "fe-canary-poc", ManagedBy = "terraform" }
+  }
+}
+
+data "aws_caller_identity" "me" {}
+
+locals {
+  name   = "fe-canary-poc"
+  bucket = "fe-canary-poc-${data.aws_caller_identity.me.account_id}"
+}
+
+resource "aws_s3_bucket" "web" {
+  bucket        = local.bucket
+  force_destroy = true # 테스트 환경이라 destroy 때 객체째 지운다
+}
+
+resource "aws_s3_bucket_public_access_block" "web" {
+  bucket                  = aws_s3_bucket.web.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+module "canary" {
+  source       = "../../infra/terraform"
+  name         = local.name
+  bucket_name  = aws_s3_bucket.web.bucket
+  routing_mode = "spa"
+}
+
+resource "aws_cloudfront_origin_access_control" "web" {
+  name                              = local.name
+  origin_access_control_origin_type = "s3"
+  signing_behavior                  = "always"
+  signing_protocol                  = "sigv4"
+}
+
+resource "aws_cloudfront_distribution" "web" {
+  enabled         = true
+  comment         = "kkanari poc"
+  price_class     = "PriceClass_200"
+  is_ipv6_enabled = true
+
+  origin {
+    origin_id                = "s3"
+    domain_name              = aws_s3_bucket.web.bucket_regional_domain_name
+    origin_access_control_id = aws_cloudfront_origin_access_control.web.id
+  }
+
+  default_cache_behavior {
+    target_origin_id       = "s3"
+    viewer_protocol_policy = "redirect-to-https"
+    allowed_methods        = ["GET", "HEAD", "OPTIONS"]
+    cached_methods         = ["GET", "HEAD"]
+    compress               = true
+    cache_policy_id        = "658327ea-f89d-4fab-a63d-7e88639e58f6" # Managed-CachingOptimized
+
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = module.canary.viewer_request_function_arn
+    }
+    function_association {
+      event_type   = "viewer-response"
+      function_arn = module.canary.viewer_response_function_arn
+    }
+  }
+
+  restrictions {
+    geo_restriction { restriction_type = "none" }
+  }
+
+  viewer_certificate { cloudfront_default_certificate = true }
+}
+
+data "aws_iam_policy_document" "bucket" {
+  statement {
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.web.arn}/releases/*"]
+    principals {
+      type        = "Service"
+      identifiers = ["cloudfront.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "AWS:SourceArn"
+      values   = [aws_cloudfront_distribution.web.arn]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "web" {
+  bucket = aws_s3_bucket.web.id
+  policy = data.aws_iam_policy_document.bucket.json
+}
+
+output "bucket" { value = aws_s3_bucket.web.bucket }
+output "distribution_id" { value = aws_cloudfront_distribution.web.id }
+output "distribution_domain_name" { value = aws_cloudfront_distribution.web.domain_name }
+output "kvs_arn" { value = module.canary.kvs_arn }
+output "viewer_request_function_arn" { value = module.canary.viewer_request_function_arn }
+output "viewer_response_function_arn" { value = module.canary.viewer_response_function_arn }

@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "outDir": "dist", "rootDir": "src", "target": "ES2019", "lib": ["ES2019", "DOM"], "types": [] },
+  "include": ["src"]
+}

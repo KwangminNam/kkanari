@@ -1,0 +1,77 @@
+import type { NotifyEvent } from '../core/state.js'
+import type { Logger, Notifier } from '../ports/index.js'
+
+/** 사람이 읽을 한 줄 */
+export function describeEvent(event: NotifyEvent): string {
+  switch (event.type) {
+    case 'deployed':
+      return `${event.release} 배포. canary ${event.weight}% (stable ${event.stable ?? '없음'})`
+    case 'weight-changed':
+      return `${event.release} ${event.from}% → ${event.to}%${event.auto ? ' (자동)' : ''}`
+    case 'awaiting-approval':
+      return `${event.release} 다음 단계 ${event.nextWeight}%는 승인이 필요하다 (kkanari approve)`
+    case 'promoted':
+      return `${event.release}가 stable이 됐다 (이전 ${event.previous ?? '없음'})`
+    case 'rolled-back':
+      return `${event.release} ${event.auto ? '자동 ' : ''}롤백. ${event.reason}`
+    case 'reverted':
+      return `stable을 ${event.from}에서 ${event.release}로 되돌렸다`
+    case 'paused':
+      return `${event.release} 진행을 멈췄다${event.auto ? ' (자동)' : ''}. ${event.reason}`
+    case 'resumed':
+      return `${event.release} 진행을 재개했다`
+    case 'guard-unavailable':
+      return `${event.release} 지표를 ${event.consecutive}회 연속 읽지 못했다. 자동 롤백이 동작하지 않는 상태다. ${event.error}`
+  }
+}
+
+const URGENT: NotifyEvent['type'][] = ['rolled-back', 'reverted', 'guard-unavailable', 'awaiting-approval', 'paused']
+
+export class LogNotifier implements Notifier {
+  constructor(private readonly log: Logger) {}
+  async send(event: NotifyEvent): Promise<void> {
+    this.log.info(describeEvent(event))
+  }
+}
+
+export class SlackNotifier implements Notifier {
+  constructor(
+    private readonly webhookUrl: string,
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {}
+  async send(event: NotifyEvent, info: { app: string; actor: string }): Promise<void> {
+    const mark = URGENT.includes(event.type) ? ':warning:' : ':rocket:'
+    const res = await this.fetchImpl(this.webhookUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: `${mark} *[${info.app}]* ${describeEvent(event)} — ${info.actor}` }),
+    })
+    if (!res.ok) throw new Error(`Slack ${res.status}`)
+  }
+}
+
+/** 이벤트를 JSON 그대로 보낸다. 사내 메신저나 배포 기록 시스템 연동용 */
+export class WebhookNotifier implements Notifier {
+  constructor(
+    private readonly url: string,
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {}
+  async send(event: NotifyEvent, info: { app: string; actor: string }): Promise<void> {
+    const res = await this.fetchImpl(this.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...info, event, text: describeEvent(event), at: new Date().toISOString() }),
+    })
+    if (!res.ok) throw new Error(`webhook ${res.status}`)
+  }
+}
+
+/** 하나가 실패해도 나머지는 보낸다 */
+export class MultiNotifier implements Notifier {
+  constructor(private readonly targets: Notifier[]) {}
+  async send(event: NotifyEvent, info: { app: string; actor: string }): Promise<void> {
+    const results = await Promise.allSettled(this.targets.map((t) => t.send(event, info)))
+    const failed = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+    if (failed.length) throw new Error(failed.map((f) => (f.reason as Error).message).join('; '))
+  }
+}

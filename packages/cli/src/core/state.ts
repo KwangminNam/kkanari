@@ -1,0 +1,474 @@
+import { isReleaseId, type ChannelState } from '@kkanari/edge'
+import { isValidWeight, type ResolvedConfig } from './config.js'
+
+export type Phase = 'idle' | 'progressing' | 'awaiting-approval' | 'paused'
+
+/**
+ * 진행 상태. `<prefix>/_canary/state.json`에 둔다.
+ * "지금 누구에게 무엇이 나가는가"는 여기 없다. 그것은 KVS(ChannelState)만 안다.
+ */
+export interface RolloutState {
+  version: 1
+  /** 이 진행 상태가 따라가는 canary. KVS의 canary와 다르면 낡은 기록이다 */
+  canary: string | null
+  phase: Phase
+  /** paused에서 resume하면 돌아갈 상태 */
+  resumePhase: 'progressing' | 'awaiting-approval' | null
+  /** rollout.steps의 인덱스. -1은 첫 단계 승인 대기(0%), null은 수동 조작 중 */
+  step: number | null
+  startedAt: string | null
+  stepStartedAt: string | null
+  /** 지표 조회 연속 실패 횟수 */
+  guardFailures: number
+  /** 직전 stable. `kkanari revert`가 돌아갈 곳 */
+  previousStable: string | null
+  history: HistoryEntry[]
+}
+
+export interface HistoryEntry {
+  at: string
+  action: string
+  release: string
+  weight: number
+  actor: string
+  reason?: string
+}
+
+export type Action =
+  | { type: 'deploy'; release: string; weight?: number; replace?: boolean }
+  | { type: 'set'; weight: number }
+  | { type: 'approve' }
+  | { type: 'promote'; release?: string }
+  | { type: 'rollback'; reason: string; auto?: boolean }
+  | { type: 'revert'; reason?: string }
+  | { type: 'pause'; reason?: string; auto?: boolean }
+  | { type: 'resume' }
+  | { type: 'preview-add'; release: string }
+  | { type: 'preview-remove'; release: string }
+  // 아래는 tick 전용
+  | { type: 'advance'; toStep: number }
+  | { type: 'request-approval'; nextStep: number }
+  | { type: 'guard-status'; available: boolean; error?: string }
+
+export type NotifyEvent =
+  | { type: 'deployed'; release: string; weight: number; stable: string | null }
+  | { type: 'weight-changed'; release: string; from: number; to: number; auto: boolean }
+  | { type: 'awaiting-approval'; release: string; nextWeight: number }
+  | { type: 'promoted'; release: string; previous: string | null }
+  | { type: 'rolled-back'; release: string; reason: string; auto: boolean }
+  | { type: 'reverted'; release: string; from: string }
+  | { type: 'paused'; release: string; reason: string; auto: boolean }
+  | { type: 'resumed'; release: string }
+  | { type: 'guard-unavailable'; release: string; consecutive: number; error: string }
+
+export type Outcome =
+  | {
+      ok: true
+      /** 바뀐 뒤의 KVS 값. 바뀌지 않으면 null (KVS를 쓰지 않는다) */
+      channel: ChannelState | null
+      rollout: RolloutState
+      events: NotifyEvent[]
+      /** KVS를 쓰기 전에 존재를 확인해야 할 릴리스 */
+      requiresReleases: string[]
+      /** stable이 바뀌었으면 그 릴리스. stable 미러를 다시 맞춰야 한다 */
+      stableChangedTo: string | null
+      /** 사용자에게 보여 줄 참고 사항 */
+      notes: string[]
+      /** 아무것도 바꾸지 않았다 (멱등 호출) */
+      noop: boolean
+    }
+  | { ok: false; code: 'conflict' | 'invalid'; message: string }
+
+export interface ActionContext {
+  config: ResolvedConfig
+  now: Date
+  actor: string
+}
+
+export const MAX_PREVIEWS = 10
+const HISTORY_LIMIT = 100
+/** 지표 조회가 이 횟수만큼 연속 실패하면 알린다 */
+export const GUARD_FAILURE_ALERT = 3
+
+export function emptyRollout(): RolloutState {
+  return {
+    version: 1,
+    canary: null,
+    phase: 'idle',
+    resumePhase: null,
+    step: null,
+    startedAt: null,
+    stepStartedAt: null,
+    guardFailures: 0,
+    previousStable: null,
+    history: [],
+  }
+}
+
+/**
+ * KVS가 진실의 원본이다. 진행 상태가 KVS와 어긋나 있으면(명령이 KVS만 쓰고 죽었거나,
+ * 누가 KVS를 직접 고쳤으면) KVS에 맞춰 고친 진행 상태를 돌려준다.
+ */
+export function reconcile(
+  channel: ChannelState | null,
+  rollout: RolloutState | null,
+  now: Date,
+): { rollout: RolloutState; drift: string | null } {
+  const base = rollout ?? emptyRollout()
+  const actual = channel?.canary ?? null
+  if (base.canary === actual) {
+    if (actual === null && base.phase !== 'idle') {
+      return { rollout: { ...idleFields(base) }, drift: '진행 상태가 idle이 아니었지만 canary가 없다' }
+    }
+    return { rollout: base, drift: null }
+  }
+  if (actual === null) {
+    return {
+      rollout: idleFields(base),
+      drift: `진행 상태는 canary ${base.canary}를 가리키지만 KVS에는 canary가 없다`,
+    }
+  }
+  // KVS에 진행 상태가 모르는 canary가 있다. 단계를 알 수 없으니 수동 조작 중으로 본다
+  const at = now.toISOString()
+  return {
+    rollout: {
+      ...base,
+      canary: actual,
+      phase: 'progressing',
+      resumePhase: null,
+      step: null,
+      startedAt: at,
+      stepStartedAt: at,
+      guardFailures: 0,
+    },
+    drift: `KVS의 canary ${actual}가 진행 상태(${base.canary ?? '없음'})와 다르다`,
+  }
+}
+
+function idleFields(r: RolloutState): RolloutState {
+  return {
+    ...r,
+    canary: null,
+    phase: 'idle',
+    resumePhase: null,
+    step: null,
+    startedAt: null,
+    stepStartedAt: null,
+    guardFailures: 0,
+  }
+}
+
+/** 명령 하나가 무엇을 바꿀지 계산한다. 아무것도 쓰지 않는다 */
+export function applyAction(
+  channel: ChannelState | null,
+  rollout: RolloutState,
+  action: Action,
+  ctx: ActionContext,
+): Outcome {
+  const at = ctx.now.toISOString()
+  const steps = ctx.config.rollout.steps
+  const invalid = (message: string): Outcome => ({ ok: false, code: 'invalid', message })
+  const conflict = (message: string): Outcome => ({ ok: false, code: 'conflict', message })
+
+  const done = (
+    next: ChannelState | null,
+    nextRollout: RolloutState,
+    opts: {
+      events?: NotifyEvent[]
+      requires?: string[]
+      notes?: string[]
+      history?: { release: string; weight: number; reason?: string } | null
+      noop?: boolean
+    } = {},
+  ): Outcome => {
+    const changed = next !== null && (channel === null || !sameChannel(channel, next))
+    let r = nextRollout
+    if (opts.history) {
+      const entry: HistoryEntry = {
+        at,
+        action: action.type,
+        release: opts.history.release,
+        weight: opts.history.weight,
+        actor: ctx.actor,
+        ...(opts.history.reason ? { reason: opts.history.reason } : {}),
+      }
+      r = { ...r, history: [...r.history, entry].slice(-HISTORY_LIMIT) }
+    }
+    return {
+      ok: true,
+      channel: changed ? next : null,
+      rollout: r,
+      events: opts.events ?? [],
+      requiresReleases: changed ? (opts.requires ?? []) : [],
+      stableChangedTo: changed && next!.stable !== channel?.stable ? next!.stable : null,
+      notes: opts.notes ?? [],
+      noop: opts.noop ?? false,
+    }
+  }
+
+  /** canary를 stable로 올린 결과 */
+  const promoted = (release: string, reason?: string): Outcome => {
+    const previous = channel?.stable ?? null
+    const next: ChannelState = {
+      stable: release,
+      canary: null,
+      weight: 0,
+      salt: channel?.salt ?? release,
+      previews: (channel?.previews ?? []).filter((p) => p !== release),
+    }
+    return done(
+      next,
+      { ...idleFields(rollout), previousStable: previous === release ? rollout.previousStable : previous },
+      {
+        events: [{ type: 'promoted', release, previous }],
+        requires: [release],
+        history: { release, weight: 100, ...(reason ? { reason } : {}) },
+      },
+    )
+  }
+
+  switch (action.type) {
+    case 'deploy': {
+      if (!isReleaseId(action.release)) return invalid(`릴리스 ID '${action.release}'는 쓸 수 없다 ([a-z0-9-], 32자 이내)`)
+      if (action.weight !== undefined && !isValidWeight(action.weight)) return invalid('weight는 0~100 사이여야 한다')
+
+      // 첫 배포: 비교할 stable이 없으니 바로 stable이 된다
+      if (!channel) {
+        const out = promoted(action.release)
+        if (out.ok && action.weight !== undefined && action.weight < 100) {
+          out.notes.push('stable이 아직 없어 첫 릴리스를 바로 stable로 지정했다')
+        }
+        return out
+      }
+      if (action.release === channel.stable) return invalid(`${action.release}는 이미 stable이다`)
+      if (channel.canary && channel.canary !== action.release && !action.replace) {
+        return conflict(`canary ${channel.canary}가 진행 중이다. 끝내거나(--replace로 교체) 롤백한 뒤 배포한다`)
+      }
+      if (channel.canary === action.release && !action.replace) {
+        return conflict(`${action.release}는 이미 canary로 나가고 있다`)
+      }
+
+      const first = steps[0]
+      const usingSteps = action.weight === undefined && first !== undefined
+      const weight = action.weight ?? (first ? (first.approval ? 0 : first.weight) : ctx.config.rollout.initialWeight)
+      if (weight >= 100) return promoted(action.release)
+
+      const waiting = usingSteps && first!.approval
+      const next: ChannelState = {
+        stable: channel.stable,
+        canary: action.release,
+        weight,
+        salt: action.release,
+        previews: channel.previews.filter((p) => p !== action.release),
+      }
+      const events: NotifyEvent[] = [{ type: 'deployed', release: action.release, weight, stable: channel.stable }]
+      if (waiting) events.push({ type: 'awaiting-approval', release: action.release, nextWeight: first!.weight })
+      return done(
+        next,
+        {
+          ...rollout,
+          canary: action.release,
+          phase: waiting ? 'awaiting-approval' : 'progressing',
+          resumePhase: null,
+          step: usingSteps ? (waiting ? -1 : 0) : null,
+          startedAt: at,
+          stepStartedAt: at,
+          guardFailures: 0,
+        },
+        { events, requires: [action.release, channel.stable], history: { release: action.release, weight } },
+      )
+    }
+
+    case 'set': {
+      if (!isValidWeight(action.weight)) return invalid('weight는 0~100 사이여야 한다 (소수 둘째 자리까지)')
+      if (!channel?.canary) return conflict('canary가 없다. 먼저 deploy한다')
+      const notes: string[] = []
+      if (action.weight === 100) notes.push('모두 canary를 보지만 stable은 그대로다. 확정하려면 promote한다')
+      if (rollout.step !== null && steps.length) notes.push('자동 진행을 멈췄다. 이후 단계는 수동으로 조절한다')
+      return done(
+        { ...channel, weight: action.weight },
+        { ...rollout, phase: 'progressing', resumePhase: null, step: null, stepStartedAt: at },
+        {
+          events:
+            action.weight === channel.weight
+              ? []
+              : [{ type: 'weight-changed', release: channel.canary, from: channel.weight, to: action.weight, auto: false }],
+          requires: [channel.canary, channel.stable],
+          notes,
+          history: { release: channel.canary, weight: action.weight },
+        },
+      )
+    }
+
+    case 'advance': {
+      if (!channel?.canary) return conflict('canary가 없다')
+      const step = steps[action.toStep]
+      if (!step) return invalid(`단계 ${action.toStep}가 없다`)
+      if (step.weight >= 100) return promoted(channel.canary, '마지막 단계 도달')
+      return done(
+        { ...channel, weight: step.weight },
+        { ...rollout, phase: 'progressing', resumePhase: null, step: action.toStep, stepStartedAt: at },
+        {
+          events: [{ type: 'weight-changed', release: channel.canary, from: channel.weight, to: step.weight, auto: true }],
+          requires: [channel.canary, channel.stable],
+          history: { release: channel.canary, weight: step.weight },
+        },
+      )
+    }
+
+    case 'request-approval': {
+      if (!channel?.canary) return conflict('canary가 없다')
+      const step = steps[action.nextStep]
+      if (!step) return invalid(`단계 ${action.nextStep}가 없다`)
+      if (rollout.phase === 'awaiting-approval') return done(null, rollout, { noop: true })
+      return done(
+        null,
+        { ...rollout, phase: 'awaiting-approval' },
+        { events: [{ type: 'awaiting-approval', release: channel.canary, nextWeight: step.weight }] },
+      )
+    }
+
+    case 'approve': {
+      if (!channel?.canary || rollout.phase !== 'awaiting-approval' || rollout.step === null) {
+        return conflict('승인을 기다리는 단계가 없다')
+      }
+      const toStep = rollout.step + 1
+      const step = steps[toStep]
+      if (!step) return conflict('다음 단계가 설정에 없다 (rollout.steps가 바뀌었나?)')
+      if (step.weight >= 100) return promoted(channel.canary, '승인')
+      return done(
+        { ...channel, weight: step.weight },
+        { ...rollout, phase: 'progressing', step: toStep, stepStartedAt: at },
+        {
+          events: [{ type: 'weight-changed', release: channel.canary, from: channel.weight, to: step.weight, auto: false }],
+          requires: [channel.canary, channel.stable],
+          history: { release: channel.canary, weight: step.weight },
+        },
+      )
+    }
+
+    case 'promote': {
+      if (action.release !== undefined) {
+        if (!isReleaseId(action.release)) return invalid(`릴리스 ID '${action.release}'는 쓸 수 없다`)
+        if (channel && action.release === channel.stable && !channel.canary) {
+          return done(null, rollout, { noop: true, notes: [`${action.release}는 이미 stable이다`] })
+        }
+        return promoted(action.release)
+      }
+      if (!channel?.canary) return conflict('올릴 canary가 없다')
+      return promoted(channel.canary)
+    }
+
+    case 'rollback': {
+      if (!channel?.canary) return done(null, rollout, { noop: true, notes: ['canary가 없다. 바꾼 것이 없다'] })
+      return done(
+        { ...channel, canary: null, weight: 0 },
+        idleFields(rollout),
+        {
+          events: [{ type: 'rolled-back', release: channel.canary, reason: action.reason, auto: action.auto === true }],
+          requires: [channel.stable],
+          history: { release: channel.canary, weight: 0, reason: action.reason },
+        },
+      )
+    }
+
+    case 'revert': {
+      if (!channel) return conflict('stable이 아직 없다')
+      const target = rollout.previousStable
+      if (!target) return conflict('되돌아갈 직전 stable 기록이 없다. `kkanari promote <id>`로 직접 지정한다')
+      if (target === channel.stable) return done(null, rollout, { noop: true })
+      const from = channel.stable
+      const events: NotifyEvent[] = []
+      if (channel.canary) {
+        events.push({ type: 'rolled-back', release: channel.canary, reason: 'stable을 되돌리며 함께 중단', auto: false })
+      }
+      events.push({ type: 'reverted', release: target, from })
+      return done(
+        { ...channel, stable: target, canary: null, weight: 0, previews: channel.previews.filter((p) => p !== target) },
+        { ...idleFields(rollout), previousStable: from },
+        { events, requires: [target], history: { release: target, weight: 100, ...(action.reason ? { reason: action.reason } : {}) } },
+      )
+    }
+
+    case 'pause': {
+      if (!channel?.canary) return conflict('멈출 canary가 없다')
+      if (rollout.phase === 'paused') return done(null, rollout, { noop: true })
+      const reason = action.reason ?? '수동'
+      return done(
+        null,
+        { ...rollout, phase: 'paused', resumePhase: rollout.phase === 'awaiting-approval' ? 'awaiting-approval' : 'progressing' },
+        {
+          events: [{ type: 'paused', release: channel.canary, reason, auto: action.auto === true }],
+          history: { release: channel.canary, weight: channel.weight, reason },
+        },
+      )
+    }
+
+    case 'resume': {
+      if (!channel?.canary || rollout.phase !== 'paused') return conflict('멈춰 있는 canary가 없다')
+      return done(
+        null,
+        // 멈춘 동안 흐른 시간은 대기 시간으로 치지 않는다
+        { ...rollout, phase: rollout.resumePhase ?? 'progressing', resumePhase: null, stepStartedAt: at },
+        {
+          events: [{ type: 'resumed', release: channel.canary }],
+          history: { release: channel.canary, weight: channel.weight },
+        },
+      )
+    }
+
+    case 'preview-add': {
+      if (!channel) return conflict('stable이 아직 없다. 먼저 deploy한다')
+      if (!isReleaseId(action.release)) return invalid(`릴리스 ID '${action.release}'는 쓸 수 없다`)
+      if (action.release === channel.stable || action.release === channel.canary || channel.previews.includes(action.release)) {
+        return done(null, rollout, { noop: true, notes: ['이미 미리 볼 수 있는 릴리스다'] })
+      }
+      if (channel.previews.length >= MAX_PREVIEWS) {
+        return conflict(`미리 보기는 ${MAX_PREVIEWS}개까지다. \`kkanari preview rm <id>\`로 정리한다`)
+      }
+      return done(
+        { ...channel, previews: [...channel.previews, action.release] },
+        rollout,
+        { requires: [action.release], history: { release: action.release, weight: 0 } },
+      )
+    }
+
+    case 'preview-remove': {
+      if (!channel?.previews.includes(action.release)) return done(null, rollout, { noop: true })
+      return done(
+        { ...channel, previews: channel.previews.filter((p) => p !== action.release) },
+        rollout,
+        { history: { release: action.release, weight: 0 } },
+      )
+    }
+
+    case 'guard-status': {
+      if (action.available) {
+        if (rollout.guardFailures === 0) return done(null, rollout, { noop: true })
+        return done(null, { ...rollout, guardFailures: 0 })
+      }
+      const count = rollout.guardFailures + 1
+      return done(
+        null,
+        { ...rollout, guardFailures: count },
+        {
+          events:
+            count === GUARD_FAILURE_ALERT && channel?.canary
+              ? [{ type: 'guard-unavailable', release: channel.canary, consecutive: count, error: action.error ?? '' }]
+              : [],
+        },
+      )
+    }
+  }
+}
+
+function sameChannel(a: ChannelState, b: ChannelState): boolean {
+  return (
+    a.stable === b.stable &&
+    a.canary === b.canary &&
+    a.weight === b.weight &&
+    a.salt === b.salt &&
+    a.previews.length === b.previews.length &&
+    a.previews.every((p, i) => p === b.previews[i])
+  )
+}

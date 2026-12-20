@@ -1,0 +1,535 @@
+import { rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { deploy } from '../src/commands/deploy.js'
+import { collectFiles, globToRegExp, verifyOutput } from '../src/commands/files.js'
+import { list, prune } from '../src/commands/releases.js'
+import { runAction } from '../src/commands/run.js'
+import { status, tick, watch } from '../src/commands/tick.js'
+import type { ChannelState } from '@kkanari/edge'
+import { CANARY, MIN, STABLE, makeCtx, makeDist } from './helpers.js'
+
+const idle: ChannelState = { stable: STABLE, canary: null, weight: 0, salt: STABLE, previews: [] }
+const at = (weight: number): ChannelState => ({ stable: STABLE, canary: CANARY, weight, salt: CANARY, previews: [] })
+const guard = {
+  provider: { type: 'sentry', org: 'o', project: 'p' },
+  rules: [{ metric: 'errorRate', compare: 'stable', maxIncrease: 0.5 }],
+} as const
+
+function ok<T>(r: { ok: true; data: T } | { ok: false; exitCode: number; message: string }): T {
+  if (!r.ok) throw new Error(`종료 코드 ${r.exitCode}: ${r.message}`)
+  return r.data
+}
+
+describe('배포 (D)', () => {
+  it('D-01 빌드 결과를 올리고 canary를 시작한다', async () => {
+    const ctx = makeCtx({ releases: [STABLE] })
+    const { cwd } = makeDist(CANARY)
+    const data = ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY }))
+    expect(data).toMatchObject({ release: CANARY, uploaded: 5, skipped: 0 })
+    expect(ctx.store.state).toEqual(at(5))
+    expect(ctx.storage.metas.get(CANARY)).toMatchObject({ id: CANARY, files: 5, actor: 'tester' })
+    expect(ctx.storage.rollout).toMatchObject({ canary: CANARY, phase: 'progressing', step: 0 })
+    expect(ctx.notifier.types()).toEqual(['deployed'])
+    expect(ctx.storage.mirror).toBe(STABLE) // stable은 그대로
+  })
+  it('D-02 빌드가 실패하면 아무것도 바꾸지 않는다', async () => {
+    const ctx = makeCtx({ releases: [STABLE], config: { build: { command: 'exit 3', outDir: 'dist' } } })
+    const { cwd } = makeDist(CANARY)
+    const r = await deploy(ctx, { cwd, release: CANARY })
+    expect(r).toMatchObject({ ok: false, exitCode: 1 })
+    expect(ctx.store.writes).toBe(0)
+    expect(ctx.storage.releases.has(CANARY)).toBe(false)
+  })
+  it('빌드 명령에 CANARY_BASE와 CANARY_RELEASE를 넘긴다', async () => {
+    const ctx = makeCtx({
+      releases: [STABLE],
+      config: { build: { command: 'printf "%s %s" "$KKANARI_BASE" "$KKANARI_RELEASE" > dist/env.txt', outDir: 'dist' } },
+    })
+    const { cwd, outDir } = makeDist(CANARY)
+    ok(await deploy(ctx, { cwd, release: CANARY }))
+    const files = await collectFiles(outDir)
+    expect(files.map((f) => f.path)).toContain('env.txt')
+    const { readFileSync } = await import('node:fs')
+    expect(readFileSync(join(outDir, 'env.txt'), 'utf8')).toBe(`/releases/${CANARY}/ ${CANARY}`)
+  })
+  it('D-03 index.html이 없으면 종료 코드 2', async () => {
+    const ctx = makeCtx({ releases: [STABLE] })
+    const { cwd, outDir } = makeDist(CANARY)
+    rmSync(join(outDir, 'index.html'))
+    const r = await deploy(ctx, { cwd, skipBuild: true, release: CANARY })
+    expect(r).toMatchObject({ ok: false, exitCode: 2 })
+    expect(ctx.storage.releases.has(CANARY)).toBe(false)
+  })
+  it('D-04 자산 주소가 릴리스 폴더를 가리키지 않으면 종료 코드 2와 원인 안내', async () => {
+    const ctx = makeCtx({ releases: [STABLE] })
+    const { cwd } = makeDist(CANARY, {
+      'index.html': '<script type="module" src="/assets/main.js"></script><link rel="stylesheet" href="./assets/main.css">',
+    })
+    const r = await deploy(ctx, { cwd, skipBuild: true, release: CANARY })
+    expect(r).toMatchObject({ ok: false, exitCode: 2 })
+    if (!r.ok) {
+      expect(r.message).toContain('/assets/main.js')
+      expect(r.message).toContain('플러그인')
+    }
+    expect(ctx.store.writes).toBe(0)
+  })
+  it('D-04 외부 주소와 아이콘 링크는 문제 삼지 않는다', async () => {
+    const { outDir } = makeDist(CANARY, {
+      'index.html': `<script src="https://cdn.example.com/a.js"></script><script src="//x.com/b.js"></script><link rel="icon" href="/favicon.ico"><script src="/releases/${CANARY}/assets/main.js"></script><img src="/logo.png">`,
+    })
+    expect(await verifyOutput(outDir, await collectFiles(outDir), CANARY, 'releases')).toEqual({ ok: true })
+  })
+  it('D-05 업로드가 끊기면 트래픽은 그대로고, 다시 실행하면 이어서 끝낸다', async () => {
+    const ctx = makeCtx({ releases: [STABLE] })
+    const { cwd } = makeDist(CANARY)
+    ctx.storage.failUploadAfter = 2
+    const r = await deploy(ctx, { cwd, skipBuild: true, release: CANARY })
+    expect(r).toMatchObject({ ok: false, exitCode: 1 })
+    expect(ctx.store.writes).toBe(0)
+    expect(await ctx.storage.getMeta(CANARY)).toBeNull() // 미완성
+
+    ctx.storage.failUploadAfter = null
+    const data = ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY }))
+    expect(data).toMatchObject({ uploaded: 3, skipped: 2 })
+    expect(ctx.store.state?.canary).toBe(CANARY)
+  })
+  it('D-06 진행 중에 다시 배포하면 빌드도 하지 않고 종료 코드 3', async () => {
+    const ctx = makeCtx({ channel: at(25), config: { build: { command: 'exit 9', outDir: 'dist' } } })
+    const { cwd } = makeDist('e5f6a7b')
+    expect(await deploy(ctx, { cwd, release: 'e5f6a7b' })).toMatchObject({ ok: false, exitCode: 3 })
+  })
+  it('D-07 --replace는 기존 canary를 버리고 새 릴리스로 시작한다', async () => {
+    const ctx = makeCtx({ channel: at(25) })
+    const { cwd } = makeDist('e5f6a7b')
+    ok(await deploy(ctx, { cwd, skipBuild: true, release: 'e5f6a7b', replace: true }))
+    expect(ctx.store.state).toMatchObject({ canary: 'e5f6a7b', weight: 5, salt: 'e5f6a7b' })
+    expect(ctx.storage.releases.has(CANARY)).toBe(true) // 폴더는 남는다
+  })
+  it('D-08 같은 ID: 내용이 같으면 건너뛰고, 다르면 거부한다', async () => {
+    const ctx = makeCtx({ releases: [STABLE] })
+    const { cwd, outDir } = makeDist(CANARY)
+    ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY }))
+    ok(await runAction(ctx, { type: 'rollback', reason: 'test' }))
+
+    const same = ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY }))
+    expect(same).toMatchObject({ uploaded: 0, skipped: 5 })
+    ok(await runAction(ctx, { type: 'rollback', reason: 'test' }))
+
+    writeFileSync(join(outDir, 'assets/main.js'), 'changed')
+    const r = await deploy(ctx, { cwd, skipBuild: true, release: CANARY })
+    expect(r).toMatchObject({ ok: false, exitCode: 3 })
+    if (!r.ok) expect(r.message).toContain('assets/main.js')
+    expect(ctx.store.state?.canary).toBeNull()
+  })
+  it('D-09 허용되지 않는 릴리스 ID', async () => {
+    const ctx = makeCtx()
+    for (const release of ['Has_Upper', '../x', 'a'.repeat(33), '_stable', '']) {
+      const r = await deploy(ctx, { cwd: '/tmp', skipBuild: true, release })
+      expect(r.ok, release).toBe(false)
+      if (!r.ok) expect(r.exitCode, release).toBe(2)
+    }
+  })
+  it('D-10 첫 배포는 바로 stable이 되고 미러도 만든다', async () => {
+    const ctx = makeCtx({ channel: null, releases: [] })
+    const { cwd } = makeDist(STABLE)
+    const r = await deploy(ctx, { cwd, skipBuild: true, release: STABLE, weight: 100 })
+    ok(r)
+    expect(ctx.store.state).toEqual(idle)
+    expect(ctx.storage.mirror).toBe(STABLE)
+    expect(ctx.storage.rollout).toMatchObject({ phase: 'idle', previousStable: null })
+  })
+  it('D-12 exclude에 맞는 파일은 올리지 않는다', async () => {
+    const ctx = makeCtx({ releases: [STABLE], config: { build: { command: 'true', outDir: 'dist', exclude: ['**/*.map'] } } })
+    const { cwd } = makeDist(CANARY)
+    ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY }))
+    expect([...ctx.storage.releases.get(CANARY)!.keys()]).toEqual(['assets/main.css', 'assets/main.js', 'favicon.ico', 'index.html'])
+  })
+  it('glob', () => {
+    expect(globToRegExp('**/*.map').test('assets/main.js.map')).toBe(true)
+    expect(globToRegExp('**/*.map').test('main.js.map')).toBe(true)
+    expect(globToRegExp('*.map').test('a/b/c.map')).toBe(true)
+    expect(globToRegExp('assets/*.js').test('assets/a/b.js')).toBe(false)
+    expect(globToRegExp('*.map').test('map.js')).toBe(false)
+  })
+  it('D-13 --dry-run은 아무것도 바꾸지 않는다', async () => {
+    const ctx = makeCtx({ releases: [STABLE] })
+    ctx.dryRun = true
+    const { cwd } = makeDist(CANARY)
+    const data = ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY }))
+    expect(data.status).toMatchObject({ canary: CANARY, weight: 5 }) // 계획은 보여 준다
+    expect(ctx.store.state).toEqual(idle)
+    expect(ctx.storage.releases.has(CANARY)).toBe(false)
+    expect(ctx.storage.rollout).toBeNull()
+    expect(ctx.notifier.events).toEqual([])
+  })
+  it('--preview는 올리기만 하고 트래픽을 주지 않는다', async () => {
+    const ctx = makeCtx({ releases: [STABLE] })
+    const { cwd } = makeDist('pr-42')
+    ok(await deploy(ctx, { cwd, skipBuild: true, release: 'pr-42', preview: true }))
+    expect(ctx.store.state).toEqual({ ...idle, previews: ['pr-42'] })
+    expect(ctx.storage.rollout?.phase ?? 'idle').toBe('idle')
+  })
+})
+
+describe('비율 조정, 전환, 롤백 (O)', () => {
+  it('O-07 promote: KVS를 한 번만 쓰고 미러를 새 stable로 맞춘다', async () => {
+    const ctx = makeCtx({ channel: at(25) })
+    const data = ok(await runAction(ctx, { type: 'promote' }))
+    expect(ctx.store.writes).toBe(1)
+    expect(ctx.store.state).toEqual({ stable: CANARY, canary: null, weight: 0, salt: CANARY, previews: [] })
+    expect(ctx.storage.mirror).toBe(CANARY)
+    expect(data.status).toMatchObject({ stable: CANARY, canary: null, phase: 'idle', previousStable: STABLE, mirror: CANARY })
+    expect(ctx.notifier.types()).toEqual(['promoted'])
+  })
+  it('O-09·F-04 없는 릴리스나 미완성 릴리스로는 KVS를 바꾸지 않는다', async () => {
+    const ctx = makeCtx({ channel: at(25) })
+    expect(await runAction(ctx, { type: 'promote', release: 'n0such' })).toMatchObject({ ok: false, exitCode: 3 })
+    // canary 폴더가 사라진 상태에서 비율을 올리려 하면 막는다
+    await ctx.storage.remove(CANARY)
+    expect(await runAction(ctx, { type: 'set', weight: 50 })).toMatchObject({ ok: false, exitCode: 3 })
+    expect(await runAction(ctx, { type: 'promote' })).toMatchObject({ ok: false, exitCode: 3 })
+    expect(ctx.store.writes).toBe(0)
+    // 롤백은 stable만 있으면 된다
+    ok(await runAction(ctx, { type: 'rollback', reason: 'canary 폴더 없음' }))
+    expect(ctx.store.state?.canary).toBeNull()
+  })
+  it('O-10~12 rollback은 폴더를 남기고, 두 번 해도 성공한다', async () => {
+    const ctx = makeCtx({ channel: at(25) })
+    ok(await runAction(ctx, { type: 'rollback', reason: '수동' }))
+    expect(ctx.store.state).toMatchObject({ canary: null, weight: 0, stable: STABLE })
+    expect(ctx.storage.releases.has(CANARY)).toBe(true)
+    const again = ok(await runAction(ctx, { type: 'rollback', reason: '수동' }))
+    expect(again.noop).toBe(true)
+    expect(ctx.store.writes).toBe(1)
+    expect(ctx.notifier.types()).toEqual(['rolled-back'])
+  })
+  it('promote 뒤 revert로 직전 stable에 돌아간다', async () => {
+    const ctx = makeCtx({ channel: at(25) })
+    ok(await runAction(ctx, { type: 'promote' }))
+    ok(await runAction(ctx, { type: 'revert', reason: '결제 오류' }))
+    expect(ctx.store.state).toMatchObject({ stable: STABLE, canary: null })
+    expect(ctx.storage.mirror).toBe(STABLE)
+    expect(ctx.notifier.types()).toEqual(['promoted', 'reverted'])
+  })
+  it('O-13 누가 언제 무엇을 했는지 남긴다', async () => {
+    const ctx = makeCtx({ channel: at(5) })
+    ok(await runAction(ctx, { type: 'set', weight: 30 }))
+    ctx.clock.advance(MIN)
+    ok(await runAction(ctx, { type: 'rollback', reason: '오류 급증' }))
+    expect(ctx.storage.rollout!.history.map((h) => [h.action, h.release, h.weight, h.actor, h.reason])).toEqual([
+      ['set', CANARY, 30, 'tester', undefined],
+      ['rollback', CANARY, 0, 'tester', '오류 급증'],
+    ])
+  })
+  it('미러 복사가 실패해도 전환은 반영되고 경고를 남긴다', async () => {
+    const ctx = makeCtx({ channel: at(25) })
+    ctx.storage.failMirror = true
+    const r = await runAction(ctx, { type: 'promote' })
+    expect(r.ok).toBe(true)
+    if (r.ok) expect(r.notes.join()).toContain('doctor --fix')
+    expect(ctx.store.state?.stable).toBe(CANARY)
+    const s = await status(ctx)
+    if (s.ok) expect(s.notes.join()).toContain('미러')
+  })
+  it('O-15·F-11 KVS만 쓰고 죽어도 다음 명령이 진행 상태를 KVS에 맞춘다', async () => {
+    const ctx = makeCtx({ channel: at(25) })
+    await ctx.storage.writeRollout({ ...(await import('../src/core/state.js')).emptyRollout(), canary: CANARY, phase: 'progressing', step: 1 }, null)
+    ctx.storage.crashOnWriteRollout = true
+    await expect(runAction(ctx, { type: 'rollback', reason: 'x' })).rejects.toThrow('죽었다')
+    // KVS는 롤백됐지만 진행 상태는 아직 진행 중이라고 적혀 있다
+    expect(ctx.store.state?.canary).toBeNull()
+    expect(ctx.storage.rollout?.phase).toBe('progressing')
+
+    const s = ok(await status(ctx))
+    expect(s.phase).toBe('idle')
+    expect(s.drift).not.toBeNull()
+
+    // 다음 tick은 아무것도 올리지 않고 진행 상태를 고친다
+    ctx.clock.advance(600 * MIN)
+    const t = ok(await tick(ctx))
+    expect(t.did).toBe('none')
+    expect(ctx.storage.rollout).toMatchObject({ phase: 'idle', canary: null })
+    expect(ctx.store.state?.canary).toBeNull()
+  })
+})
+
+describe('자동 진행과 자동 롤백 (T)', () => {
+  it('9.2 평소 배포: 5% → 25% → 승인 대기 → 승인하면 stable', async () => {
+    const ctx = makeCtx({ releases: [STABLE] })
+    const { cwd } = makeDist(CANARY)
+    ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY }))
+
+    ctx.clock.advance(29 * MIN)
+    expect(ok(await tick(ctx)).did).toBe('none')
+    ctx.clock.advance(1 * MIN)
+    expect(ok(await tick(ctx))).toMatchObject({ did: 'advanced', status: { weight: 25, step: 1 } })
+
+    ctx.clock.advance(59 * MIN)
+    expect(ok(await tick(ctx)).did).toBe('none')
+    ctx.clock.advance(1 * MIN)
+    expect(ok(await tick(ctx))).toMatchObject({ did: 'requested-approval', status: { phase: 'awaiting-approval', weight: 25 } })
+
+    // T-03 tick이 또 돌아도 알림은 한 번
+    ctx.clock.advance(5 * MIN)
+    expect(ok(await tick(ctx)).did).toBe('none')
+    expect(ctx.notifier.types()).toEqual(['deployed', 'weight-changed', 'awaiting-approval'])
+
+    ok(await runAction(ctx, { type: 'approve' }))
+    expect(ctx.store.state).toMatchObject({ stable: CANARY, canary: null })
+    expect(ctx.storage.mirror).toBe(CANARY)
+    expect(ctx.notifier.types().at(-1)).toBe('promoted')
+  })
+  it('T-06 마지막 단계가 승인 없는 100이면 tick이 stable로 올린다', async () => {
+    const ctx = makeCtx({ releases: [STABLE], config: { rollout: { steps: [{ weight: 5, pause: '10m' }, { weight: 100 }] } } })
+    const { cwd } = makeDist(CANARY)
+    ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY }))
+    ctx.clock.advance(11 * MIN)
+    const t = ok(await tick(ctx))
+    expect(t.did).toBe('promoted')
+    expect(ctx.store.state).toMatchObject({ stable: CANARY, canary: null })
+    expect(ctx.storage.mirror).toBe(CANARY)
+  })
+  it('9.3·T-08 오류율이 높으면 자동 롤백하고 종료 코드 5', async () => {
+    const ctx = makeCtx({ releases: [STABLE], config: { guard } })
+    const { cwd } = makeDist(CANARY)
+    ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY }))
+    ctx.clock.advance(10 * MIN)
+    ctx.metrics.set(CANARY, 1000, 31).set(STABLE, 19000, 38)
+    const r = await tick(ctx)
+    expect(r).toMatchObject({ ok: false, exitCode: 5 })
+    expect(ctx.store.state).toMatchObject({ stable: STABLE, canary: null, weight: 0 })
+    expect(ctx.notifier.events.at(-1)).toMatchObject({ type: 'rolled-back', auto: true, release: CANARY })
+    // 지표는 카나리 시작 이후 구간으로 조회한다
+    expect(ctx.metrics.calls[0]!.since.toISOString()).toBe('2026-12-20T01:00:00.000Z')
+    // T-19 롤백된 뒤의 tick은 조용하다
+    expect(ok(await tick(ctx)).did).toBe('none')
+  })
+  it('T-09 onFail: pause면 비율은 두고 멈춘다', async () => {
+    const ctx = makeCtx({ channel: at(5), config: { guard: { ...guard, onFail: 'pause' } } })
+    ctx.metrics.set(CANARY, 1000, 31).set(STABLE, 19000, 38)
+    expect(ok(await tick(ctx))).toMatchObject({ did: 'paused', status: { phase: 'paused', weight: 5 } })
+    expect(ok(await tick(ctx)).did).toBe('none')
+    expect(ctx.notifier.types()).toEqual(['paused'])
+  })
+  it('T-07 표본이 부족하면 대기 시간이 지나도 올리지 않는다', async () => {
+    const ctx = makeCtx({ releases: [STABLE], config: { guard } })
+    const { cwd } = makeDist(CANARY)
+    ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY }))
+    ctx.clock.advance(120 * MIN)
+    ctx.metrics.set(CANARY, 40, 0).set(STABLE, 19000, 38)
+    expect(ok(await tick(ctx))).toMatchObject({ did: 'none', status: { weight: 5 } })
+    ctx.metrics.set(CANARY, 400, 1)
+    expect(ok(await tick(ctx))).toMatchObject({ did: 'advanced', status: { weight: 25 } })
+  })
+  it('T-12 지표 조회가 실패하면 보류하고, 3회 연속이면 알린다', async () => {
+    const ctx = makeCtx({ channel: at(5), config: { guard } })
+    ctx.metrics.fail(CANARY, 'Sentry 502')
+    ctx.clock.advance(600 * MIN)
+    for (let i = 1; i <= 4; i++) {
+      expect(ok(await tick(ctx))).toMatchObject({ did: 'none', status: { weight: 5 } })
+      expect(ctx.storage.rollout?.guardFailures).toBe(i)
+    }
+    expect(ctx.notifier.events).toEqual([
+      { type: 'guard-unavailable', release: CANARY, consecutive: 3, error: 'Sentry 502' },
+    ])
+    // 다시 읽히면 횟수를 지운다
+    ctx.metrics.set(CANARY, 500, 1).set(STABLE, 9000, 20)
+    ok(await tick(ctx))
+    expect(ctx.storage.rollout?.guardFailures).toBe(0)
+  })
+  it('T-13 멈춰 있어도 guard는 본다', async () => {
+    const ctx = makeCtx({ channel: at(5), config: { guard } })
+    ok(await runAction(ctx, { type: 'pause' }))
+    ctx.metrics.set(CANARY, 1000, 200).set(STABLE, 19000, 38)
+    expect(await tick(ctx)).toMatchObject({ ok: false, exitCode: 5 })
+    expect(ctx.store.state?.canary).toBeNull()
+  })
+  it('T-15 수동 set 뒤에는 tick이 올리지 않는다', async () => {
+    const ctx = makeCtx({ releases: [STABLE] })
+    const { cwd } = makeDist(CANARY)
+    ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY }))
+    ok(await runAction(ctx, { type: 'set', weight: 40 }))
+    ctx.clock.advance(24 * 60 * MIN)
+    expect(ok(await tick(ctx))).toMatchObject({ did: 'none', status: { weight: 40 } })
+  })
+  it('T-17 tick 두 개가 동시에 돌면 한 단계만 올라간다', async () => {
+    const ctx = makeCtx({ releases: [STABLE] })
+    const { cwd } = makeDist(CANARY)
+    ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY }))
+    ctx.clock.advance(600 * MIN)
+    // 첫 번째 tick이 KVS를 쓰기 직전에 두 번째 tick이 끼어들어 먼저 끝낸다
+    let inner: unknown
+    ctx.store.beforeWrite = async () => {
+      inner = await tick(ctx)
+    }
+    const outer = ok(await tick(ctx))
+    expect(inner).toMatchObject({ ok: true, data: { did: 'advanced' } })
+    expect(outer.did).toBe('none')
+    expect(ctx.store.state?.weight).toBe(25)
+    expect(ctx.storage.rollout?.step).toBe(1)
+    expect(ctx.notifier.types().filter((t) => t === 'weight-changed')).toHaveLength(1)
+  })
+  it('guard를 설정했는데 지표 공급자가 없으면 올리지 않는다 (실측에서 찾은 결함)', async () => {
+    const ctx = makeCtx({ releases: [STABLE], config: { guard } })
+    const { cwd } = makeDist(CANARY)
+    ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY }))
+    const noMetrics = { ...ctx, metrics: null }
+    ctx.clock.advance(600 * MIN)
+    const t = ok(await tick(noMetrics))
+    expect(t).toMatchObject({ did: 'none', status: { weight: 5, guard: { status: 'unavailable' } } })
+    expect(ctx.store.state?.canary).toBe(CANARY)
+  })
+  it('watch: 승인 대기에 들어갈 때까지 이어서 진행한다', async () => {
+    const ctx = makeCtx({ releases: [STABLE] })
+    const { cwd } = makeDist(CANARY)
+    ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY }))
+    const r = ok(await watch(ctx, { intervalMs: MIN, timeoutMs: 6 * 60 * MIN, throughApproval: false }))
+    expect(r.status).toMatchObject({ phase: 'awaiting-approval', weight: 25 })
+    // 30분 + 60분을 1분 간격으로 기다렸다
+    expect(ctx.clock.slept.length).toBe(90)
+  })
+  it('watch: 롤백되면 종료 코드 5, 시간이 다 되면 그만둔다', async () => {
+    const ctx = makeCtx({ channel: at(5), config: { guard } })
+    ctx.metrics.set(CANARY, 1000, 300).set(STABLE, 19000, 38)
+    expect(await watch(ctx, { intervalMs: MIN, timeoutMs: 60 * MIN, throughApproval: false })).toMatchObject({ ok: false, exitCode: 5 })
+
+    const slow = makeCtx({ channel: at(5) })
+    await slow.storage.writeRollout({ ...(await import('../src/core/state.js')).emptyRollout(), canary: CANARY, phase: 'paused', resumePhase: 'progressing', step: 0 }, null)
+    const r = await watch(slow, { intervalMs: 5 * MIN, timeoutMs: 20 * MIN, throughApproval: false })
+    expect(r.ok).toBe(true)
+    if (r.ok) expect(r.notes.join()).toContain('예약된 tick')
+    expect(slow.clock.slept.length).toBe(4)
+  })
+})
+
+describe('동시 실행 (X)', () => {
+  it('X-01 동시에 set 두 번: 둘 다 순서대로 반영된다', async () => {
+    const ctx = makeCtx({ channel: at(25) })
+    ctx.store.beforeWrite = async () => {
+      ok(await runAction(ctx, { type: 'set', weight: 30 }))
+    }
+    ok(await runAction(ctx, { type: 'set', weight: 50 }))
+    expect(ctx.store.state?.weight).toBe(50)
+    expect(ctx.storage.rollout!.history.map((h) => h.weight)).toEqual([30, 50])
+  })
+  it('X-02 promote 중에 rollback이 먼저 끝나면 promote는 충돌', async () => {
+    const ctx = makeCtx({ channel: at(25) })
+    ctx.store.beforeWrite = async () => {
+      ok(await runAction(ctx, { type: 'rollback', reason: '먼저' }))
+    }
+    expect(await runAction(ctx, { type: 'promote' })).toMatchObject({ ok: false, exitCode: 3 })
+    expect(ctx.store.state).toEqual({ stable: STABLE, canary: null, weight: 0, salt: CANARY, previews: [] })
+    expect(ctx.storage.mirror).toBe(STABLE)
+  })
+  it('X-04 CI 두 개가 동시에 배포하면 하나만 canary가 된다', async () => {
+    const ctx = makeCtx({ releases: [STABLE] })
+    const a = makeDist(CANARY)
+    const b = makeDist('e5f6a7b')
+    let second: unknown
+    ctx.store.beforeWrite = async () => {
+      second = await deploy(ctx, { cwd: b.cwd, skipBuild: true, release: 'e5f6a7b' })
+    }
+    const first = await deploy(ctx, { cwd: a.cwd, skipBuild: true, release: CANARY })
+    expect(second).toMatchObject({ ok: true })
+    expect(first).toMatchObject({ ok: false, exitCode: 3 })
+    expect(ctx.store.state?.canary).toBe('e5f6a7b')
+    expect(ctx.storage.releases.has(CANARY)).toBe(true) // 올라간 폴더는 남는다
+  })
+  it('X-05 tick과 수동 set이 겹치면 수동 명령이 이긴다', async () => {
+    const ctx = makeCtx({ releases: [STABLE] })
+    const { cwd } = makeDist(CANARY)
+    ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY }))
+    ctx.clock.advance(600 * MIN)
+    ctx.store.beforeWrite = async () => {
+      ok(await runAction(ctx, { type: 'set', weight: 10 }))
+    }
+    expect(ok(await tick(ctx)).did).toBe('none')
+    expect(ctx.store.state?.weight).toBe(10)
+    expect(ok(await tick(ctx)).did).toBe('none')
+  })
+  it('계속 겹치면 종료 코드 4', async () => {
+    const ctx = makeCtx({ channel: at(25) })
+    const collide = async () => {
+      ctx.store.beforeWrite = collide
+      const { state, version } = await ctx.store.read()
+      const hook = ctx.store.beforeWrite
+      ctx.store.beforeWrite = null
+      await ctx.store.write({ ...state!, weight: state!.weight === 25 ? 26 : 25 }, version)
+      ctx.store.beforeWrite = hook
+    }
+    ctx.store.beforeWrite = collide
+    expect(await runAction(ctx, { type: 'set', weight: 50 })).toMatchObject({ ok: false, exitCode: 4 })
+  })
+})
+
+describe('목록과 정리', () => {
+  const DAY = 24 * 60 * MIN
+  it('list는 최근 것부터, 역할을 표시한다', async () => {
+    const ctx = makeCtx({ channel: { ...at(5), previews: ['pr-1'] }, releases: [] })
+    ctx.storage.seed(STABLE, '2026-12-10T00:00:00Z').seed(CANARY, '2026-12-19T00:00:00Z').seed('pr-1', '2026-12-18T00:00:00Z')
+    ctx.storage.releases.set('ha1f', new Map())
+    const rows = ok(await list(ctx))
+    expect(rows.map((r) => [r.id, r.role.join(), r.complete])).toEqual([
+      ['ha1f', '', false],
+      [CANARY, 'canary', true],
+      ['pr-1', 'preview', true],
+      [STABLE, 'stable', true],
+    ])
+  })
+  it('E-04·F-05 prune은 쓰이는 릴리스와 최근에 쓰였던 릴리스를 지우지 않는다', async () => {
+    const ctx = makeCtx({ channel: { ...at(5), previews: ['pr-1'] }, releases: [], config: { retention: { keep: 2, minAgeDays: 7 } } })
+    const now = ctx.clock.now().getTime()
+    const ago = (days: number) => new Date(now - days * DAY).toISOString()
+    ctx.storage
+      .seed(STABLE, ago(40))
+      .seed(CANARY, ago(0))
+      .seed('pr-1', ago(30))
+      .seed('prev-stable', ago(50))
+      .seed('recent-rollback', ago(20)) // 3일 전에 canary였다가 롤백됨
+      .seed('old-1', ago(60))
+      .seed('old-2', ago(70))
+      .seed('newish', ago(1))
+    ctx.storage.releases.set('uploading', new Map())
+    ctx.storage.modified.set('uploading', ago(0.1))
+    ctx.storage.releases.set('abandoned', new Map())
+    ctx.storage.modified.set('abandoned', ago(3))
+    await ctx.storage.writeRollout(
+      {
+        ...(await import('../src/core/state.js')).emptyRollout(),
+        canary: CANARY,
+        phase: 'progressing',
+        previousStable: 'prev-stable',
+        history: [
+          { at: ago(30), action: 'deploy', release: 'old-1', weight: 5, actor: 'x' },
+          { at: ago(3), action: 'rollback', release: 'recent-rollback', weight: 0, actor: 'x' },
+        ],
+      },
+      null,
+    )
+
+    ctx.dryRun = true
+    const dry = ok(await prune(ctx))
+    expect(dry.removed.sort()).toEqual(['abandoned', 'old-1', 'old-2'])
+    expect(ctx.storage.releases.size).toBe(10)
+
+    ctx.dryRun = false
+    const res = ok(await prune(ctx))
+    expect(res.removed.sort()).toEqual(['abandoned', 'old-1', 'old-2'])
+    expect(Object.fromEntries(res.kept.map((k) => [k.id, k.why]))).toMatchObject({
+      [STABLE]: 'stable',
+      [CANARY]: 'canary',
+      'pr-1': '미리 보기',
+      'prev-stable': '직전 stable',
+      'recent-rollback': '최근 7일 안에 쓰였다',
+      newish: '최근 2개',
+      uploading: '업로드 중일 수 있다',
+    })
+    expect(ctx.storage.releases.has(STABLE)).toBe(true)
+  })
+  it('KVS를 못 읽으면 prune은 아무것도 지우지 않는다', async () => {
+    const ctx = makeCtx({ channel: null })
+    expect(await prune(ctx)).toMatchObject({ ok: false, exitCode: 3 })
+    expect(ctx.storage.releases.size).toBe(2)
+  })
+})
