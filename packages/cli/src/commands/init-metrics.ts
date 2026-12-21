@@ -158,7 +158,7 @@ export async function resolveMetrics(
       return {
         choice,
         how,
-        source: `${ROLLOUT_GUARDED}\n\n${guardSource(`{ type: 'sentry', org: ${lit(org)}, project: ${lit(project)} }`, "\n      // canary에만 새로 생긴 오류 종류가 있으면 실패\n      { metric: 'newIssues', max: 0 },")}`,
+        source: `${ROLLOUT_GUARDED}\n\n${guardSource(`{ type: 'sentry', org: ${lit(org)}, project: ${lit(project)} }`, "\n      // canary에만 새로 생긴 오류 종류가 있으면 실패. 아직 실제 Sentry로 검증하지 않아 기본으로 켜지 않는다.\n      // 켜면 stable의 최근 7일(issueBaseline) 오류와 비교한다\n      // { metric: 'newIssues', max: 0 },")}`,
         appSnippet: `import * as Sentry from '@sentry/react'   // 쓰는 SDK에 맞게
 import { release } from '@kkanari/runtime'
 

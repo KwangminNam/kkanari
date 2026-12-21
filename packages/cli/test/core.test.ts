@@ -332,6 +332,15 @@ describe('지표 판정 evaluate', () => {
     expect(evaluate(g, s(1000, 100), s(1000, 100)).status).toBe('fail')
     expect(evaluate(g, s(1000, 40), s(1000, 0)).status).toBe('pass')
   })
+  it('오류 종류 목록이 잘렸으면 newIssues로 판정하지 않는다 (외부 검토 8번)', () => {
+    const g = { ...guard, rules: [{ metric: 'newIssues', max: 0 } as const] }
+    expect(evaluate(g, s(500, 5, ['A', 'Z']), { ...s(9000, 50, ['A']), issuesTruncated: true }).status).toBe('pass')
+    expect(evaluate(g, { ...s(500, 5, ['A', 'Z']), issuesTruncated: true }, s(9000, 50, ['A'])).status).toBe('pass')
+    expect(evaluate(g, s(500, 5, ['A', 'Z']), s(9000, 50, ['A'])).status).toBe('fail')
+  })
+  it('guard 설정 기본값: 기준 구간 7일, 표본 부족 알림 1시간', () => {
+    expect(guard).toMatchObject({ issueBaselineMs: 7 * 86_400_000, insufficientAlertMs: 3_600_000 })
+  })
   it('새 오류 종류 규칙', () => {
     const g = { ...guard, rules: [{ metric: 'newIssues', max: 1 } as const] }
     expect(evaluate(g, s(500, 5, ['A', 'B']), s(9000, 50, ['A'])).status).toBe('pass')

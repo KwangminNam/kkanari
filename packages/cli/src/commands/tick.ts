@@ -45,7 +45,26 @@ export async function readVerdict(ctx: Ctx): Promise<{ verdict: Verdict; canary:
       e instanceof Error ? e : new Error(String(e)),
     )
   const [canary, stable] = await Promise.all([get(channel.canary), get(channel.stable)])
-  return { verdict: evaluate(ctx.config.guard, canary, stable), canary: channel.canary }
+
+  // newIssues: "원래 있던 오류"는 카나리 구간보다 넓게(기본 7일) 본다. 드문 기존 오류를 새 오류로 세지 않게 한다
+  let stableForIssues = stable
+  if (!(stable instanceof Error) && ctx.config.guard.rules.some((r) => r.metric === 'newIssues')) {
+    const baseline = await withTimeout(
+      ctx.metrics.getStats({ release: channel.stable, since: new Date(window.since.getTime() - ctx.config.guard.issueBaselineMs), until: window.until }),
+      METRIC_TIMEOUT_MS,
+    ).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))))
+    if (baseline instanceof Error) {
+      // 기준을 못 읽으면 새 오류를 판정할 수 없다. 잘린 것으로 보고 이 규칙만 건너뛴다
+      stableForIssues = { ...stable, issuesTruncated: true }
+    } else {
+      stableForIssues = {
+        ...stable,
+        issueIds: [...new Set([...stable.issueIds, ...baseline.issueIds])],
+        issuesTruncated: stable.issuesTruncated === true || baseline.issuesTruncated === true,
+      }
+    }
+  }
+  return { verdict: evaluate(ctx.config.guard, canary, stableForIssues), canary: channel.canary }
 }
 
 /**
@@ -57,10 +76,17 @@ export async function tick(ctx: Ctx): Promise<CommandResult<TickResult>> {
 
   if (canary && verdict.status !== 'disabled') {
     const available = verdict.status !== 'unavailable'
+    const insufficient =
+      verdict.status === 'insufficient' ? { canarySamples: verdict.samples, stableSamples: verdict.stable.samples } : undefined
     const noted = await runAction(ctx, (channel, rollout) => {
       if (channel?.canary !== canary) return null
-      if (available && rollout.guardFailures === 0) return null
-      return { type: 'guard-status', available, ...(available ? {} : { error: (verdict as { error: string }).error }) }
+      if (available && rollout.guardFailures === 0 && !insufficient && !rollout.insufficientSince) return null
+      return {
+        type: 'guard-status',
+        available,
+        ...(available ? {} : { error: (verdict as { error: string }).error }),
+        ...(insufficient ? { insufficient } : {}),
+      }
     })
     if (!noted.ok) return noted
   }

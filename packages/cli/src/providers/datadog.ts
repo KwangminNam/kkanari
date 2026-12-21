@@ -28,6 +28,8 @@ interface AggregateResponse {
  * 확인하지 못한 것: 브라우저 RUM의 버전 검색어(`version:`)와 오류 종류 속성(`@issue.id`) — 그래서 설정으로 바꿀 수 있다.
  * 실제 Datadog 계정에서 돌려 보지 않았다.
  */
+const ISSUE_GROUP_LIMIT = 1000
+
 export class DatadogRumMetricProvider implements MetricProvider {
   constructor(
     private readonly opts: DatadogOptions,
@@ -77,13 +79,15 @@ export class DatadogRumMetricProvider implements MetricProvider {
       this.aggregate({
         compute: [{ aggregation: 'count', type: 'total' }],
         filter: { query: this.query(release, '@type:error'), from: since.toISOString(), to: until.toISOString() },
-        group_by: [{ facet: this.opts.issueFacet, limit: 1000 }],
+        group_by: [{ facet: this.opts.issueFacet, limit: ISSUE_GROUP_LIMIT }],
       }),
     ])
-    const issueIds = (issues.data?.buckets ?? [])
+    const buckets = issues.data?.buckets ?? []
+    const issueIds = buckets
       .map((b) => b.by?.[this.opts.issueFacet])
       .filter((v): v is string | number => (typeof v === 'string' && v !== '') || typeof v === 'number')
       .map(String)
-    return { samples, errored, issueIds }
+    // 그룹 상한(1000)에 닿으면 나머지 오류 종류를 모른다
+    return { samples, errored, issueIds, ...(buckets.length >= ISSUE_GROUP_LIMIT ? { issuesTruncated: true } : {}) }
   }
 }

@@ -1,3 +1,6 @@
+import { createMetrics } from '../aws/context.js'
+import type { ReleaseStats } from '../core/guard.js'
+import type { MetricProvider } from '../ports/index.js'
 import { GetBucketPolicyCommand, S3Client } from '@aws-sdk/client-s3'
 import { randomBytes } from 'node:crypto'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
@@ -806,6 +809,8 @@ export function formatFindings(findings: Finding[]): string {
 }
 
 export interface DoctorDeps {
+  /** 지표 공급자. 없으면 설정 파일로 만든다 */
+  metrics?: MetricProvider | null
   cf?: CfSend
   fetchImpl?: FetchLike
   s3?: { send(command: GetBucketPolicyCommand): Promise<{ Policy?: string | undefined }> }
@@ -815,6 +820,43 @@ export interface DoctorDeps {
  * 버킷 정책이 CloudFront에 대해 진행 상태(_canary/)와 릴리스 메타데이터(_release.json)를 거부하는지.
  * 엣지 함수가 1차로 막지만, 함수 연결이 빠지거나 우회되면 이 거부가 남은 방어다 (인코딩 우회가 실측으로 S3까지 닿았다)
  */
+const METRICS_LOOKBACK_MS = 24 * 3_600_000
+
+/**
+ * 지표 도구가 stable 릴리스의 표본을 실제로 돌려주는지. stable은 트래픽이 있으니 0이면 연결이 틀린 것이다.
+ * 잘못 연결돼도 오류가 아니라 0이 오고, 그러면 canary가 망가져도 "표본 부족"으로만 보인다 (외부 검토 18번)
+ */
+export function judgeMetrics(stats: ReleaseStats | Error, o: { stable: string; provider: string }): Finding[] {
+  if (stats instanceof Error) {
+    return [{ id: 'metrics.read', level: 'warn', message: `지표(${o.provider})를 읽지 못했다: ${stats.message}`, fix: '토큰 환경변수와 권한, 지표 공급자 설정을 확인한다' }]
+  }
+  if (stats.samples === 0) {
+    return [{
+      id: 'metrics.read',
+      level: 'warn',
+      message: `지표(${o.provider})에서 stable ${o.stable}의 최근 24시간 표본이 0이다. 이대로면 canary가 망가져도 자동 롤백되지 않고 "표본 부족"에 머문다`,
+      fix: '앱이 릴리스 ID(@kkanari/runtime의 release)를 지표 도구에 넘기는지, 검색어·속성 이름이 맞는지 확인한다 (docs/metrics.md)',
+    }]
+  }
+  return [{ id: 'metrics.read', level: 'ok', message: `지표(${o.provider})가 stable ${o.stable}의 표본 ${stats.samples.toLocaleString()}개(오류 ${stats.errored})를 돌려준다` }]
+}
+
+async function checkMetrics(ctx: Ctx, config: ResolvedConfig, configPath: string, injected?: MetricProvider | null): Promise<Finding[]> {
+  const provider = config.guard!.provider.type
+  let metrics: MetricProvider | null
+  try {
+    metrics = injected !== undefined ? injected : await createMetrics(config, configPath)
+  } catch (e) {
+    return [{ id: 'metrics.read', level: 'warn', message: `지표 공급자(${provider})를 만들지 못했다: ${(e as Error).message}` }]
+  }
+  if (!metrics) return []
+  const { state } = await ctx.store.read()
+  if (!state) return []
+  const now = ctx.clock.now()
+  const stats = await metrics.getStats({ release: state.stable, since: new Date(now.getTime() - METRICS_LOOKBACK_MS), until: now }).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))))
+  return judgeMetrics(stats, { stable: state.stable, provider })
+}
+
 export function inspectBucketPolicy(policy: string | null | Error, o: { bucket: string; prefix: string }): Finding[] {
   const fix = 'CloudFront에 대한 Deny를 추가한다. 예시: infra/terraform/README.md의 "버킷 정책", docs/security.md'
   if (policy instanceof Error) {
@@ -890,6 +932,7 @@ export async function runDoctor(env: CliEnv, deps: DoctorDeps = {}): Promise<num
     try {
       ctx = await env.createCtx()
       findings.push(...(await checkState(ctx, { fix: env.flags.fix === true, dryRun: env.dryRun })))
+      if (config.guard) findings.push(...(await checkMetrics(ctx, config, env.configPath(), deps.metrics)))
     } catch (e) {
       findings.push({ id: 'state.aws', level: 'fail', message: `AWS의 상태를 읽지 못했다: ${(e as Error).message}`, fix: 'AWS 자격증명(AWS_PROFILE)과 권한을 확인한다' })
     }

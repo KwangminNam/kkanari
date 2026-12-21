@@ -26,12 +26,16 @@ export function describeEvent(event: NotifyEvent): string {
       return '알림 시험 메시지다. 이 메시지가 보이면 kkanari 알림이 동작한다'
     case 'undeployed-commit':
       return `${event.stable}가 stable이 됐지만 최신 커밋 ${event.commit}는 아직 배포되지 않았다. 다음 머지나 kkanari deploy로 내보낸다`
+    case 'guard-insufficient':
+      return event.stableSamples > 0 && event.canarySamples === 0
+        ? `${event.release} 지표가 ${event.minutes}분째 0이다. stable에는 표본 ${event.stableSamples}개가 있으니 canary의 릴리스 ID가 지표 도구에 안 붙고 있을 가능성이 크다. 이대로면 자동 롤백이 동작하지 않는다`
+        : `${event.release} 표본이 ${event.minutes}분째 부족하다 (canary ${event.canarySamples}, stable ${event.stableSamples}). 자동 판단을 못 하고 있다. 비율을 올리거나 minSamples를 낮춘다`
     case 'guard-unavailable':
       return `${event.release} 지표를 ${event.consecutive}회 연속 읽지 못했다. 자동 롤백이 동작하지 않는 상태다. ${event.error}`
   }
 }
 
-const URGENT: NotifyEvent['type'][] = ['rolled-back', 'reverted', 'guard-unavailable', 'awaiting-approval', 'paused', 'undeployed-commit']
+const URGENT: NotifyEvent['type'][] = ['rolled-back', 'reverted', 'guard-unavailable', 'guard-insufficient', 'awaiting-approval', 'paused', 'undeployed-commit']
 
 function isUrgent(event: NotifyEvent): boolean {
   return URGENT.includes(event.type) || ('unguarded' in event && event.unguarded === true)

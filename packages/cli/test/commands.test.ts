@@ -479,6 +479,46 @@ describe('자동 진행과 자동 롤백 (T)', () => {
     ok(await tick(ctx))
     expect(ctx.storage.rollout?.guardFailures).toBe(0)
   })
+  it('newIssues: 드물게 나는 기존 오류는 stable의 과거 7일에 있으면 새 오류가 아니다 (외부 검토 8번)', async () => {
+    const issuesGuard = { ...guard, rules: [{ metric: 'newIssues', max: 0 }] } as const
+    const ctx = makeCtx({ channel: at(5), config: { guard: issuesGuard } })
+    await ctx.storage.writeRollout({ ...(await import('../src/core/state.js')).emptyRollout(), canary: CANARY, phase: 'progressing', step: 0, startedAt: ctx.clock.now().toISOString(), stepStartedAt: ctx.clock.now().toISOString() }, null)
+    const startedAt = ctx.clock.now().getTime()
+    ctx.clock.advance(10 * MIN)
+    ctx.metrics.custom = ({ release, since }) => {
+      if (release === CANARY) return { samples: 500, errored: 2, issueIds: ['rare-old'] }
+      // 카나리 구간에서는 stable에 그 오류가 없지만, 사흘 전에는 있었다
+      return since.getTime() < startedAt ? { samples: 90000, errored: 100, issueIds: ['rare-old', 'common'] } : { samples: 1000, errored: 1, issueIds: ['common'] }
+    }
+    const t = ok(await tick(ctx))
+    expect(t.did).not.toBe('rolled-back')
+    expect(ctx.store.state?.canary).toBe(CANARY)
+    // 기준 구간 조회는 카나리 시작 7일 전부터
+    expect(ctx.metrics.calls.some((c) => c.release === STABLE && c.since.getTime() === startedAt - 7 * 24 * 60 * MIN)).toBe(true)
+
+    // 정말 새 오류면 롤백한다
+    ctx.metrics.custom = ({ release }) =>
+      release === CANARY ? { samples: 500, errored: 2, issueIds: ['brand-new'] } : { samples: 90000, errored: 100, issueIds: ['rare-old'] }
+    expect(await tick(ctx)).toMatchObject({ ok: false, exitCode: 5 })
+  })
+  it('canary 표본이 1시간 넘게 모이지 않으면 한 번 알린다 (외부 검토 18번)', async () => {
+    const ctx = makeCtx({ channel: at(5), config: { guard } })
+    await ctx.storage.writeRollout({ ...(await import('../src/core/state.js')).emptyRollout(), canary: CANARY, phase: 'progressing', step: 0, startedAt: ctx.clock.now().toISOString(), stepStartedAt: ctx.clock.now().toISOString() }, null)
+    ctx.metrics.set(CANARY, 0, 0).set(STABLE, 5000, 10)
+    for (let i = 0; i < 20; i++) {
+      ok(await tick(ctx))
+      ctx.clock.advance(5 * MIN)
+    }
+    const alerts = ctx.notifier.events.filter((e) => e.type === 'guard-insufficient')
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]).toMatchObject({ release: CANARY, canarySamples: 0, stableSamples: 5000 })
+    const { describeEvent } = await import('../src/providers/notify.js')
+    expect(describeEvent(alerts[0]!)).toContain('릴리스 ID가 지표 도구에 안 붙고')
+    // 표본이 차면 상태를 지운다
+    ctx.metrics.set(CANARY, 500, 1)
+    ok(await tick(ctx))
+    expect(ctx.storage.rollout?.insufficientSince).toBeNull()
+  })
   it('T-13 멈춰 있어도 guard는 본다', async () => {
     const ctx = makeCtx({ channel: at(5), config: { guard } })
     ok(await runAction(ctx, { type: 'pause' }))

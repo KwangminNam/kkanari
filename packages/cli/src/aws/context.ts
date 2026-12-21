@@ -25,7 +25,7 @@ async function resolveActor(region: string): Promise<string> {
   return `local:${userInfo().username}`
 }
 
-async function createMetrics(config: ResolvedConfig, configPath: string): Promise<MetricProvider | null> {
+export async function createMetrics(config: ResolvedConfig, configPath: string): Promise<MetricProvider | null> {
   const guard = config.guard
   if (!guard) return null
   if (guard.provider.type === 'sentry') {

@@ -320,7 +320,8 @@ describe('kkanari init', () => {
       const res = await loadGenerated(t.cwd)
       if (!res.ok) throw new Error(JSON.stringify(res.errors))
       expect(res.config.guard?.provider).toMatchObject({ type: 'sentry', org: 'my-org', project: 'shop', tokenEnv: 'SENTRY_AUTH_TOKEN' })
-      expect(res.config.guard?.rules.map((r) => r.metric)).toEqual(['errorRate', 'newIssues'])
+      expect(res.config.guard?.rules.map((r) => r.metric)).toEqual(['errorRate']) // newIssues는 검증 전이라 주석으로만
+      expect(t.read('kkanari.config.ts')).toContain("// { metric: 'newIssues', max: 0 },")
       expect(res.config.rollout.steps[0]).toMatchObject({ weight: 5, pauseMs: 30 * 60_000 })
       expect(t.text()).toContain('package.json에서 찾음')
       expect(t.text()).toContain('아직 채우지 않은 값: --sentry-org')

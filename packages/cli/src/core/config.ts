@@ -84,6 +84,13 @@ export interface GuardConfig {
   confidence?: number
   /** 기본값 'rollback'. 'pause'는 진행만 멈추고 알린다 */
   onFail?: 'rollback' | 'pause'
+  /**
+   * newIssues 규칙에서 "원래 있던 오류"로 볼 stable의 과거 구간. 기본값 '7d'.
+   * 드물게 나는 기존 오류가 마침 canary에서만 나면 새 오류로 세지 않게 한다
+   */
+  issueBaseline?: Duration
+  /** canary가 이만큼 계속 "표본 부족"이면 알린다. 기본값 '1h' */
+  insufficientAlert?: Duration
 }
 
 export type GuardRule =
@@ -212,6 +219,8 @@ export interface ResolvedGuard {
   windowMs: number | null
   confidence: number
   onFail: 'rollback' | 'pause'
+  issueBaselineMs: number
+  insufficientAlertMs: number
 }
 
 export interface ConfigError {
@@ -388,7 +397,7 @@ export function validateConfig(raw: unknown): ValidateResult {
     if (!isObj(raw.guard)) err('guard', '객체여야 한다')
     else {
       const g = raw.guard
-      known(g, 'guard', ['provider', 'rules', 'minSamples', 'window', 'confidence', 'onFail'])
+      known(g, 'guard', ['provider', 'rules', 'minSamples', 'window', 'confidence', 'onFail', 'issueBaseline', 'insufficientAlert'])
       let mp: MetricProviderConfig = { type: 'custom', module: '' }
       if (!isObj(g.provider)) err('guard.provider', '필수 항목이다')
       else if (g.provider.type === 'sentry') {
@@ -511,7 +520,25 @@ export function validateConfig(raw: unknown): ValidateResult {
         else err('guard.confidence', '0.5 이상 1 미만이어야 한다')
       }
       if (g.onFail !== undefined && g.onFail !== 'rollback' && g.onFail !== 'pause') err('guard.onFail', "'rollback' 또는 'pause'여야 한다")
-      guard = { provider: mp, rules, minSamples, windowMs, confidence, onFail: g.onFail === 'pause' ? 'pause' : 'rollback' }
+      const durationOr = (v: unknown, path: string, fallback: number): number => {
+        if (v === undefined) return fallback
+        const ms = parseDuration(v)
+        if (ms === null || ms <= 0) {
+          err(path, "'1h', '7d' 같은 형식이어야 한다")
+          return fallback
+        }
+        return ms
+      }
+      guard = {
+        provider: mp,
+        rules,
+        minSamples,
+        windowMs,
+        confidence,
+        onFail: g.onFail === 'pause' ? 'pause' : 'rollback',
+        issueBaselineMs: durationOr(g.issueBaseline, 'guard.issueBaseline', 7 * 86_400_000),
+        insufficientAlertMs: durationOr(g.insufficientAlert, 'guard.insufficientAlert', 3_600_000),
+      }
     }
   }
 

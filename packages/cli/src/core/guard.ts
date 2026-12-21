@@ -7,6 +7,8 @@ export interface ReleaseStats {
   errored: number
   /** 오류 종류 식별자 목록 (newIssues 규칙용) */
   issueIds: string[]
+  /** 오류 종류 목록이 상한에서 잘렸다. 그러면 "canary에만 있는 오류"를 판정할 수 없다 */
+  issuesTruncated?: boolean
 }
 
 export type Verdict =
@@ -77,6 +79,8 @@ export function evaluate(
           }
         }
       } else {
+        // 목록이 잘렸으면 잘려 나간 기존 오류를 새 오류로 셀 수 있다. 이 규칙으로는 판정하지 않는다
+        if (canary.issuesTruncated || stable.issuesTruncated) continue
         const known = new Set(stable.issueIds)
         const fresh = canary.issueIds.filter((id) => !known.has(id))
         if (fresh.length > rule.max) {

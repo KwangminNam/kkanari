@@ -22,6 +22,7 @@ import {
   inspectBucketPolicy,
   releaseAssetSamples,
   checkWorkflowNotifyEnv,
+  judgeMetrics,
 } from '../src/commands/doctor.js'
 import type { CliEnv } from '../src/commands/extra.js'
 import { applyProviderValues, parseS3Origin, pickTerraformOutputs, runLink } from '../src/commands/link.js'
@@ -687,6 +688,14 @@ describe('doctor: 워크플로의 알림 환경변수', () => {
     const found = checkWorkflowNotifyEnv(files, ['SLACK_WEBHOOK_URL'])
     expect(found.map((f) => f.message)).toEqual([expect.stringContaining('kkanari-tick.yml')])
     expect(checkWorkflowNotifyEnv(files, [])).toEqual([])
+  })
+})
+
+describe('doctor: 지표 연결 (외부 검토 18번)', () => {
+  it('stable 표본이 0이면 연결이 틀렸다고 경고한다', () => {
+    expect(judgeMetrics({ samples: 0, errored: 0, issueIds: [] }, { stable: 'a1b2c3d', provider: 'sentry' })[0]).toMatchObject({ level: 'warn' })
+    expect(judgeMetrics({ samples: 1200, errored: 3, issueIds: [] }, { stable: 'a1b2c3d', provider: 'sentry' })[0]).toMatchObject({ level: 'ok' })
+    expect(judgeMetrics(new Error('Sentry 401'), { stable: 'a1b2c3d', provider: 'sentry' })[0]!.message).toContain('Sentry 401')
   })
 })
 

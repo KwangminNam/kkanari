@@ -4,6 +4,7 @@ import { validateConfig } from '../src/core/config.js'
 import { CloudWatchMetricProvider } from '../src/providers/cloudwatch.js'
 import { DatadogRumMetricProvider } from '../src/providers/datadog.js'
 import { HttpMetricProvider } from '../src/providers/http.js'
+import { SentryMetricProvider } from '../src/providers/sentry.js'
 import { SlackNotifier, WebhookNotifier, describeEvent } from '../src/providers/notify.js'
 import { baseConfig } from './helpers.js'
 
@@ -221,5 +222,56 @@ describe('알림기 (외부 검토 7번)', () => {
   it('시험·미배포 커밋 알림 문구', () => {
     expect(describeEvent({ type: 'test' })).toContain('동작한다')
     expect(describeEvent({ type: 'undeployed-commit', commit: 'e5f6a7b', stable: 'c3d4e5f' })).toContain('e5f6a7b는 아직 배포되지 않았다')
+  })
+})
+
+describe('Sentry 공급자 (외부 검토 18번: 테스트가 없었다)', () => {
+  const opts = { org: 'acme', project: 'shop', token: 'T', host: 'https://sentry.io' }
+  function fake(o: { sessions?: unknown; pages?: unknown[][]; projectStatus?: number; extraLink?: boolean } = {}) {
+    const urls: URL[] = []
+    const fetchImpl = (async (input: URL | string, init: RequestInit) => {
+      const url = new URL(String(input))
+      urls.push(url)
+      expect((init.headers as Record<string, string>).Authorization).toBe('Bearer T')
+      if (url.pathname === '/api/0/projects/acme/shop/') return o.projectStatus ? json({}, o.projectStatus) : json({ id: '42' })
+      if (url.pathname === '/api/0/organizations/acme/sessions/') {
+        return json(o.sessions ?? { groups: [{ by: { 'session.status': 'healthy' }, totals: { 'sum(session)': 990 } }, { by: { 'session.status': 'errored' }, totals: { 'sum(session)': 8 } }, { by: { 'session.status': 'crashed' }, totals: { 'sum(session)': 2 } }] })
+      }
+      if (url.pathname === '/api/0/projects/acme/shop/issues/') {
+        const pages = o.pages ?? [[{ id: 'i1' }, { id: 'i2' }]]
+        const n = Number(url.searchParams.get('cursor') ?? 0)
+        const hasNext = n + 1 < pages.length || (o.extraLink === true && n + 1 === pages.length)
+        const link = `<https://sentry.io/api/0/projects/acme/shop/issues/?cursor=${n + 1}>; rel="next"; results="${hasNext}"; cursor="${n + 1}"`
+        return new Response(JSON.stringify(pages[n] ?? []), { status: 200, headers: { 'content-type': 'application/json', link } })
+      }
+      return json({}, 404)
+    }) as unknown as typeof fetch
+    return { provider: new SentryMetricProvider(opts, fetchImpl), urls }
+  }
+
+  it('세션을 상태별로 합산하고(정상이 아닌 세션 = 오류), 이슈를 모은다', async () => {
+    const { provider, urls } = fake()
+    expect(await provider.getStats(window)).toEqual({ samples: 1000, errored: 10, issueIds: ['i1', 'i2'] })
+    const sessions = urls.find((u) => u.pathname.endsWith('/sessions/'))!
+    expect(Object.fromEntries(sessions.searchParams)).toMatchObject({
+      query: 'release:"c3d4e5f"',
+      project: '42',
+      field: 'sum(session)',
+      groupBy: 'session.status',
+      start: since.toISOString(),
+      end: until.toISOString(),
+    })
+    expect(urls.find((u) => u.pathname.endsWith('/issues/'))!.searchParams.get('query')).toBe('release:"c3d4e5f"')
+  })
+  it('이슈는 쪽을 넘기며 읽고, 10쪽을 넘으면 잘렸다고 표시한다', async () => {
+    const pages = Array.from({ length: 3 }, (_, p) => Array.from({ length: 2 }, (_, i) => ({ id: `p${p}-${i}` })))
+    expect((await fake({ pages }).provider.getStats(window)).issueIds).toHaveLength(6)
+    const many = Array.from({ length: 10 }, (_, p) => [{ id: `p${p}` }])
+    expect(await fake({ pages: many, extraLink: true }).provider.getStats(window)).toMatchObject({ issuesTruncated: true })
+    expect((await fake({ pages: many }).provider.getStats(window)).issuesTruncated).toBeUndefined()
+  })
+  it('세션이 없으면 0 (doctor와 표본 부족 알림이 이것을 잡는다), 프로젝트를 못 찾으면 던진다', async () => {
+    expect(await fake({ sessions: {} }).provider.getStats(window)).toMatchObject({ samples: 0, errored: 0 })
+    await expect(fake({ projectStatus: 403 }).provider.getStats(window)).rejects.toThrow('Sentry 403')
   })
 })

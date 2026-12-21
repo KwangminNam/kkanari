@@ -8,7 +8,7 @@
 | 도구 | `type` | 상태 |
 |---|---|---|
 | CloudWatch 지표 | `cloudwatch` | ✅ 실제 AWS에서 자동 진행·자동 롤백 확인 |
-| Sentry | `sentry` | 단위 테스트만. 실제 계정으로는 확인하지 않음 |
+| Sentry | `sentry` | 단위 테스트만 (요청 형식·응답 해석·쪽 넘기기). 실제 계정으로는 확인하지 않음 |
 | Datadog RUM | `datadog-rum` | 단위 테스트만. 실제 계정으로는 확인하지 않음 |
 | 직접 만든 HTTP 엔드포인트 | `http` | 단위 테스트만 |
 | 직접 짠 코드 | `custom` | 실제 AWS에서 자동 진행·자동 롤백 확인 (실측에 썼다) |
@@ -89,6 +89,15 @@ guard: {
 
 - 표본 = 세션 수(Release Health), 오류 = 정상이 아닌 세션(errored, crashed, abnormal), 오류 종류 = 그 릴리스의 이슈 ID
 - 앱에서 세션 추적이 켜져 있어야 한다.
+- `init`은 `newIssues` 규칙을 주석으로만 넣는다. 실제 Sentry로 검증하기 전이라 기본으로 켜지 않는다.
+
+### `newIssues` 규칙을 켤 때
+
+"canary에만 있는 오류 종류"를 센다. 오판을 줄이려고
+
+- stable의 오류 종류는 카나리 구간이 아니라 **최근 7일**(`guard.issueBaseline`)까지 넓혀 본다. 드물게 나는 기존 오류가 마침 canary에서만 났다고 새 오류로 세지 않는다.
+- 오류 종류 목록이 상한(Sentry 1,000개, Datadog 1,000개)에서 잘렸으면 이 규칙으로는 판정하지 않는다.
+- 이 규칙은 통계 검정 없이 개수로 판정한다. 트래픽이 적으면 `max`를 1 이상으로 둔다.
 
 ---
 
@@ -189,7 +198,13 @@ export default {
 
 ## 연결됐는지 확인하기
 
+**잘못 연결돼도 오류가 나지 않는다.** 릴리스 ID가 안 넘어가거나 검색어가 틀리면 지표 도구는 오류가 아니라 0을 돌려준다. 그러면 canary가 망가져도 롤백되지 않고 "표본 부족"에 머문다. 그래서 두 가지로 잡는다.
+
+- `kkanari doctor`가 stable 릴리스의 최근 24시간 지표를 조회해 표본이 0이면 경고한다. stable에는 트래픽이 있으니 0이면 연결 문제다. 카나리를 시작하기 전에 돌린다.
+- canary가 1시간(`guard.insufficientAlert`) 넘게 표본 부족이면 tick이 한 번 알린다. stable에는 표본이 있는데 canary만 0이면 "릴리스 ID가 안 붙고 있다"고 알린다.
+
 ```bash
+kkanari doctor
 kkanari status
 ```
 

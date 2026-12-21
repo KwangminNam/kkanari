@@ -178,6 +178,8 @@ export class RecordingNotifier implements Notifier {
 export class FakeMetrics implements MetricProvider {
   stats = new Map<string, ReleaseStats | Error>()
   calls: { release: string; since: Date; until: Date }[] = []
+  /** 있으면 구간까지 보고 돌려준다 (기준 구간 테스트용) */
+  custom: ((input: { release: string; since: Date; until: Date }) => ReleaseStats | undefined) | null = null
   set(release: string, samples: number, errored: number, issueIds: string[] = []) {
     this.stats.set(release, { samples, errored, issueIds })
     return this
@@ -188,6 +190,8 @@ export class FakeMetrics implements MetricProvider {
   }
   async getStats(input: { release: string; since: Date; until: Date }) {
     this.calls.push(input)
+    const own = this.custom?.(input)
+    if (own) return own
     const s = this.stats.get(input.release) ?? { samples: 0, errored: 0, issueIds: [] }
     if (s instanceof Error) throw s
     return s

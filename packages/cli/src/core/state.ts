@@ -20,6 +20,10 @@ export interface RolloutState {
   stepStartedAt: string | null
   /** 지표 조회 연속 실패 횟수 */
   guardFailures: number
+  /** canary가 "표본 부족"으로 판정되기 시작한 시각. 표본이 차면 지운다 */
+  insufficientSince?: string | null
+  /** 표본 부족이 오래 이어진다고 이미 알렸다 */
+  insufficientAlerted?: boolean
   /** 직전 stable. `kkanari revert`가 돌아갈 곳 */
   previousStable: string | null
   history: HistoryEntry[]
@@ -49,7 +53,7 @@ export type Action =
   /** unguarded: 오류율을 보지 않고 시간만으로 올린다 (guard 없음) */
   | { type: 'advance'; toStep: number; unguarded?: boolean }
   | { type: 'request-approval'; nextStep: number }
-  | { type: 'guard-status'; available: boolean; error?: string }
+  | { type: 'guard-status'; available: boolean; error?: string; insufficient?: { canarySamples: number; stableSamples: number } }
 
 export type NotifyEvent =
   | { type: 'deployed'; release: string; weight: number; stable: string | null }
@@ -61,6 +65,8 @@ export type NotifyEvent =
   | { type: 'paused'; release: string; reason: string; auto: boolean }
   | { type: 'resumed'; release: string }
   | { type: 'guard-unavailable'; release: string; consecutive: number; error: string }
+  /** canary 표본이 오래 모이지 않는다. 지표 연결이 틀렸을 수 있다 (stable에는 표본이 있을 때 특히) */
+  | { type: 'guard-insufficient'; release: string; minutes: number; canarySamples: number; stableSamples: number }
   /** `kkanari notify --test` */
   | { type: 'test' }
   /** tick이 stable로 올린 뒤에도 저장소의 최신 커밋이 아직 배포되지 않았다 (deploy --if-busy=skip) */
@@ -145,6 +151,8 @@ export function reconcile(
       startedAt: at,
       stepStartedAt: at,
       guardFailures: 0,
+      insufficientSince: null,
+      insufficientAlerted: false,
     },
     drift: `KVS의 canary ${actual}가 진행 상태(${base.canary ?? '없음'})와 다르다`,
   }
@@ -153,6 +161,8 @@ export function reconcile(
 function idleFields(r: RolloutState): RolloutState {
   return {
     ...r,
+    insufficientSince: null,
+    insufficientAlerted: false,
     canary: null,
     phase: 'idle',
     resumePhase: null,
@@ -302,6 +312,8 @@ export function applyAction(
           startedAt: at,
           stepStartedAt: at,
           guardFailures: 0,
+          insufficientSince: null,
+          insufficientAlerted: false,
         },
         { events, requires: [action.release, channel.stable], history: { release: action.release, weight } },
       )
@@ -481,8 +493,23 @@ export function applyAction(
 
     case 'guard-status': {
       if (action.available) {
-        if (rollout.guardFailures === 0) return done(null, rollout, { noop: true })
-        return done(null, { ...rollout, guardFailures: 0 })
+        const failures = rollout.guardFailures
+        if (action.insufficient) {
+          // 표본 부족이 이어지면 한 번 알린다. 잘못 연결돼도 오류가 아니라 0이 오므로 이것이 유일한 신호다
+          const since = rollout.insufficientSince ?? at
+          const minutes = Math.floor((ctx.now.getTime() - Date.parse(since)) / 60_000)
+          const due = !rollout.insufficientAlerted && ctx.now.getTime() - Date.parse(since) >= (ctx.config.guard?.insufficientAlertMs ?? 3_600_000)
+          const next = { ...rollout, guardFailures: 0, insufficientSince: since, insufficientAlerted: rollout.insufficientAlerted === true || due }
+          if (!due && rollout.insufficientSince && failures === 0) return done(null, rollout, { noop: true })
+          return done(null, next, {
+            events:
+              due && channel?.canary
+                ? [{ type: 'guard-insufficient', release: channel.canary, minutes, canarySamples: action.insufficient.canarySamples, stableSamples: action.insufficient.stableSamples }]
+                : [],
+          })
+        }
+        if (failures === 0 && !rollout.insufficientSince) return done(null, rollout, { noop: true })
+        return done(null, { ...rollout, guardFailures: 0, insufficientSince: null, insufficientAlerted: false })
       }
       const count = rollout.guardFailures + 1
       return done(
