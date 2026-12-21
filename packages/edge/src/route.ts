@@ -214,14 +214,22 @@ export function route(
   var uri = normalizeUri(input.uri)
   if (uri === null) return { kind: 'deny', status: 400 }
 
+  // 검사는 인코딩을 푼 주소로 한다. S3는 키를 디코딩해 찾으므로 `index%2Ehtml`도 index.html을 돌려준다 (실측)
+  var plain: string
+  try {
+    plain = decodeURIComponent(uri)
+  } catch (e) {
+    return { kind: 'deny', status: 400 }
+  }
+
   var base = '/' + opts.prefix
-  if (uri === base || uri.indexOf(base + '/') === 0) {
+  if (plain === base || plain.indexOf(base + '/') === 0) {
     // 진행 상태 파일은 밖에서 볼 수 없다
-    if (uri.indexOf(base + '/_canary') === 0) return { kind: 'deny', status: 403 }
+    if (plain.indexOf(base + '/_canary') === 0) return { kind: 'deny', status: 403 }
     // 릴리스 폴더 직접 요청은 자산만 통과시킨다.
     // HTML을 직접 열 수 있으면 보관 중인 옛 버전을 누구나 띄울 수 있다(강제 지정 허용 목록을 우회).
-    var last = lastSegment(uri)
-    if (uri === base || last === '' || last === '_release.json' || /\.html?$/i.test(last)) {
+    var last = lastSegment(plain)
+    if (plain === base || last === '' || last === '_release.json' || /\.html?$/i.test(last)) {
       return { kind: 'deny', status: 404 }
     }
     return { kind: 'pass', uri: uri }
@@ -239,8 +247,8 @@ export function route(
   }
 
   var q = input.pinQuery
-  if (q === 'off') return { kind: 'redirect', pin: 'clear' }
-  if (isAllowedPin(q, state)) return { kind: 'redirect', pin: q }
+  if (q === 'off') return { kind: 'redirect', pin: 'clear', uri: uri }
+  if (isAllowedPin(q, state)) return { kind: 'redirect', pin: q, uri: uri }
 
   var release = state.stable
   var channel: Channel = 'stable'

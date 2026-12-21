@@ -108,6 +108,8 @@ kkanari detach                # 연결을 뺀다 (되돌리기)
 
 - `attach`는 바꾸기 전의 배포 설정을 `.kkanari/backup-<id>-<시각>.json`에 저장한다. `detach --restore <파일>`은 저장한 설정 전체로 되돌린다.
 - `attach`는 stable 릴리스가 있고 stable 미러가 맞을 때만 진행한다. 빈 상태로 연결하는 사고를 막는다.
+- `attach`는 배포 기본 동작의 오리진이 설정한 버킷(`provider.bucket`)인지 확인한다. 다르면 연결하지 않는다. 연결하면 릴리스가 없는 버킷으로 요청이 가서 사이트 전체가 403/404가 된다.
+- **버킷 정책에 거부 규칙을 직접 넣는다.** 콘솔 환경은 `init` 템플릿이 없으므로, CloudFront가 `<prefix>/_canary/*`(진행 상태)와 `<prefix>/*/_release.json`(배포 기록)을 읽지 못하게 막는 Deny를 손으로 넣는다. 엣지 함수가 1차로 막지만, 함수 연결이 빠지거나 우회되면 이것이 남은 방어다. 예시는 [infra/terraform/README.md의 버킷 정책](../infra/terraform/README.md#버킷-정책)과 같은 내용을 콘솔의 JSON으로 옮기면 된다. `kkanari doctor`가 들어 있는지 확인한다.
 - **IaC가 관리하는 배포에는 쓰지 않는다.** 다음 IaC 적용 때 연결이 지워지고, 모두가 루트의 옛 파일을 받는다. `attach`가 태그에서 IaC 흔적을 찾아 경고하지만 Terraform은 흔적을 남기지 않을 수 있다.
 - 필요 권한: 함수·KVS 생성, `cloudfront:GetDistributionConfig`, `cloudfront:UpdateDistribution`. 일상 배포용 역할에는 주지 않는다.
 

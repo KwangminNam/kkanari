@@ -1,3 +1,4 @@
+import { GetBucketPolicyCommand, S3Client } from '@aws-sdk/client-s3'
 import { randomBytes } from 'node:crypto'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
@@ -20,6 +21,7 @@ import { ConfigLoadError } from '../load-config.js'
 import type { Ctx } from './context.js'
 import type { CliEnv, ExtraCommand } from './extra.js'
 import { flagString, loadConfigAllowingMissingKvs } from './shared.js'
+import { defaultOrigin } from './link.js'
 
 export interface Finding {
   id: string
@@ -120,9 +122,23 @@ export interface InspectInput {
   /** attach가 만든 함수의 ARN. IaC가 만든 함수는 코드에 옵션이 박혀 있는지로 알아본다 */
   ours: { requestArn?: string | undefined; responseArn?: string | undefined }
   preflight: boolean
+  /** 설정의 provider.bucket. 주면 기본 동작의 오리진 버킷과 비교한다 */
+  bucket?: string | undefined
 }
 
 /** CloudFront 경로 패턴(*는 0자 이상, ?는 한 글자)이 경로에 맞는지. 대소문자를 구분한다 */
+const ASSET_EXTENSIONS = [
+  'js', 'mjs', 'css', 'map', 'json', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'avif', 'ico',
+  'woff', 'woff2', 'ttf', 'otf', 'eot', 'mp4', 'webm', 'mp3', 'wasm', 'txt', 'xml', 'webmanifest', 'pdf',
+]
+const ROOT_FILE_SAMPLES = ['/favicon.ico', '/favicon.svg', '/logo.png', '/manifest.json', '/site.webmanifest', '/apple-touch-icon.png', '/og-image.jpg', '/fonts/main.woff2']
+
+/** 다른 동작이 가로채는지 볼 릴리스 자산 주소들 */
+export function releaseAssetSamples(prefix: string): string[] {
+  const base = `/${prefix}/a1b2c3d`
+  return [`${base}/index.html`, ...ASSET_EXTENSIONS.flatMap((ext) => [`${base}/assets/x.${ext}`, `${base}/x.${ext}`, `${base}/static/media/x.${ext}`])]
+}
+
 export function matchPathPattern(pattern: string, path: string): boolean {
   const body = (pattern.startsWith('/') ? pattern : `/${pattern}`)
     .replace(/[.+^${}()|[\]\\]/g, '\\$&')
@@ -322,6 +338,29 @@ export function inspectDistribution(input: InspectInput): Finding[] {
     }
   }
 
+  // 오리진 버킷: 연결하면 모든 요청이 /<prefix>/<릴리스>/로 바뀐다. 릴리스가 있는 버킷이어야 한다
+  if (input.bucket) {
+    const origin = defaultOrigin(dc)
+    if (origin.kind === 'missing') {
+      findings.push({ id: 'dist.origin-bucket', level: 'fail', message: `기본 동작의 오리진(${origin.target ?? '지정 없음'})을 오리진 목록에서 찾지 못했다` })
+    } else if (origin.kind === 'custom') {
+      findings.push({
+        id: 'dist.origin-bucket',
+        level: 'warn',
+        message: `기본 동작의 오리진(${origin.domain})이 S3 버킷 주소가 아니다. 버킷 ${input.bucket}의 /${prefix}/를 그대로 내보내는지 확인하지 못했다`,
+      })
+    } else if (origin.bucket !== input.bucket) {
+      findings.push({
+        id: 'dist.origin-bucket',
+        level: 'fail',
+        message: `기본 동작은 버킷 ${origin.bucket}을 보는데, 설정의 provider.bucket은 ${input.bucket}이다. 이대로 연결하면 사이트 전체가 403/404가 된다`,
+        fix: '설정의 provider.bucket 또는 provider.distributionId를 바로잡는다 (kkanari link --distribution)',
+      })
+    } else {
+      findings.push({ id: 'dist.origin-bucket', level: 'ok', message: `기본 동작의 오리진이 설정한 버킷(${input.bucket})이다` })
+    }
+  }
+
   // 다른 동작
   const others = dc.CacheBehaviors?.Items ?? []
   if (others.length) {
@@ -330,16 +369,30 @@ export function inspectDistribution(input: InspectInput): Finding[] {
       level: 'ok',
       message: `참고: 다른 동작 ${others.length}개(${others.map((b) => b.PathPattern).join(', ')})는 건드리지 않는다. 그 경로는 카나리 대상이 아니다`,
     })
-    const samples = [`/${prefix}/a1b2c3d/index.html`, `/${prefix}/a1b2c3d/assets/main.js`, `/${prefix}/a1b2c3d/assets/main.css`]
+    // 릴리스 자산 경로를 다른 오리진으로 가져가면 그 자산이 깨진다. 흔한 확장자를 모두 본다 (*.png, *.woff2 같은 동작이 흔하다)
     const stealing = others.filter(
-      (b) => b.PathPattern && b.TargetOriginId !== behavior.TargetOriginId && samples.some((s) => matchPathPattern(b.PathPattern as string, s)),
+      (b) =>
+        b.PathPattern &&
+        b.TargetOriginId !== behavior.TargetOriginId &&
+        releaseAssetSamples(prefix).some((s) => matchPathPattern(b.PathPattern as string, s)),
     )
     if (stealing.length) {
       findings.push({
         id: 'dist.behaviors.prefix',
         level: 'warn',
-        message: `동작 ${stealing.map((b) => b.PathPattern).join(', ')}가 /${prefix}/* 경로를 다른 오리진으로 보낸다. 릴리스 자산은 S3 오리진에 닿는 동작이 받아야 한다`,
+        message: `동작 ${stealing.map((b) => b.PathPattern).join(', ')}가 /${prefix}/* 경로의 자산을 다른 오리진으로 보낸다. 전환하면 그 자산이 깨진다`,
         fix: `그 패턴을 좁히거나, /${prefix}/* 동작을 더 앞 순서로 두어 S3 오리진으로 보낸다`,
+      })
+    }
+    // 루트 파일(/favicon.ico 등)을 다른 동작이 받으면 엣지 함수를 거치지 않아 버킷 루트의 옛 파일이 나간다
+    const bypassing = others.filter((b) => b.PathPattern && ROOT_FILE_SAMPLES.some((s) => matchPathPattern(b.PathPattern as string, s)))
+    if (bypassing.length) {
+      const hit = ROOT_FILE_SAMPLES.filter((s) => bypassing.some((b) => matchPathPattern(b.PathPattern as string, s)))
+      findings.push({
+        id: 'dist.behaviors.root',
+        level: 'warn',
+        message: `동작 ${bypassing.map((b) => b.PathPattern).join(', ')}가 ${hit.slice(0, 4).join(', ')} 같은 루트 파일을 받는다. 이 요청은 엣지 함수를 거치지 않아 릴리스 폴더가 아니라 다른 곳에서 나간다`,
+        fix: '그 동작에도 kkanari 함수를 연결하거나, 패턴을 그 파일들이 걸리지 않게 좁힌다',
       })
     }
   }
@@ -357,7 +410,7 @@ export function inspectDistribution(input: InspectInput): Finding[] {
 /** 배포 설정, 캐시 정책, 붙어 있는 함수 코드를 읽어 inspectDistribution에 넘긴다 */
 export async function checkDistribution(
   cf: CfSend,
-  input: { distributionId: string; expected: EdgeOptions; preflight: boolean },
+  input: { distributionId: string; expected: EdgeOptions; preflight: boolean; bucket?: string | undefined },
 ): Promise<Finding[]> {
   let dc: DistributionConfigLike
   try {
@@ -399,6 +452,7 @@ export async function checkDistribution(
       expected: input.expected,
       ours: {},
       preflight: input.preflight,
+      bucket: input.bucket,
     }),
     ...notes,
   ]
@@ -732,6 +786,53 @@ export function formatFindings(findings: Finding[]): string {
 export interface DoctorDeps {
   cf?: CfSend
   fetchImpl?: FetchLike
+  s3?: { send(command: GetBucketPolicyCommand): Promise<{ Policy?: string | undefined }> }
+}
+
+/**
+ * 버킷 정책이 CloudFront에 대해 진행 상태(_canary/)와 릴리스 메타데이터(_release.json)를 거부하는지.
+ * 엣지 함수가 1차로 막지만, 함수 연결이 빠지거나 우회되면 이 거부가 남은 방어다 (인코딩 우회가 실측으로 S3까지 닿았다)
+ */
+export function inspectBucketPolicy(policy: string | null | Error, o: { bucket: string; prefix: string }): Finding[] {
+  const fix = 'CloudFront에 대한 Deny를 추가한다. 예시: infra/terraform/README.md의 "버킷 정책", docs/security.md'
+  if (policy instanceof Error) {
+    return [{ id: 'bucket.policy', level: 'warn', message: `버킷 정책을 읽지 못해 확인하지 못했다: ${policy.message}`, fix: 's3:GetBucketPolicy 권한을 주거나 콘솔에서 직접 확인한다' }]
+  }
+  if (!policy) {
+    return [{ id: 'bucket.policy', level: 'warn', message: '버킷 정책이 없다. 진행 상태와 배포 기록을 엣지 함수 하나만 막고 있다', fix }]
+  }
+  let statements: Record<string, unknown>[] = []
+  try {
+    const doc = JSON.parse(policy) as { Statement?: unknown }
+    statements = (Array.isArray(doc.Statement) ? doc.Statement : [doc.Statement]).filter(Boolean) as Record<string, unknown>[]
+  } catch {
+    return [{ id: 'bucket.policy', level: 'warn', message: '버킷 정책을 해석하지 못했다' }]
+  }
+  const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : v === undefined ? [] : [String(v)])
+  const arnMatches = (pattern: string, arn: string) =>
+    new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`).test(arn)
+  const covers = (arn: string) =>
+    statements.some((st) => {
+      if (st.Effect !== 'Deny') return false
+      const actions = list(st.Action)
+      if (!actions.some((a) => a === '*' || a === 's3:*' || a === 's3:GetObject' || a === 's3:Get*')) return false
+      const principal = st.Principal as unknown
+      const forCloudFront =
+        principal === '*' ||
+        (typeof principal === 'object' && principal !== null &&
+          (list((principal as Record<string, unknown>).Service).includes('cloudfront.amazonaws.com') ||
+            list((principal as Record<string, unknown>).AWS).includes('*')))
+      return forCloudFront && list(st.Resource).some((r) => arnMatches(r, arn))
+    })
+  const base = `arn:aws:s3:::${o.bucket}/${o.prefix}`
+  const missing = [
+    covers(`${base}/_canary/state.json`) ? null : `/${o.prefix}/_canary/*`,
+    covers(`${base}/a1b2c3d/_release.json`) ? null : `/${o.prefix}/*/_release.json`,
+  ].filter((m): m is string => m !== null)
+  if (missing.length) {
+    return [{ id: 'bucket.policy', level: 'warn', message: `버킷 정책이 CloudFront에 대해 ${missing.join(', ')}를 거부하지 않는다. 엣지 함수 하나만 막고 있다`, fix }]
+  }
+  return [{ id: 'bucket.policy', level: 'ok', message: '버킷 정책이 진행 상태와 배포 기록을 CloudFront에 거부한다 (엣지 함수와 이중 차단)' }]
 }
 
 /**
@@ -775,11 +876,23 @@ export async function runDoctor(env: CliEnv, deps: DoctorDeps = {}): Promise<num
   const expected = config ? toEdgeOptions(config, '') : defaultEdgeOptions('')
   const distributionId = distributionFlag ?? config?.provider.distributionId ?? null
   if (distributionId) {
-    findings.push(...(await checkDistribution(deps.cf ?? createCloudFront(), { distributionId, expected, preflight })))
+    findings.push(...(await checkDistribution(deps.cf ?? createCloudFront(), { distributionId, expected, preflight, bucket: config?.provider.bucket })))
   } else if (preflight) {
     findings.push({ id: 'dist.read', level: 'fail', message: '어느 배포를 볼지 모른다', fix: '--distribution=<배포 ID>를 주거나 설정의 provider.distributionId를 채운다' })
   } else {
     findings.push({ id: 'dist.read', level: 'ok', message: '참고: provider.distributionId가 없어 배포의 연결 상태는 보지 않았다 (--distribution=<배포 ID>로 볼 수 있다)' })
+  }
+
+  if (config) {
+    const s3 = deps.s3 ?? new S3Client({ region: config.provider.region })
+    let policy: string | null | Error
+    try {
+      policy = (await s3.send(new GetBucketPolicyCommand({ Bucket: config.provider.bucket }))).Policy ?? null
+    } catch (e) {
+      const name = (e as { name?: string }).name
+      policy = name === 'NoSuchBucketPolicy' ? null : (e as Error)
+    }
+    findings.push(...inspectBucketPolicy(policy, { bucket: config.provider.bucket, prefix: expected.prefix }))
   }
 
   findings.push(...scanRepository(collectRepoFiles(env.cwd), { prefix: expected.prefix }))

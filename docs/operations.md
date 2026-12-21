@@ -77,7 +77,7 @@
 | KVS 세 동작 | KVS |
 | `cloudwatch:GetMetricData` | `*` (guard가 CloudWatch 지표를 쓸 때) |
 
-제어 역할은 릴리스 폴더에 쓸 수 없다. 승인 버튼을 누를 수 있는 사람이 코드를 바꿔치기할 수는 없다.
+제어 역할은 릴리스 폴더에 쓸 수 없다. 다만 stable 미러(`_stable/`)에는 쓸 수 있고 미러는 KVS 장애 때 모든 방문자에게 나가므로, 승인 권한도 좁게 준다.
 
 `prune`에는 `<prefix>/*`의 `s3:DeleteObject`가 더 필요하다. 따로 둔다.
 

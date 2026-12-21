@@ -55,7 +55,8 @@ export type RouteResult =
   | { kind: 'pass'; uri: string }
   | { kind: 'deny'; status: 400 | 403 | 404 }
   /** `?__canary=` 처리. 쿠키를 심고 같은 주소(쿼리에서 __canary 제거)로 돌려보낸다 */
-  | { kind: 'redirect'; pin: string | 'clear' }
+  /** uri는 정규화된 주소다. 요청 주소를 그대로 쓰면 `//evil.com/`이 다른 도메인으로 가는 Location이 된다 */
+  | { kind: 'redirect'; pin: string | 'clear'; uri: string }
   | {
       kind: 'rewrite'
       uri: string

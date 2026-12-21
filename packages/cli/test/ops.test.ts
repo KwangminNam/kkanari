@@ -19,6 +19,8 @@ import {
   type Finding,
   type InspectInput,
   type LiveTally,
+  inspectBucketPolicy,
+  releaseAssetSamples,
 } from '../src/commands/doctor.js'
 import type { CliEnv } from '../src/commands/extra.js'
 import { applyProviderValues, parseS3Origin, pickTerraformOutputs, runLink } from '../src/commands/link.js'
@@ -201,6 +203,24 @@ describe('link: 값 찾기', () => {
     expect(pickTerraformOutputs(json, { bucket: 'flag-bucket', region: 'r' }).values.bucket).toBe('flag-bucket')
     expect(() => pickTerraformOutputs('{}', {})).toThrow(/kvs_arn/)
   })
+  it('--bucket이 오리진 버킷과 다르면 경고하고, 기본 동작의 오리진이 없으면 멈춘다', async () => {
+    const code = buildFunctionCode('viewer-request', defaultEdgeOptions('s3cr3t'))
+    const handlers = (dc: DistributionConfigLike) => ({
+      GetDistributionConfigCommand: () => ({ ETag: 'E1', DistributionConfig: dc }),
+      DescribeFunctionCommand: (input: any) => ({
+        ...describeFn(input),
+        FunctionSummary: { FunctionConfig: { KeyValueStoreAssociations: { Quantity: 1, Items: [{ KeyValueStoreARN: KVS }] } } },
+      }),
+      GetFunctionCommand: () => ({ FunctionCode: new TextEncoder().encode(code) }),
+    })
+    const attached = { FunctionAssociations: fa(['viewer-request', REQ]) }
+    const env = makeEnv({ flags: { distribution: DIST, bucket: 'typo-bucket' }, json: true, dryRun: true })
+    expect(await runLink(env, { cf: fakeCf(handlers(dist({}, attached))).cf })).toBe(0)
+    expect(JSON.stringify(env.results[0])).toContain('오리진 버킷(shop-releases)과 다르다')
+
+    const dangling = makeEnv({ flags: { distribution: DIST }, json: true, dryRun: true })
+    await expect(runLink(dangling, { cf: fakeCf(handlers(dist({}, { ...attached, TargetOriginId: 'gone' }))).cf })).resolves.toBe(3)
+  })
   it('배포에서 함수와 KVS를 따라가 찾고, 설정 파일이 없으면 만든다', async () => {
     const code = buildFunctionCode('viewer-request', { ...defaultEdgeOptions('s3cr3t'), prefix: 'rel', key: 'shop' })
     const { cf } = fakeCf({
@@ -346,6 +366,25 @@ describe('attach: 실행', () => {
     expect(backup).toMatchObject({ distributionId: DIST, etag: 'DIST-ETAG', config: original })
     expect(env.questions).toHaveLength(1)
   })
+  it('배포의 오리진 버킷이 설정과 다르면 연결하지 않는다 (사이트 전체 403/404 방지)', async () => {
+    const other = dist({ Origins: { Items: [{ Id: 's3', DomainName: 'some-other-bucket.s3.ap-northeast-2.amazonaws.com', OriginPath: '' }] } })
+    const fake = cfFor(other)
+    const env = makeEnv({ json: true })
+    expect(await attachDistribution(env, ctxWith(), { cf: fake.cf })).toBe(3)
+    expect(String(env.results[0]?.message)).toContain('some-other-bucket')
+    expect(fake.names()).not.toContain('UpdateDistributionCommand')
+
+    // 기본 동작이 가리키는 오리진이 목록에 없을 때도 멈춘다 (첫 번째 오리진으로 물러나지 않는다)
+    const dangling = cfFor(dist({}, { TargetOriginId: 'nope' }))
+    expect(await attachDistribution(makeEnv({ json: true }), ctxWith(), { cf: dangling.cf })).toBe(3)
+    expect(dangling.names()).not.toContain('UpdateDistributionCommand')
+  })
+  it('오리진이 S3 주소가 아니면 확인을 받는다', async () => {
+    const custom = dist({ Origins: { Items: [{ Id: 's3', DomainName: 'origin.example.com', OriginPath: '' }] } })
+    const fake = cfFor(custom)
+    expect(await attachDistribution(makeEnv({ json: true, answer: false }), ctxWith(), { cf: fake.cf })).toBe(1)
+    expect(fake.names()).not.toContain('UpdateDistributionCommand')
+  })
   it('다른 함수가 붙어 있으면 아무것도 바꾸지 않고 종료 코드 3', async () => {
     const fake = cfFor(dist({}, { FunctionAssociations: fa(['viewer-request', OTHER]) }))
     const env = makeEnv({ json: true })
@@ -485,8 +524,8 @@ describe('attach --prepare', () => {
   build: { command: 'true', outDir: 'dist' },
 }
 `
-  function setup(kvsArn: string, flags: CliEnv['flags'] = {}, dryRun = false) {
-    const env = makeEnv({ json: true, flags, dryRun })
+  function setup(kvsArn: string, flags: CliEnv['flags'] = {}, dryRun = false, answer = true) {
+    const env = makeEnv({ json: true, flags, dryRun, answer })
     writeFileSync(join(env.cwd, 'kkanari.config.ts'), configSource(kvsArn))
     return env
   }
@@ -528,7 +567,8 @@ describe('attach --prepare', () => {
   })
   it('다시 실행하면 함수를 갱신하되 비밀값은 그대로 쓴다', async () => {
     const env = setup(KVS)
-    const oldCode = buildFunctionCode('viewer-request', toEdgeOptions(resolveConfig(), 'keep-this-secret'))
+    // 옵션 하나(routing)가 달라 갱신이 필요한 상황
+    const oldCode = buildFunctionCode('viewer-request', toEdgeOptions(resolveConfig({ routing: { mode: 'static' } }), 'keep-this-secret'))
     const fake = fakeCf({
       DescribeFunctionCommand: (input) => (input.Name.endsWith('request') ? describeFn(input) : notFound()),
       GetFunctionCommand: () => ({ FunctionCode: new TextEncoder().encode(oldCode) }),
@@ -546,6 +586,35 @@ describe('attach --prepare', () => {
     expect(fake.names()).not.toContain('CreateKeyValueStoreCommand')
     expect(env.results[0]).toMatchObject({ kvsArn: KVS, written: false })
   })
+  it('바뀌는 옵션을 보여 주고 확인을 받는다. 거절하면 바꾸지 않는다', async () => {
+    const oldCode = buildFunctionCode('viewer-request', toEdgeOptions(resolveConfig({ routing: { mode: 'static' } }), 's3cr3t'))
+    const handlers = {
+      DescribeFunctionCommand: (input: any) => (input.Name.endsWith('request') ? describeFn(input) : notFound()),
+      GetFunctionCommand: () => ({ FunctionCode: new TextEncoder().encode(oldCode) }),
+      UpdateFunctionCommand: (input: any) => ({ ...describeFn(input), ETag: 'U' }),
+      CreateFunctionCommand: (input: any) => ({ ...describeFn(input), ETag: 'C' }),
+      PublishFunctionCommand: () => ({}),
+    }
+    const declined = setup(KVS, {}, false, false)
+    const fake = fakeCf(handlers)
+    expect(await prepareEdge(declined, { cf: fake.cf })).toBe(1)
+    expect(declined.lines.join('\n')).toContain('운영 트래픽에 반영된다')
+    expect(declined.lines.join('\n')).toContain('routing "static" → "spa"')
+    expect(fake.names()).not.toContain('UpdateFunctionCommand')
+    expect(fake.names()).not.toContain('PublishFunctionCommand')
+  })
+  it('코드가 같으면 갱신도 게시도 하지 않는다', async () => {
+    const env = setup(KVS)
+    const same = (kind: 'viewer-request' | 'viewer-response') => buildFunctionCode(kind, toEdgeOptions(resolveConfig(), 'same-secret'))
+    const fake = fakeCf({
+      DescribeFunctionCommand: (input) => describeFn(input),
+      GetFunctionCommand: (input) => ({ FunctionCode: new TextEncoder().encode(same(input.Name.endsWith('request') ? 'viewer-request' : 'viewer-response')) }),
+    })
+    expect(await prepareEdge(env, { cf: fake.cf })).toBe(0)
+    expect(fake.names()).not.toContain('UpdateFunctionCommand')
+    expect(fake.names()).not.toContain('PublishFunctionCommand')
+    expect(env.questions).toEqual([])
+  })
   it('kvsArn 말고 다른 것이 틀린 설정은 통과시키지 않는다', async () => {
     const env = setup('')
     writeFileSync(join(env.cwd, 'kkanari.config.ts'), configSource('').replace("bucket: 'shop-releases',", ''))
@@ -561,6 +630,73 @@ describe('attach --prepare', () => {
 })
 
 // ───────────────────────── doctor ─────────────────────────
+
+/** 진행 상태와 배포 기록을 CloudFront에 거부하는 버킷 정책 (init 템플릿과 같은 모양) */
+const GOOD_POLICY = JSON.stringify({
+  Version: '2012-10-17',
+  Statement: [
+    { Effect: 'Allow', Principal: { Service: 'cloudfront.amazonaws.com' }, Action: 's3:GetObject', Resource: 'arn:aws:s3:::shop-releases/releases/*' },
+    {
+      Effect: 'Deny',
+      Principal: { Service: 'cloudfront.amazonaws.com' },
+      Action: 's3:GetObject',
+      Resource: ['arn:aws:s3:::shop-releases/releases/_canary/*', 'arn:aws:s3:::shop-releases/releases/*/_release.json'],
+    },
+  ],
+})
+const goodPolicy = { send: async () => ({ Policy: GOOD_POLICY }) }
+
+describe('doctor: 배포의 오리진과 다른 동작', () => {
+  const inspect = (dc: DistributionConfigLike, bucket = 'shop-releases') =>
+    inspectDistribution({ distributionConfig: dc, expected: defaultEdgeOptions('s'), ours: {}, preflight: true, bucket })
+  const find = (fs: ReturnType<typeof inspect>, id: string) => fs.find((f) => f.id === id)
+
+  it('오리진 버킷이 설정과 다르면 실패', () => {
+    expect(find(inspect(dist()), 'dist.origin-bucket')?.level).toBe('ok')
+    const other = dist({ Origins: { Items: [{ Id: 's3', DomainName: 'other.s3.amazonaws.com', OriginPath: '' }] } })
+    expect(find(inspect(other), 'dist.origin-bucket')).toMatchObject({ level: 'fail' })
+  })
+  it('*.png, *.woff2 같은 동작이 릴리스 자산을 다른 오리진으로 가져가면 경고 (샘플 3개로는 못 잡던 것)', () => {
+    const withBehaviors = (patterns: string[]) =>
+      dist({
+        Origins: { Items: [{ Id: 's3', DomainName: 'shop-releases.s3.amazonaws.com', OriginPath: '' }, { Id: 'img', DomainName: 'img.example.com' }] },
+        CacheBehaviors: { Quantity: patterns.length, Items: patterns.map((PathPattern) => ({ PathPattern, TargetOriginId: 'img' })) },
+      })
+    expect(find(inspect(withBehaviors(['*.png'])), 'dist.behaviors.prefix')?.message).toContain('*.png')
+    expect(find(inspect(withBehaviors(['*.woff2'])), 'dist.behaviors.prefix')?.level).toBe('warn')
+    expect(find(inspect(withBehaviors(['/api/*'])), 'dist.behaviors.prefix')).toBeUndefined()
+    expect(releaseAssetSamples('releases').length).toBeGreaterThan(50)
+  })
+  it('루트 파일을 받는 동작은 엣지 함수를 거치지 않으므로 경고 (같은 오리진이어도)', () => {
+    const dc = dist({ CacheBehaviors: { Quantity: 1, Items: [{ PathPattern: '*.ico', TargetOriginId: 's3' }] } })
+    expect(find(inspect(dc), 'dist.behaviors.root')?.message).toContain('/favicon.ico')
+    const api = dist({ CacheBehaviors: { Quantity: 1, Items: [{ PathPattern: '/api/*', TargetOriginId: 's3' }] } })
+    expect(find(inspect(api), 'dist.behaviors.root')).toBeUndefined()
+  })
+})
+
+describe('doctor: 버킷 정책', () => {
+  const o = { bucket: 'shop-releases', prefix: 'releases' }
+  it('이중 차단이 있으면 정상', () => {
+    expect(inspectBucketPolicy(GOOD_POLICY, o)).toMatchObject([{ id: 'bucket.policy', level: 'ok' }])
+  })
+  it('정책이 없거나 Deny가 빠지면 경고한다', () => {
+    expect(inspectBucketPolicy(null, o)[0]).toMatchObject({ level: 'warn' })
+    const allowOnly = JSON.stringify({ Statement: [JSON.parse(GOOD_POLICY).Statement[0]] })
+    const r = inspectBucketPolicy(allowOnly, o)[0]!
+    expect(r.level).toBe('warn')
+    expect(r.message).toContain('/releases/_canary/*')
+    expect(r.message).toContain('/releases/*/_release.json')
+    // 다른 버킷이나 Allow인 규칙은 세지 않는다
+    const wrong = JSON.stringify({ Statement: [{ ...JSON.parse(GOOD_POLICY).Statement[1], Resource: 'arn:aws:s3:::other/releases/_canary/*' }] })
+    expect(inspectBucketPolicy(wrong, o)[0]!.level).toBe('warn')
+  })
+  it('모든 주체 거부, s3:*도 인정하고, 읽지 못하면 그렇다고 말한다', () => {
+    const broad = JSON.stringify({ Statement: { Effect: 'Deny', Principal: '*', Action: 's3:*', Resource: ['arn:aws:s3:::shop-releases/releases/_canary/*', 'arn:aws:s3:::shop-releases/releases/*/_release.json'] } })
+    expect(inspectBucketPolicy(broad, o)[0]!.level).toBe('ok')
+    expect(inspectBucketPolicy(new Error('AccessDenied'), o)[0]!.message).toContain('확인하지 못했다')
+  })
+})
 
 describe('doctor: 설정과 상태', () => {
   it('모두 맞으면 실패도 경고도 없다', async () => {
@@ -872,7 +1008,7 @@ describe('doctor: 명령', () => {
     const env = makeEnv({ json: true, flags: { preflight: true, distribution: DIST } })
     writeFileSync(join(env.cwd, 'buildspec.yml'), 'aws s3 sync dist s3://shop --delete\n')
     const fake = fakeCf({ GetDistributionConfigCommand: () => ({ DistributionConfig: dist({ DefaultRootObject: 'index.html' }) }) })
-    expect(await runDoctor(env, { cf: fake.cf })).toBe(1) // s3 sync --delete 때문에 실패
+    expect(await runDoctor(env, { s3: goodPolicy, cf: fake.cf })).toBe(1) // s3 sync --delete 때문에 실패
     const findings = env.results[0]?.findings as Finding[]
     expect(env.results[0]?.ok).toBe(false)
     expect(findings.filter((f) => f.level === 'fail').map((f) => f.id)).toEqual(['repo.sync-delete:buildspec.yml:1'])
@@ -882,7 +1018,7 @@ describe('doctor: 명령', () => {
   })
   it('--preflight에 배포 ID가 없으면 실패로 알린다', async () => {
     const env = makeEnv({ json: true, flags: { preflight: true } })
-    expect(await runDoctor(env, {})).toBe(1)
+    expect(await runDoctor(env, { s3: goodPolicy })).toBe(1)
     expect(level(env.results[0]?.findings as Finding[], 'dist.read')).toBe('fail')
   })
   it('기본 실행은 상태·배포·저장소·실측을 모두 보고 실패가 없으면 종료 코드 0', async () => {
@@ -909,7 +1045,7 @@ describe('doctor: 명령', () => {
       status: 200,
       headers: new Headers({ 'content-type': 'text/html', 'cache-control': 'no-cache', 'x-canary-proto': '1', 'x-canary-channel': n++ % 4 === 0 ? 'canary' : 'stable', 'x-cache': 'Hit from cloudfront' }),
     })
-    expect(await runDoctor(env, { cf: fake.cf, fetchImpl })).toBe(0)
+    expect(await runDoctor(env, { s3: goodPolicy, cf: fake.cf, fetchImpl })).toBe(0)
     const findings = env.results[0]?.findings as Finding[]
     expect(findings.filter((f) => f.level !== 'ok')).toEqual([])
     for (const id of ['config', 'state.kvs', 'state.mirror', 'dist.viewer-request', 'function.viewer-request.options', 'dist.cache-key', 'repo', 'live.proto', 'live.ratio']) {

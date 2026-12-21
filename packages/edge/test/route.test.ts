@@ -66,6 +66,27 @@ describe('주소 변환 (R)', () => {
     // 릴리스 폴더를 거쳐 다른 곳으로 나가는 것도 막는다
     expect(go(`/releases/${R}/../_canary/state.json`)).toEqual({ kind: 'deny', status: 400 })
   })
+  it('퍼센트 인코딩으로 차단을 우회하지 못한다 (실측: S3는 디코딩한 키로 찾는다)', () => {
+    for (const bad of [
+      '/releases/0ldre1ease/index%2Ehtml',
+      '/releases/0ldre1ease/index.%68tml',
+      '/releases/0ldre1ease/index.%48TML',
+      '/releases/0ldre1ease/%69ndex.html',
+      `/releases/${R}/_release%2ejson`,
+      '/releases/%5Fstable/index.html',
+      '/%72eleases/0ldre1ease/index.html',
+    ]) {
+      expect(go(bad), bad).toEqual({ kind: 'deny', status: 404 })
+    }
+    for (const bad of ['/releases/_canar%79/state.json', '/releases/%5fcanary/state.json', '/releases/%5Fcanary']) {
+      expect(go(bad), bad).toEqual({ kind: 'deny', status: 403 })
+    }
+    // 풀 수 없는 인코딩은 거절
+    expect(go('/releases/x/%E0%A4%A')).toEqual({ kind: 'deny', status: 400 })
+    expect(go('/%ZZ')).toEqual({ kind: 'deny', status: 400 })
+    // 인코딩된 정상 자산(한글 파일명)은 원래 주소 그대로 통과
+    expect(go(`/releases/${R}/img/%ED%95%9C%EA%B8%80.png`)).toEqual({ kind: 'pass', uri: `/releases/${R}/img/%ED%95%9C%EA%B8%80.png` })
+  })
   it('R-11 /releases 자체와 비슷한 이름', () => {
     expect(rewritten(go('/releasesX')).uri).toBe(`/releases/${R}/index.html`)
     expect(go('/releases').kind).toBe('deny')
@@ -219,6 +240,7 @@ describe('버전 선택과 사용자 고정 (S)', () => {
     expect(route(input('/', { pinQuery: 'c3d4e5f' }), state({ weight: 0 }), opts, deps)).toEqual({
       kind: 'redirect',
       pin: 'c3d4e5f',
+      uri: '/',
     })
     const r = pick(state({ weight: 0 }), { cookies: { __cv_pin: 'c3d4e5f' } })
     expect(r).toMatchObject({ release: 'c3d4e5f', channel: 'canary', pinned: true })
@@ -227,6 +249,7 @@ describe('버전 선택과 사용자 고정 (S)', () => {
     expect(route(input('/', { pinQuery: 'a1b2c3d' }), state(), opts, deps)).toEqual({
       kind: 'redirect',
       pin: 'a1b2c3d',
+      uri: '/',
     })
     const r = pick(state({ weight: 100 }), { cookies: { __cv_pin: 'a1b2c3d' } })
     expect(r).toMatchObject({ release: 'a1b2c3d', channel: 'stable', pinned: true })
@@ -248,6 +271,7 @@ describe('버전 선택과 사용자 고정 (S)', () => {
     expect(route(input('/x', { pinQuery: 'off' }), state(), opts, deps)).toEqual({
       kind: 'redirect',
       pin: 'clear',
+      uri: '/x',
     })
   })
   it('S-18 고정해 둔 canary가 롤백되면 고정이 풀린다', () => {
@@ -271,7 +295,7 @@ describe('버전 선택과 사용자 고정 (S)', () => {
   })
   it('미리 보기 목록에 있는 릴리스는 강제 지정할 수 있다', () => {
     const st = state({ canary: null, weight: 0, previews: ['pr-123'] })
-    expect(route(input('/', { pinQuery: 'pr-123' }), st, opts, deps)).toEqual({ kind: 'redirect', pin: 'pr-123' })
+    expect(route(input('/', { pinQuery: 'pr-123' }), st, opts, deps)).toEqual({ kind: 'redirect', pin: 'pr-123', uri: '/' })
     expect(pick(st, { cookies: { __cv_pin: 'pr-123' } })).toMatchObject({
       release: 'pr-123',
       channel: 'preview',

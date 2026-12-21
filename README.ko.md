@@ -49,11 +49,11 @@ kkanari revert            # 전환한 뒤에 문제를 발견했을 때 직전 s
 - 배포·롤백·전환을 10번 넘게 한 뒤에도 **Terraform 드리프트 0**
 - 빠른 시작용 CloudFormation 템플릿이 배포되고 트래픽을 받는다
 
-로컬 테스트를 모두 통과한 상태에서 실제 AWS가 결함 5개를 찾아냈고 모두 고쳤다. 그중 하나는 CloudFront 자바스크립트 런타임이 받지 않는 `await` 위치 때문에 모든 요청이 503이 나는 결함이었다. 자세한 내용: [docs/poc-checklist.md](docs/poc-checklist.md)
+로컬 테스트를 모두 통과한 상태에서 실제 AWS가 결함들을 찾아냈고(외부 검토가 제기한 보안 결함 2개 포함) 모두 고쳤다. 그중 하나는 CloudFront 자바스크립트 런타임이 받지 않는 `await` 위치 때문에 모든 요청이 503이 나는 결함이었다. 자세한 내용: [docs/poc-checklist.md](docs/poc-checklist.md)
 
 **아직 확인하지 않은 것**: Sentry·Datadog 지표 공급자, GitHub Actions 워크플로, 실제 브라우저(뒤로 가기 캐시, 모바일 Safari), 순수 Vite·Next.js static export 밖의 프레임워크
 
-로컬 테스트 319개 통과.
+로컬 테스트 332개 통과.
 
 ## 빠른 시작 (새 프로젝트)
 

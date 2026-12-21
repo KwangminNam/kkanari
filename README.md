@@ -51,11 +51,11 @@ kkanari works with any frontend that builds to static files and is served from S
 - **zero Terraform drift** after more than ten deploys, rollbacks and promotes
 - the CloudFormation quick-start template deploys and serves traffic
 
-Testing on real AWS found five bugs that the local test suite missed. All five are fixed. One of them, an `await` placement that CloudFront's JavaScript runtime rejects, made every request return 503. Details: [docs/poc-checklist.md](docs/poc-checklist.md).
+Testing on real AWS found bugs that the local test suite missed, including two security issues first raised by an external review. All are fixed. One of them, an `await` placement that CloudFront's JavaScript runtime rejects, made every request return 503. Details: [docs/poc-checklist.md](docs/poc-checklist.md).
 
 **Not verified yet**: the Sentry and Datadog metric providers, the GitHub Actions workflows, real browsers (back/forward cache, mobile Safari), frameworks other than plain Vite and Next.js static export.
 
-319 local tests pass.
+332 local tests pass.
 
 ## Quick start (new project)
 

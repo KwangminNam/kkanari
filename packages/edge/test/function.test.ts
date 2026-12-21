@@ -147,6 +147,20 @@ describe('빌드된 viewer-request 함수', () => {
     })
   })
 
+  it('오픈 리다이렉트가 생기지 않는다 (실측으로 찾은 결함)', async () => {
+    const { handler } = load('viewer-request', stored(state({ weight: 0 })))
+    for (const [uri, pin] of [
+      ['//evil.com/', 'off'],
+      ['//evil.com', 'a1b2c3d'],
+      ['///evil.com/x', 'c3d4e5f'],
+    ] as const) {
+      const res = (await handler(requestEvent(uri, { querystring: { __canary: { value: pin } } }))) as any
+      expect(res.statusCode, uri).toBe(302)
+      const location: string = res.headers.location.value
+      expect(location.startsWith('/'), location).toBe(true)
+      expect(location.startsWith('//'), location).toBe(false)
+    }
+  })
   it('S-17 강제 지정 해제', async () => {
     const { handler } = load('viewer-request', stored(state()))
     const res = (await handler(requestEvent('/', { querystring: { __canary: { value: 'off' } } }))) as any

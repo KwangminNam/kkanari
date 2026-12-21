@@ -237,6 +237,23 @@ export function parseS3Origin(domain: string): { bucket: string; region: string 
   return { bucket: m[1] as string, region: m[2] ?? null }
 }
 
+export type DefaultOrigin =
+  | { kind: 's3'; bucket: string; region: string | null; domain: string }
+  | { kind: 'custom'; domain: string }
+  | { kind: 'missing'; target: string | null }
+
+/**
+ * 기본 동작이 가리키는 오리진. 첫 번째 오리진으로 물러나지 않는다 — 엉뚱한 버킷을 고를 수 있다.
+ * attach·doctor·link가 "이 배포가 설정한 버킷을 보는가"를 확인할 때 쓴다
+ */
+export function defaultOrigin(dc: DistributionConfigLike): DefaultOrigin {
+  const target = dc.DefaultCacheBehavior?.TargetOriginId ?? null
+  const origin = target ? dc.Origins?.Items?.find((o) => o.Id === target) : undefined
+  if (!origin?.DomainName) return { kind: 'missing', target }
+  const s3 = parseS3Origin(origin.DomainName)
+  return s3 ? { kind: 's3', ...s3, domain: origin.DomainName } : { kind: 'custom', domain: origin.DomainName }
+}
+
 export interface Discovery {
   values: ProviderValues
   notes: string[]
@@ -275,11 +292,17 @@ export async function discoverFromDistribution(
     notes.push(`함수 ${name}의 코드에서 옵션을 찾지 못했다. prefix와 key는 직접 확인한다`)
   }
 
-  const origin = dc.Origins?.Items?.find((o) => o.Id === behavior.TargetOriginId) ?? dc.Origins?.Items?.[0]
-  const s3 = origin?.DomainName ? parseS3Origin(origin.DomainName) : null
+  const origin = defaultOrigin(dc)
+  if (origin.kind === 'missing') {
+    throw new CommandError(3, `기본 동작의 오리진(${origin.target ?? '지정 없음'})을 배포의 오리진 목록에서 찾지 못했다`)
+  }
+  const s3 = origin.kind === 's3' ? origin : null
+  if (input.bucket && s3 && input.bucket !== s3.bucket) {
+    notes.push(`경고: --bucket(${input.bucket})이 기본 동작의 오리진 버킷(${s3.bucket})과 다르다. 이대로 attach하면 릴리스가 없는 버킷으로 요청이 간다`)
+  }
   const bucket = input.bucket ?? s3?.bucket
   if (bucket) values.bucket = bucket
-  else notes.push(`기본 동작의 오리진(${origin?.DomainName ?? '없음'})이 S3 버킷 주소가 아니다. --bucket=<이름>으로 지정한다`)
+  else notes.push(`기본 동작의 오리진(${origin.domain})이 S3 버킷 주소가 아니다. --bucket=<이름>으로 지정한다`)
   const region = s3?.region ?? input.region ?? envRegion()
   if (region) values.region = region
   else notes.push('리전을 알 수 없다. --region=<리전>으로 지정한다')

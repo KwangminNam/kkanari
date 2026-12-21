@@ -69,7 +69,8 @@ async function handler(event) {
       statusCode: 302,
       statusDescription: 'Found',
       headers: {
-        location: { value: req.uri + buildQuery(req.querystring, PIN_QUERY) },
+        // 정규화된 주소만 쓴다. req.uri가 `//evil.com/`이면 다른 도메인으로 가는 리다이렉트가 된다
+        location: { value: result.uri + buildQuery(req.querystring, PIN_QUERY) },
         'cache-control': { value: 'no-store' },
       },
       cookies: {},

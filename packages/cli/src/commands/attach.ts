@@ -13,7 +13,7 @@ import {
   UpdateDistributionCommand,
   UpdateFunctionCommand,
 } from '@aws-sdk/client-cloudfront'
-import { buildFunctionCode, extractOptions, type FunctionKind } from '@kkanari/edge'
+import { buildFunctionCode, extractOptions, type EdgeOptions, type FunctionKind } from '@kkanari/edge'
 import {
   VIEWER_EVENTS,
   accountFromArn,
@@ -28,7 +28,7 @@ import {
 import { toEdgeOptions, type ResolvedConfig } from '../core/config.js'
 import type { Ctx } from './context.js'
 import type { CliEnv, ExtraCommand } from './extra.js'
-import { applyProviderValues } from './link.js'
+import { applyProviderValues, defaultOrigin } from './link.js'
 import { CommandError, fail, flagString, loadConfigAllowingMissingKvs, sleepMs } from './shared.js'
 
 export interface EdgeArns {
@@ -193,6 +193,12 @@ async function updateAndWait(
     }
     if (live === input.expectHeader) {
       env.out(input.expectHeader ? `${url} 응답에 x-canary-proto가 있다. 엣지 함수가 동작한다` : `${url} 응답에 x-canary-proto가 없다. 해제됐다`)
+      if (input.expectHeader) {
+        env.out(
+          '권장: 버킷 정책에 CloudFront의 /<prefix>/_canary/*, /<prefix>/*/_release.json 읽기 거부를 넣는다. ' +
+            '엣지 함수와 함께 진행 상태·배포 기록을 이중으로 막는다 (예시: docs/security.md, `kkanari doctor`가 확인한다)',
+        )
+      }
     } else if (live !== null && input.expectHeader) {
       env.out(
         `경고: ${url} 응답(${status})에 x-canary-proto가 없다. 오리진이 400 이상을 돌려주면 응답 함수가 실행되지 않는다. \`kkanari doctor --live=${url}\`로 다시 확인한다`,
@@ -208,6 +214,20 @@ async function updateAndWait(
 // ───────────────────────── attach --prepare ─────────────────────────
 
 /** KVS와 두 함수를 만들거나 갱신하고 게시한다. 배포는 건드리지 않는다 */
+/** 배포된 함수 코드의 옵션과 새 옵션의 차이. 비밀값은 비교하지 않는다 */
+export function optionChanges(oldCode: string, next: EdgeOptions): string[] {
+  const prev = extractOptions(oldCode)
+  if (!prev) return ['기존 코드에서 옵션을 읽지 못했다 (kkanari 함수가 아닐 수 있다)']
+  const out: string[] = []
+  for (const key of Object.keys(next) as (keyof EdgeOptions)[]) {
+    if (key === 'secret') continue
+    const a = JSON.stringify(prev[key])
+    const b = JSON.stringify(next[key])
+    if (a !== b) out.push(`${key} ${a} → ${b}`)
+  }
+  return out
+}
+
 export async function prepareEdge(env: CliEnv, deps: AttachDeps): Promise<number> {
   const { cf } = deps
   const sleep = deps.sleep ?? sleepMs
@@ -252,10 +272,29 @@ export async function prepareEdge(env: CliEnv, deps: AttachDeps): Promise<number
     randomBytes(16).toString('hex')
   const options = toEdgeOptions(config, secret)
 
+  // 이미 있는 함수를 바꾸면 그 함수가 연결된 배포의 운영 트래픽에 바로 반영된다. 무엇이 바뀌는지 보여 주고 묻는다
+  const codes = kinds.map((k) => buildFunctionCode(k.kind, options))
+  const changing = kinds
+    .map((k, i) => ({ ...k, current: existing[i] ?? null, code: codes[i] as string }))
+    .filter((f) => f.current && f.current.code !== f.code)
+  if (changing.length && !env.dryRun) {
+    env.out('이미 있는 함수의 코드가 바뀐다. 이 함수가 배포에 연결돼 있으면 게시하는 순간 운영 트래픽에 반영된다')
+    for (const f of changing) {
+      const diff = optionChanges(f.current!.code, options)
+      env.out(`  ${f.name}: ${diff.length ? diff.join(', ') : '옵션은 같고 함수 코드(도구 버전)가 바뀐다'}`)
+    }
+    if (!(await env.confirm('바꾸고 게시할까요?'))) return fail(env, 1, '함수를 바꾸지 않았다')
+  }
+
   const arns: string[] = []
   for (const [i, { kind, name }] of kinds.entries()) {
-    const code = buildFunctionCode(kind, options)
+    const code = codes[i] as string
     const current = existing[i] ?? null
+    if (current && current.code === code && !env.dryRun) {
+      arns.push(current.arn)
+      env.out(`함수 ${name}는 이미 같다. 바꾸지 않았다`)
+      continue
+    }
     const FunctionConfig = {
       Comment: `kkanari ${kind} (${config.app})`,
       Runtime: 'cloudfront-js-2.0' as const,
@@ -335,7 +374,25 @@ export async function attachDistribution(env: CliEnv, ctx: Pick<Ctx, 'config' | 
   }
 
   const current = await cf.send(new GetDistributionConfigCommand({ Id: distributionId }))
-  const plan = planAttach((current.DistributionConfig ?? {}) as DistributionConfigLike, { requestArn, responseArn })
+  const dc = (current.DistributionConfig ?? {}) as DistributionConfigLike
+  // 연결하는 순간 모든 요청이 /<prefix>/<릴리스>/로 바뀐다. 그 릴리스가 있는 버킷을 보는 배포여야 한다
+  const origin = defaultOrigin(dc)
+  if (origin.kind === 'missing') {
+    return fail(env, 3, `배포 ${distributionId}의 기본 동작 오리진(${origin.target ?? '지정 없음'})을 찾지 못했다`)
+  }
+  if (origin.kind === 's3' && origin.bucket !== ctx.config.provider.bucket) {
+    return fail(
+      env,
+      3,
+      `배포 ${distributionId}의 기본 동작은 버킷 ${origin.bucket}을 보는데, 설정의 provider.bucket은 ${ctx.config.provider.bucket}이다. ` +
+        '연결하면 릴리스가 없는 버킷으로 요청이 가서 사이트 전체가 403/404가 된다. 설정이나 배포 ID를 확인한다',
+    )
+  }
+  if (origin.kind === 'custom') {
+    env.out(`주의: 기본 동작의 오리진(${origin.domain})이 S3 버킷 주소가 아니다. 이 오리진이 버킷 ${ctx.config.provider.bucket}의 /${ctx.config.provider.prefix}/를 그대로 내보내는지 확인한다`)
+    if (!(await env.confirm('이 오리진에서 릴리스가 나가는 것을 확인했나요?'))) return fail(env, 1, '연결하지 않았다. 바뀐 것은 없다')
+  }
+  const plan = planAttach(dc, { requestArn, responseArn })
   if (!plan.ok) return fail(env, 3, plan.reason)
   const summary = { distributionId, functions: { request: requestArn, response: responseArn } }
   if (!plan.changed) {
