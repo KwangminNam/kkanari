@@ -44,6 +44,7 @@
 | `detach` → 루트로 (403), `attach` → 백업 저장 후 연결 | ✅ 63초 (결함 4를 고친 뒤) |
 | **배포·전환·롤백을 10번 넘게, `detach`/`attach`까지 한 뒤 `terraform plan`** | ✅ **No changes (드리프트 0)** |
 | `doctor`가 배포의 오리진 버킷과 버킷 정책의 거부 규칙을 실제 AWS에서 읽어 확인 | ✅ 둘 다 정상으로 판정 |
+| 릴리스 불변성을 IAM으로 강제 (`s3:if-none-match` 조건) | ✅ 실험용 역할로: 새 파일 허용, 같은 파일 재업로드 412, 조건 없는 쓰기 403, 미러·진행 상태 쓰기 허용. 업로드 이어 가기에서 같은 내용은 건너뛰고, 다른 내용은 거절(종료 코드 3) |
 | `init --with-distribution`의 CloudFormation 템플릿 | ✅ 한 번에 `CREATE_COMPLETE`, 이어서 link → 첫 배포 → 응답 → doctor 12개 정상 |
 
 ### 반영 시간

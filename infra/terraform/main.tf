@@ -70,9 +70,32 @@ data "aws_iam_policy_document" "deploy" {
   count = local.iam_enabled ? 1 : 0
 
   statement {
-    sid       = "ReleaseObjects"
-    actions   = ["s3:PutObject", "s3:GetObject"]
+    sid       = "ReadReleases"
+    actions   = ["s3:GetObject"]
     resources = ["${local.bucket_arn}/${var.prefix}/*"]
+  }
+
+  # 릴리스 폴더는 새 파일만 쓴다. If-None-Match 없는 쓰기(덮어쓰기)를 정책으로 막는다
+  statement {
+    sid       = "NewReleaseObjectsOnly"
+    actions   = ["s3:PutObject"]
+    resources = ["${local.bucket_arn}/${var.prefix}/*"]
+
+    condition {
+      test     = "Null"
+      variable = "s3:if-none-match"
+      values   = ["false"]
+    }
+  }
+
+  # 진행 상태와 stable 미러는 덮어써야 한다
+  statement {
+    sid     = "WriteStateAndMirror"
+    actions = ["s3:PutObject"]
+    resources = [
+      "${local.bucket_arn}/${var.prefix}/_canary/*",
+      "${local.bucket_arn}/${var.prefix}/_stable/*",
+    ]
   }
 
   # 첫 배포처럼 deploy가 바로 promote할 때 stable 미러의 옛 파일을 치운다

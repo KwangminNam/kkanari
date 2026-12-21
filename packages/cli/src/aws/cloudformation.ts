@@ -254,7 +254,11 @@ export function buildTemplate(config: ResolvedConfig, opts: TemplateOptions): Re
 
     // kkanari deploy. main에서 돈 워크플로만 받는다
     resources.DeployRole = role('deploy', `kkanari: kkanari deploy (${name})`, [`repo:${repo}:ref:refs/heads/main`], [
-      { Sid: 'ReleaseObjects', Effect: 'Allow', Action: ['s3:PutObject', 's3:GetObject'], Resource: objects('*') },
+      { Sid: 'ReadReleases', Effect: 'Allow', Action: 's3:GetObject', Resource: objects('*') },
+      // 릴리스 폴더는 새 파일만 쓴다. If-None-Match 없는 쓰기(덮어쓰기)를 정책으로 막는다. 실측으로 확인했다
+      { Sid: 'NewReleaseObjectsOnly', Effect: 'Allow', Action: 's3:PutObject', Resource: objects('*'), Condition: { Null: { 's3:if-none-match': 'false' } } },
+      // 진행 상태와 stable 미러는 덮어써야 한다
+      { Sid: 'WriteStateAndMirror', Effect: 'Allow', Action: 's3:PutObject', Resource: [objects('_canary/*'), objects(`${STABLE_MIRROR}/*`)] },
       mirrorCleanup,
       list,
       kvs,

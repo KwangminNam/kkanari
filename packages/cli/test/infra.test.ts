@@ -154,6 +154,15 @@ describe('CloudFormation 템플릿', () => {
     expect(readFileSync(join(dir, '.github/workflows/kkanari-control.yml'), 'utf8')).toMatch(/^\s+environment: production$/m)
     expect(lines.join('\n')).toContain('kkanari-tick  예약 tick용')
   })
+  it('배포 역할은 릴리스 폴더에 새 파일만 쓴다 (덮어쓰기는 정책이 막는다, 외부 검토 4번)', () => {
+    const statements = template({ githubRepository: 'my-org/shop' }).Resources.DeployRole!.Properties.Policies[0].PolicyDocument.Statement
+    const release = statements.find((st: { Sid: string }) => st.Sid === 'NewReleaseObjectsOnly')
+    expect(release).toMatchObject({ Action: 's3:PutObject', Condition: { Null: { 's3:if-none-match': 'false' } } })
+    // 조건 없는 PutObject는 진행 상태와 미러에만
+    const unconditional = statements.filter((st: { Action: unknown; Condition?: unknown }) => [st.Action].flat().includes('s3:PutObject') && !st.Condition)
+    expect(JSON.stringify(unconditional.map((st: { Resource: unknown }) => st.Resource))).toMatch(/_canary\/\*.*_stable\/\*/)
+    expect(JSON.stringify(unconditional.map((st: { Resource: unknown }) => st.Resource))).not.toContain('releases/*"')
+  })
   it('배포 역할은 릴리스 폴더에 쓰고 stable 미러만 지운다', () => {
     const role = template({ githubRepository: 'my-org/shop' }).Resources.DeployRole!
     expect(resourcesFor(role, 's3:PutObject').join()).toContain('shop-releases/releases/*')

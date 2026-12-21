@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { extname } from 'node:path'
 import {
@@ -149,26 +150,48 @@ export class S3ReleaseStorage implements ReleaseStorage {
       throw new ReleaseExistsError(releaseId, [])
     }
 
-    // 중단된 업로드를 이어 간다. 단일 요청으로 올린 객체의 ETag는 MD5다(KMS 암호화 버킷은 예외라 다시 올린다)
+    // 중단된 업로드를 이어 간다. 단일 요청으로 올린 객체의 ETag는 MD5다
     const base = this.key(releaseId) + '/'
     const have = new Map((await this.listKeys(base)).map((o) => [o.key.slice(base.length), o.etag]))
+
+    // 릴리스 파일은 덮어쓰지 않는다(배포 역할의 IAM 정책도 If-None-Match 없는 쓰기를 거부한다).
+    // 이미 있는데 ETag가 다른 파일은 내용을 받아 비교한다. KMS 암호화 버킷은 ETag가 MD5가 아니기 때문이다
+    const present = new Set<string>()
+    const differing: string[] = []
+    await pool(
+      files.filter((f) => have.has(f.path)),
+      CONCURRENCY,
+      async (file) => {
+        if (have.get(file.path) === file.md5 || (await this.md5Of(base + file.path)) === file.md5) present.add(file.path)
+        else differing.push(file.path)
+      },
+    )
+    if (differing.length) throw new ReleaseExistsError(releaseId, differing.sort())
+
     let done = 0
     let uploaded = 0
     let skipped = 0
     await pool(files, CONCURRENCY, async (file) => {
-      if (have.get(file.path) === file.md5) {
+      if (present.has(file.path)) {
         skipped++
       } else {
-        await this.client.send(
-          new PutObjectCommand({
-            Bucket: this.bucket,
-            Key: base + file.path,
-            Body: createReadStream(file.abs),
-            ContentLength: file.size,
-            ContentType: contentTypeOf(file.path),
-            CacheControl: cacheControlOf(file.path),
-          }),
-        )
+        try {
+          await this.client.send(
+            new PutObjectCommand({
+              Bucket: this.bucket,
+              Key: base + file.path,
+              Body: createReadStream(file.abs),
+              ContentLength: file.size,
+              ContentType: contentTypeOf(file.path),
+              CacheControl: cacheControlOf(file.path),
+              IfNoneMatch: '*',
+            }),
+          )
+        } catch (e) {
+          // 그새 다른 배포가 같은 경로에 올렸다
+          if (isPreconditionFailure(e)) throw new ReleaseExistsError(releaseId, [file.path])
+          throw e
+        }
         uploaded++
       }
       opts?.onProgress?.(++done, files.length)
@@ -191,6 +214,17 @@ export class S3ReleaseStorage implements ReleaseStorage {
       throw e
     }
     return { uploaded, skipped }
+  }
+
+  private async md5Of(key: string): Promise<string | null> {
+    try {
+      const res = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }))
+      const bytes = await res.Body?.transformToByteArray()
+      return bytes ? createHash('md5').update(bytes).digest('hex') : null
+    } catch (e) {
+      if (isMissing(e)) return null
+      throw e
+    }
   }
 
   async getMeta(releaseId: string): Promise<ReleaseMeta | null> {
