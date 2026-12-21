@@ -1,6 +1,7 @@
 {
   "name": "@kkanari/next",
   "version": "0.1.0",
+  "license": "MIT",
   "description": "kkanari Next.js 설정 헬퍼 (static export 전용)",
   "main": "./src/index.cjs",
   "types": "./src/index.d.ts",

@@ -1,6 +1,7 @@
 {
   "name": "@kkanari/runtime",
   "version": "0.1.0",
+  "license": "MIT",
   "description": "앱에서 읽는 릴리스 정보. 의존성 없음",
   "type": "module",
   "sideEffects": false,

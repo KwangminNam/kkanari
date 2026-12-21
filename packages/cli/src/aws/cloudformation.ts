@@ -261,11 +261,12 @@ export function buildTemplate(config: ResolvedConfig, opts: TemplateOptions): Re
       metrics,
     ])
     // set·approve·promote·rollback·tick 등. 릴리스 폴더에는 쓰지 못한다.
-    // production 환경을 거친 수동 실행과 main에서 도는 예약 실행(tick)이 받는다
+    // production 환경(승인자를 거는 수동 실행)과 kkanari-tick 환경(예약 실행)만 받는다.
+    // main의 아무 작업이나 받게 하면 다른 워크플로가 승인 없이 promote·rollback을 할 수 있다
     resources.ControlRole = role(
       'control',
       `kkanari: set, approve, promote, rollback, tick (${name})`,
-      [`repo:${repo}:environment:production`, `repo:${repo}:ref:refs/heads/main`],
+      [`repo:${repo}:environment:production`, `repo:${repo}:environment:kkanari-tick`],
       [
         { Sid: 'ReadReleases', Effect: 'Allow', Action: 's3:GetObject', Resource: objects('*') },
         {

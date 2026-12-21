@@ -137,9 +137,22 @@ describe('CloudFormation 템플릿', () => {
     const trust = (id: string) => t.Resources[id]!.Properties.AssumeRolePolicyDocument.Statement[0]
     expect(JSON.stringify(trust('DeployRole').Principal)).toContain('oidc-provider/token.actions.githubusercontent.com')
     expect(trust('DeployRole').Condition.StringEquals['token.actions.githubusercontent.com:sub']).toEqual(['repo:my-org/shop:ref:refs/heads/main'])
-    expect(trust('ControlRole').Condition.StringEquals['token.actions.githubusercontent.com:sub']).toContain(
+    // 제어 역할은 두 환경에서만 받는다. main의 아무 작업이나 받으면 승인을 우회한다 (외부 검토 11번)
+    expect(trust('ControlRole').Condition.StringEquals['token.actions.githubusercontent.com:sub']).toEqual([
       'repo:my-org/shop:environment:production',
-    )
+      'repo:my-org/shop:environment:kkanari-tick',
+    ])
+  })
+  it('tick 워크플로는 kkanari-tick 환경을 쓴다 (제어 역할을 받으려면 필요하다)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kkanari-tickenv-'))
+    const lines: string[] = []
+    const never = () => {
+      throw new Error('쓰지 않는다')
+    }
+    await init({ cwd: dir, positionals: [], flags: { app: 'shop', github: 'my-org/shop' }, json: false, yes: false, dryRun: false, configPath: never, loadConfig: never, createCtx: never, out: (t) => void lines.push(t), result: () => {}, confirm: never })
+    expect(readFileSync(join(dir, '.github/workflows/kkanari-tick.yml'), 'utf8')).toMatch(/^\s+environment: kkanari-tick$/m)
+    expect(readFileSync(join(dir, '.github/workflows/kkanari-control.yml'), 'utf8')).toMatch(/^\s+environment: production$/m)
+    expect(lines.join('\n')).toContain('kkanari-tick  예약 tick용')
   })
   it('배포 역할은 릴리스 폴더에 쓰고 stable 미러만 지운다', () => {
     const role = template({ githubRepository: 'my-org/shop' }).Resources.DeployRole!

@@ -1,6 +1,7 @@
 {
   "name": "@kkanari/edge",
   "version": "0.1.0",
+  "license": "MIT",
   "description": "kkanari 엣지 판단 로직(순수 함수)과 CloudFront Function 소스",
   "type": "module",
   "main": "./dist/index.js",

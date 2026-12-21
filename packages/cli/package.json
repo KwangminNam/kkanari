@@ -1,6 +1,7 @@
 {
   "name": "@kkanari/cli",
   "version": "0.1.0",
+  "license": "MIT",
   "description": "정적 프론트엔드 카나리 배포 CLI (S3 + CloudFront Functions + KeyValueStore)",
   "type": "module",
   "bin": {

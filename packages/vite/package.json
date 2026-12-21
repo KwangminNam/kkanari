@@ -1,6 +1,7 @@
 {
   "name": "@kkanari/vite",
   "version": "0.1.0",
+  "license": "MIT",
   "description": "kkanari Vite 플러그인",
   "type": "module",
   "main": "./dist/index.js",

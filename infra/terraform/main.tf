@@ -229,13 +229,14 @@ data "aws_iam_policy_document" "control_trust" {
       values   = ["sts.amazonaws.com"]
     }
 
-    # production 환경을 거친 수동 실행과, 기본 브랜치에서 도는 예약 실행(kkanari tick)
+    # production 환경(승인자를 거는 수동 실행)과 kkanari-tick 환경(예약 실행)만 받는다.
+    # "기본 브랜치의 아무 작업"을 허용하면 main에 머지된 다른 워크플로가 승인 없이 promote·rollback을 할 수 있다
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
       values = [
         "repo:${local.github_repository}:environment:production",
-        "repo:${local.github_repository}:ref:${local.github_deploy_ref}",
+        "repo:${local.github_repository}:environment:kkanari-tick",
       ]
     }
   }

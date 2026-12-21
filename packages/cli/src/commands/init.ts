@@ -149,7 +149,10 @@ export const init: ExtraCommand = async (env: CliEnv) => {
         : `     vite.config의 plugins에 @kkanari/vite의 canary()를 넣는다`),
     github
       ? `GitHub 저장소 변수에 역할 ARN을 넣는다 (스택 output의 DeployRoleArn, ControlRoleArn)\n` +
-        `     KKANARI_DEPLOY_ROLE, KKANARI_CONTROL_ROLE. 수동 제어 워크플로는 production 환경을 쓴다`
+        `     KKANARI_DEPLOY_ROLE, KKANARI_CONTROL_ROLE\n` +
+        `     저장소 설정 → Environments에 두 환경을 만들고 배포 브랜치를 main으로 제한한다\n` +
+        `       production    수동 제어용. 승인자를 지정한다\n` +
+        `       kkanari-tick  예약 tick용. 승인자를 두지 않는다`
       : `GitHub 저장소 변수 KKANARI_DEPLOY_ROLE, KKANARI_CONTROL_ROLE에 역할 ARN을 넣는다\n` +
         `     역할까지 만들려면 --github <org/repo>로 다시 만든다`,
     metricsStep(metrics),
@@ -409,6 +412,9 @@ concurrency:
 jobs:
   tick:
     runs-on: ubuntu-latest
+    # 제어 역할은 이 환경과 production에서만 받을 수 있다. 저장소 설정에서 kkanari-tick 환경을 만들고
+    # 배포 브랜치를 main으로 제한한다 (승인자는 두지 않는다. 자동 롤백이 기다리면 안 된다)
+    environment: kkanari-tick
     steps:
 ${setupSteps(cwd, pm, region, 'KKANARI_CONTROL_ROLE')}
       - run: ${execPrefix(pm)} kkanari tick
