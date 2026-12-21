@@ -2,7 +2,7 @@ import { evaluate, type ReleaseStats, type Verdict } from '../core/guard.js'
 import { decide, guardWindow } from '../core/planner.js'
 import { reconcile } from '../core/state.js'
 import { buildStatus, type CommandResult, type Ctx, type Status } from './context.js'
-import { runAction } from './run.js'
+import { runAction, syncMirror } from './run.js'
 
 const METRIC_TIMEOUT_MS = 20_000
 
@@ -24,6 +24,17 @@ async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
     ])
   } finally {
     clearTimeout(timer)
+  }
+}
+
+async function repairMirror(ctx: Ctx): Promise<string | null> {
+  try {
+    const [{ state }, mirror] = await Promise.all([ctx.store.read(), ctx.storage.getMirror()])
+    if (!state || mirror === state.stable || !(await ctx.storage.getMeta(state.stable))) return null
+    return await syncMirror(ctx, state.stable)
+  } catch (e) {
+    ctx.log.warn(`stable 미러를 맞추지 못했다: ${(e as Error).message}`)
+    return null
   }
 }
 
@@ -72,6 +83,8 @@ export async function readVerdict(ctx: Ctx): Promise<{ verdict: Verdict; canary:
  * 지표 확인 → (규칙 위반이면 롤백·멈춤) → 대기 시간이 지났으면 한 단계 진행.
  */
 export async function tick(ctx: Ctx): Promise<CommandResult<TickResult>> {
+  // 미러가 stable과 어긋나 있으면(동시 전환, 복사 실패) 맞춘다. KVS를 못 읽을 때 방문자가 받는 곳이다
+  const repaired = await repairMirror(ctx)
   const { verdict, canary } = await readVerdict(ctx)
 
   if (canary && verdict.status !== 'disabled') {
@@ -119,7 +132,8 @@ export async function tick(ctx: Ctx): Promise<CommandResult<TickResult>> {
     else if (action.type === 'request-approval') did = 'requested-approval'
     else if (action.type === 'advance') did = result.data.status.canary ? 'advanced' : 'promoted'
   }
-  const status: Status = { ...result.data.status, guard: verdict }
+  const status: Status = { ...result.data.status, guard: verdict, ...(repaired ? { mirror: repaired } : {}) }
+  if (repaired) result.notes.push(`stable 미러를 ${repaired}로 다시 맞췄다`)
   if (did === 'rolled-back') {
     return { ok: false, exitCode: 5, message: `guard 실패로 롤백했다: ${reason}` }
   }

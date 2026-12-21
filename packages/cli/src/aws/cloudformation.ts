@@ -91,6 +91,17 @@ export function buildTemplate(config: ResolvedConfig, opts: TemplateOptions): Re
           RestrictPublicBuckets: true,
         },
         VersioningConfiguration: { Status: 'Enabled' },
+        // 버전 관리는 실수로 지운 릴리스를 되살리는 데 쓴다. 다만 prune·미러 갱신이 남기는 이전 버전이 계속 쌓이므로 정리한다
+        LifecycleConfiguration: {
+          Rules: [
+            {
+              Id: 'kkanari-expire-noncurrent',
+              Status: 'Enabled',
+              NoncurrentVersionExpiration: { NoncurrentDays: 30 },
+              ExpiredObjectDeleteMarker: true,
+            },
+          ],
+        },
       },
     }
     resources.OriginAccessControl = {

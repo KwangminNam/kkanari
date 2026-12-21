@@ -102,6 +102,13 @@ describe('CloudFormation 템플릿', () => {
       expect(statements, name).toContainEqual({ Sid: 'ReadGuardMetrics', Effect: 'Allow', Action: 'cloudwatch:GetMetricData', Resource: '*' })
     }
   })
+  it('버킷은 버전 관리를 켜고, 이전 버전은 30일 뒤 지운다 (외부 검토 17번)', () => {
+    const bucket = template({ withDistribution: true }).Resources.Bucket!.Properties
+    expect(bucket.VersioningConfiguration).toEqual({ Status: 'Enabled' })
+    expect(bucket.LifecycleConfiguration.Rules).toEqual([
+      { Id: 'kkanari-expire-noncurrent', Status: 'Enabled', NoncurrentVersionExpiration: { NoncurrentDays: 30 }, ExpiredObjectDeleteMarker: true },
+    ])
+  })
   it('진행 상태와 릴리스 메타데이터는 함수가 빠져도 CloudFront로 나가지 않는다', () => {
     const [, deny] = template({ withDistribution: true }).Resources.BucketPolicy!.Properties.PolicyDocument.Statement
     expect(deny).toMatchObject({ Effect: 'Deny', Principal: { Service: 'cloudfront.amazonaws.com' }, Action: 's3:GetObject' })

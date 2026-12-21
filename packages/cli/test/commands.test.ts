@@ -361,6 +361,26 @@ describe('비율 조정, 전환, 롤백 (O)', () => {
     const s = await status(ctx)
     if (s.ok) expect(s.notes.join()).toContain('미러')
   })
+  it('늦게 끝난 미러 복사가 새 stable의 미러를 덮지 않는다 (외부 검토 12번)', async () => {
+    const ctx = makeCtx({ channel: at(25), releases: [STABLE, CANARY, 'e5f6a7b'] })
+    // CANARY를 올리는 미러 복사가 끝나기 전에, 다른 명령이 e5f6a7b를 stable로 올리고 미러까지 끝낸다
+    ctx.storage.beforeMirrorDone = async () => {
+      ok(await runAction(ctx, { type: 'promote', release: 'e5f6a7b' }))
+    }
+    ok(await runAction(ctx, { type: 'promote' }))
+    expect(ctx.store.state?.stable).toBe('e5f6a7b')
+    expect(ctx.storage.mirror).toBe('e5f6a7b')
+    expect(ctx.storage.mirrorCalls).toEqual([CANARY, 'e5f6a7b', 'e5f6a7b'])
+  })
+  it('tick은 어긋난 미러를 맞춘다', async () => {
+    const ctx = makeCtx()
+    ctx.storage.mirror = 'old-one'
+    const t = ok(await tick(ctx))
+    expect(ctx.storage.mirror).toBe(STABLE)
+    expect(t.status.mirror).toBe(STABLE)
+    expect(ok(await tick(ctx)).status.mirror).toBe(STABLE)
+    expect(ctx.storage.mirrorCalls).toEqual([STABLE]) // 맞으면 다시 복사하지 않는다
+  })
   it('O-15·F-11 KVS만 쓰고 죽어도 다음 명령이 진행 상태를 KVS에 맞춘다', async () => {
     const ctx = makeCtx({ channel: at(25) })
     await ctx.storage.writeRollout({ ...(await import('../src/core/state.js')).emptyRollout(), canary: CANARY, phase: 'progressing', step: 1 }, null)

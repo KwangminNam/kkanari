@@ -22,6 +22,21 @@ export type ActionSource = Action | ((channel: ChannelState | null, rollout: Rol
  * KVS를 먼저 쓴다. 실제 사용자에게 영향을 주는 쪽이 진실의 원본이어야 한다.
  * KVS를 쓴 뒤 죽어도 다음 명령의 reconcile이 진행 상태를 KVS에 맞춘다.
  */
+/**
+ * stable 미러를 맞춘다. 복사가 끝난 뒤 KVS를 다시 읽어, 그사이 다른 명령이 stable을 바꿨으면 그것으로 다시 맞춘다.
+ * 복사에는 잠금이 없어서, 늦게 끝난 복사가 새 stable의 미러를 옛 릴리스로 덮을 수 있다 (외부 검토 12번)
+ */
+export async function syncMirror(ctx: Ctx, release: string): Promise<string> {
+  let target = release
+  for (let i = 0; i < 3; i++) {
+    await ctx.storage.mirrorStable(target)
+    const { state } = await ctx.store.read()
+    if (!state || state.stable === target) return target
+    target = state.stable
+  }
+  return target
+}
+
 export async function runAction(ctx: Ctx, source: ActionSource): Promise<CommandResult<ActionResult>> {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const now = ctx.clock.now()
@@ -82,7 +97,7 @@ export async function runAction(ctx: Ctx, source: ActionSource): Promise<Command
 
     if (outcome.stableChangedTo) {
       try {
-        await ctx.storage.mirrorStable(outcome.stableChangedTo)
+        await syncMirror(ctx, outcome.stableChangedTo)
       } catch (e) {
         notes.push(
           `stable 미러를 갱신하지 못했다 (${(e as Error).message}). 전환은 반영됐지만 KVS 장애 때 옛 버전이 나간다. \`kkanari doctor --fix\`로 다시 맞춘다`,

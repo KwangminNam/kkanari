@@ -116,9 +116,19 @@ export class MemoryReleaseStorage implements ReleaseStorage {
     this.modified.delete(releaseId)
   }
 
+  /** 다음 mirrorStable이 끝나기 직전에 한 번 실행된다 (동시 전환 흉내) */
+  beforeMirrorDone: (() => Promise<void> | void) | null = null
+  mirrorCalls: string[] = []
+
   async mirrorStable(releaseId: string) {
     if (this.failMirror) throw new Error('미러 복사 실패')
     if (!this.metas.has(releaseId)) throw new Error(`릴리스 ${releaseId}가 없다`)
+    this.mirrorCalls.push(releaseId)
+    const hook = this.beforeMirrorDone
+    if (hook) {
+      this.beforeMirrorDone = null
+      await hook()
+    }
     this.mirror = releaseId
   }
 
