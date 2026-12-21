@@ -2,502 +2,343 @@
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Gothic+A1:wght@400;500;700&family=JetBrains+Mono:wght@500&display=swap">
 <style>
-/* 레이아웃: 위에서 아래로 "지금 상태 → 판단 근거 → 조작 → 기록". 넓으면 2열, 좁으면 1열 */
+/* 한 장. 카드 없이 여백과 정렬로 나눈다. 주인공은 방문자 버킷 100칸 하나 */
 :root {
-  --bg: #f3f5f8;
-  --surface: #ffffff;
-  --surface-2: #eef1f5;
-  --line: #d9dee6;
-  --fg: #1b2230;
-  --muted: #5d6779;
-  --stable: #3d5f8a;
-  --stable-soft: #dbe5f1;
-  --canary: #e2a900;
-  --canary-ink: #6b4f00;
-  --canary-soft: #fbefc4;
-  --ok: #23845a;
-  --ok-soft: #dcf1e6;
-  --warn: #c4661b;
-  --warn-soft: #fbe6d4;
-  --bad: #c93b3b;
-  --bad-soft: #f8dcdc;
-  --focus: #3d5f8a;
-  --font: "IBM Plex Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
-  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
-  --r: 10px;
+  --paper: #fbfbfa;
+  --ink: #1e2226;
+  --soft: #6a7178;
+  --rule: #e3e5e7;
+  --cell: #e6e8ea;
+  --canary: #f5c400;
+  --canary-line: #a67c00;
+  --stable-line: #46525e;
+  --good: #23824f;
+  --bad: #c2392e;
+  --num: "Bricolage Grotesque", "Gothic A1", system-ui, sans-serif;
+  --text: "Gothic A1", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+  --hash: "JetBrains Mono", ui-monospace, Menlo, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #11151c; --surface: #181e27; --surface-2: #1f2631; --line: #2b3441;
-    --fg: #e6eaf0; --muted: #98a2b3;
-    --stable: #86a8d4; --stable-soft: #23344b;
-    --canary: #f2c230; --canary-ink: #f7d872; --canary-soft: #3a3214;
-    --ok: #4cc28e; --ok-soft: #173528; --warn: #e8954f; --warn-soft: #3d2a17;
-    --bad: #ef6b6b; --bad-soft: #3d1c1c; --focus: #86a8d4;
+    --paper: #16191c; --ink: #e8eaec; --soft: #969da4; --rule: #2a2f34; --cell: #2a3036;
+    --canary: #f5c400; --canary-line: #f5c400; --stable-line: #a9b4bf; --good: #4cc286; --bad: #f06a5f;
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #11151c; --surface: #181e27; --surface-2: #1f2631; --line: #2b3441;
-  --fg: #e6eaf0; --muted: #98a2b3;
-  --stable: #86a8d4; --stable-soft: #23344b;
-  --canary: #f2c230; --canary-ink: #f7d872; --canary-soft: #3a3214;
-  --ok: #4cc28e; --ok-soft: #173528; --warn: #e8954f; --warn-soft: #3d2a17;
-  --bad: #ef6b6b; --bad-soft: #3d1c1c; --focus: #86a8d4;
+  --paper: #16191c; --ink: #e8eaec; --soft: #969da4; --rule: #2a2f34; --cell: #2a3036;
+  --canary: #f5c400; --canary-line: #f5c400; --stable-line: #a9b4bf; --good: #4cc286; --bad: #f06a5f;
   color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
 body {
-  background: var(--bg); color: var(--fg); font-family: var(--font); font-size: 14px; line-height: 1.55;
-  padding-left: max(16px, env(safe-area-inset-left, 0px));
-  padding-right: max(16px, env(safe-area-inset-right, 0px));
-  padding-block: 20px 48px;
+  margin: 0; background: var(--paper); color: var(--ink);
+  font: 15px/1.5 var(--text);
+  padding-left: max(20px, env(safe-area-inset-left, 0px));
+  padding-right: max(20px, env(safe-area-inset-right, 0px));
+  padding-block: 28px 64px;
 }
-.wrap { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
-.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
-.num { font-variant-numeric: tabular-nums; }
-h1, h2, h3 { margin: 0; text-wrap: balance; }
-h2 { font-size: 12px; font-weight: 600; letter-spacing: .06em; color: var(--muted); }
-button { font: inherit; cursor: pointer; }
-:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+main { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 44px; }
+.hash { font-family: var(--hash); font-size: .92em; letter-spacing: -.01em; }
+.n { font-family: var(--num); font-variant-numeric: tabular-nums; }
+.soft { color: var(--soft); }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 4px; }
+h2 { font-size: 15px; font-weight: 700; margin: 0; }
 
-/* 머리 */
-header.top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
-.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.brand .bird { width: 28px; height: 28px; border-radius: 8px; background: var(--canary); display: grid; place-items: center; flex: none; }
-.brand h1 { font-size: 18px; font-weight: 700; }
-.brand .where { color: var(--muted); font-size: 13px; }
-.meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.tag { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); font-size: 12px; color: var(--muted); }
-.tag .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
-.mock { background: var(--canary-soft); color: var(--canary-ink); border-color: transparent; font-weight: 600; }
+/* 머리: 앱 이름과 연결 상태만 */
+.top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.app { font-family: var(--num); font-size: 22px; font-weight: 700; letter-spacing: -.02em; }
+.live { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--soft); }
+.live i { width: 8px; height: 8px; border-radius: 50%; background: var(--good); }
+.sample { font-size: 12px; color: var(--soft); border: 1px dashed var(--rule); border-radius: 4px; padding: 1px 6px; }
 
-/* 경고 띠 */
-.bands { display: flex; flex-direction: column; gap: 8px; }
-.band { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px; border-radius: var(--r); background: var(--warn-soft); color: var(--fg); border-left: 4px solid var(--warn); }
-.band.bad { background: var(--bad-soft); border-left-color: var(--bad); }
-.band b { font-weight: 600; }
-.band .how { color: var(--muted); font-size: 13px; }
+.alert { color: var(--bad); font-weight: 500; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.alert .soft { font-weight: 400; }
 
-/* 상태 영역 */
-.hero { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 18px; display: flex; flex-direction: column; gap: 16px; }
-.channels { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-.chan { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.chan .label { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); font-weight: 600; letter-spacing: .04em; }
-.swatch { width: 10px; height: 10px; border-radius: 3px; }
-.chan .id { font-family: var(--mono); font-size: 22px; font-weight: 500; }
-.chan .sub { color: var(--muted); font-size: 12.5px; }
-.pct { font-size: 22px; font-weight: 700; }
+/* 주인공: 버전 두 개와 버킷 100칸 */
+.split-head { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; gap: 16px; }
+.side { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.side.right { text-align: right; align-items: flex-end; }
+.side .who { font-size: 13px; color: var(--soft); }
+.side .id { font-size: 20px; }
+.weight { font-family: var(--num); font-weight: 700; font-size: clamp(56px, 11vw, 104px); line-height: .9; letter-spacing: -.04em; text-align: center; }
+.weight small { font-size: .42em; letter-spacing: 0; margin-left: 2px; }
 
-.split { height: 14px; border-radius: 999px; overflow: hidden; display: flex; background: var(--surface-2); }
-.split .s { background: var(--stable); transition: width .5s ease; }
-.split .c { background: var(--canary); transition: width .5s ease; }
-.split-legend { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+.buckets { display: grid; grid-template-columns: repeat(50, minmax(0, 1fr)); gap: 3px; margin-top: 18px; }
+.buckets b { aspect-ratio: 1 / 1.6; border-radius: 2px; background: var(--cell); transition: background .35s; }
+.buckets b.on { background: var(--canary); }
+@media (max-width: 560px) { .buckets { grid-template-columns: repeat(25, minmax(0, 1fr)); } }
 
-.steps { display: flex; gap: 6px; align-items: stretch; flex-wrap: wrap; }
-.step { flex: 1 1 110px; min-width: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); display: flex; flex-direction: column; gap: 2px; }
-.step .w { font-weight: 700; font-size: 15px; }
-.step .d { font-size: 12px; color: var(--muted); }
-.step.done { background: var(--stable-soft); border-color: transparent; }
-.step.now { background: var(--canary-soft); border-color: var(--canary); }
-.step.now .d { color: var(--canary-ink); font-weight: 600; }
+.track { display: flex; align-items: center; gap: 0; margin-top: 22px; }
+.track .node { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: none; }
+.track .dot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--soft); background: var(--paper); }
+.track .node.done .dot { background: var(--ink); border-color: var(--ink); }
+.track .node.now .dot { background: var(--canary); border-color: var(--canary-line); }
+.track .node span { font-size: 13px; }
+.track .node.now span { font-weight: 700; }
+.track .line { flex: 1; height: 2px; background: var(--rule); margin-bottom: 22px; }
+.track .line.done { background: var(--ink); }
+.next { margin-top: 10px; font-size: 13px; color: var(--soft); }
 
-.pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
-.pill.prog { background: var(--canary-soft); color: var(--canary-ink); }
-.pill.wait { background: var(--warn-soft); color: var(--warn); }
-.pill.pause { background: var(--surface-2); color: var(--muted); }
-.pill.idle { background: var(--stable-soft); color: var(--stable); }
-.pill.ok { background: var(--ok-soft); color: var(--ok); }
-.pill.bad { background: var(--bad-soft); color: var(--bad); }
+/* 판단: 두 숫자를 나란히, 아래에 추이 */
+.judge { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 32px; align-items: start; border-top: 1px solid var(--rule); padding-top: 28px; }
+@media (max-width: 760px) { .judge { grid-template-columns: minmax(0, 1fr); } }
+.rates { display: flex; flex-direction: column; gap: 14px; }
+.rate { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.rate .k { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.rate .k i { width: 14px; height: 3px; border-radius: 2px; }
+.rate .v { font-family: var(--num); font-size: 30px; font-weight: 500; letter-spacing: -.02em; }
+.verdict { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+.verdict svg { flex: none; }
+.verdict.good { color: var(--good); }
+.verdict.bad { color: var(--bad); }
+.verdict .soft { font-weight: 400; }
+.chart-wrap { position: relative; }
+.chart { display: block; width: 100%; height: auto; }
+.tip { position: absolute; top: 0; pointer-events: none; background: var(--ink); color: var(--paper); font-size: 12px; padding: 4px 8px; border-radius: 4px; white-space: nowrap; transform: translateX(-50%); }
 
-/* 두 열 */
-.grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; align-items: start; }
-@media (max-width: 860px) { .grid { grid-template-columns: minmax(0, 1fr); } }
-.panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+/* 조작: 한 줄. 위험한 것은 오른쪽으로 떨어뜨린다 */
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; border-top: 1px solid var(--rule); padding-top: 28px; }
+.controls .gap { flex: 1; }
+.btn { border: 1.5px solid var(--ink); background: transparent; border-radius: 6px; padding: 7px 14px; font-weight: 700; font-size: 14px; }
+.btn:hover:not(:disabled) { background: var(--ink); color: var(--paper); }
+.btn.fill { background: var(--ink); color: var(--paper); }
+.btn.fill:hover:not(:disabled) { opacity: .88; }
+.btn.red { border-color: var(--bad); color: var(--bad); }
+.btn.red:hover:not(:disabled) { background: var(--bad); color: var(--paper); }
+.btn:disabled { opacity: .3; cursor: not-allowed; }
+.fader { display: flex; align-items: center; gap: 10px; }
+.fader input { width: 180px; accent-color: var(--canary-line); }
+.fader output { font-family: var(--num); font-weight: 700; min-width: 44px; }
 
-/* guard */
-.rates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-@media (max-width: 480px) { .rates { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
-.rate { display: flex; flex-direction: column; gap: 2px; }
-.rate .k { font-size: 12px; color: var(--muted); }
-.rate .v { font-size: 20px; font-weight: 700; }
-.verdict { padding: 10px 12px; border-radius: 8px; background: var(--ok-soft); color: var(--fg); font-size: 13px; }
-.verdict.bad { background: var(--bad-soft); }
-.verdict.wait { background: var(--surface-2); }
-.chart { width: 100%; height: auto; display: block; }
-.chart-legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
-.chart-legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+.confirm { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 0 0; }
+.confirm .change { font-size: 17px; }
+.confirm .change b { font-weight: 700; }
+.confirm input { font-family: var(--hash); width: 120px; padding: 6px 8px; border: 1.5px solid var(--rule); border-radius: 6px; background: var(--paper); color: var(--ink); }
+.linky { background: none; border: none; padding: 0; color: var(--soft); text-decoration: underline; text-underline-offset: 3px; font-size: 14px; }
 
-/* 조작 */
-.actions { display: flex; flex-direction: column; gap: 12px; }
-.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.btn { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); font-weight: 600; }
-.btn:hover:not(:disabled) { background: var(--surface-2); }
-.btn:disabled { opacity: .45; cursor: not-allowed; }
-.btn.primary { background: var(--stable); border-color: var(--stable); color: var(--surface); }
-.btn.primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--stable); }
-.btn.danger { color: var(--bad); border-color: var(--bad); }
-.btn.danger:hover:not(:disabled) { background: var(--bad-soft); }
-.slider { display: flex; align-items: center; gap: 10px; flex: 1 1 240px; min-width: 0; }
-.slider input[type=range] { flex: 1; accent-color: var(--canary); min-width: 0; }
-.slider output { min-width: 52px; text-align: right; font-weight: 700; }
-.divider { height: 1px; background: var(--line); }
-.hint { font-size: 12.5px; color: var(--muted); }
+/* 기록과 릴리스: 표처럼 읽히는 목록 */
+.lower { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 40px; border-top: 1px solid var(--rule); padding-top: 28px; }
+@media (max-width: 760px) { .lower { grid-template-columns: minmax(0, 1fr); } }
+.list { list-style: none; margin: 14px 0 0; padding: 0; }
+.list li { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 12px; padding-block: 8px; border-bottom: 1px solid var(--rule); font-size: 14px; }
+.list li:last-child { border-bottom: none; }
+.list .t { color: var(--soft); font-variant-numeric: tabular-nums; }
+.list .bad { color: var(--bad); }
+.rel li { grid-template-columns: minmax(0, 1fr) auto; }
+.role { font-size: 13px; color: var(--soft); }
+.role.c { color: var(--canary-line); font-weight: 700; }
+.role.s { color: var(--ink); font-weight: 700; }
 
-.confirm { border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-.confirm h3 { font-size: 14px; }
-.diff { display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); gap: 4px 10px; font-size: 13px; align-items: baseline; }
-.diff .k { color: var(--muted); }
-.diff .arrow { color: var(--muted); }
-.diff .new { font-weight: 700; }
-.confirm .typed { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.confirm input[type=text] { font-family: var(--mono); padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); width: 140px; }
-
-/* 이력과 릴리스 */
-.timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.timeline li { display: grid; grid-template-columns: 56px 12px minmax(0, 1fr); gap: 10px; padding-block: 7px; }
-.timeline .t { color: var(--muted); font-size: 12.5px; text-align: right; }
-.timeline .mark { width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; background: var(--line); }
-.timeline .mark.canary { background: var(--canary); }
-.timeline .mark.stable { background: var(--stable); }
-.timeline .mark.bad { background: var(--bad); }
-.timeline .what { min-width: 0; }
-.timeline .who { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-
-.table-scroll { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-td { padding: 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-tr:last-child td { border-bottom: none; }
-.chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; margin-right: 4px; }
-.chip.stable { background: var(--stable-soft); color: var(--stable); }
-.chip.canary { background: var(--canary-soft); color: var(--canary-ink); }
-.chip.prev { background: var(--surface-2); color: var(--muted); }
-.chip.preview { background: var(--surface-2); color: var(--fg); border: 1px dashed var(--line); }
-.linkbtn { background: none; border: none; color: var(--stable); padding: 0; font-weight: 600; font-size: 12.5px; }
-
-.toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(20px + env(safe-area-inset-bottom, 0px)); background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 8px; font-weight: 600; font-size: 13px; max-width: calc(100% - 32px); }
-footer { color: var(--muted); font-size: 12px; text-align: center; }
-@media (prefers-reduced-motion: reduce) { .split .s, .split .c { transition: none; } }
+.toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--paper); padding: 9px 16px; border-radius: 6px; font-size: 14px; font-weight: 500; max-width: calc(100% - 40px); }
+@media (prefers-reduced-motion: reduce) { .buckets b { transition: none; } }
 </style>
 
-<div class="wrap">
+<main>
   <header class="top">
-    <div class="brand">
-      <div class="bird" aria-hidden="true">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M5 14c0-4 3-8 8-8 2 0 3 1 4 2l3-1-1 3c1 1 1 2 1 3 0 5-4 7-8 7H8l-3 3v-4c0-1 0-3 0-5Z" fill="#1b2230"/><circle cx="15" cy="10" r="1.2" fill="#fbefc4"/></svg>
-      </div>
-      <div style="min-width:0">
-        <h1>shop</h1>
-        <div class="where">ap-northeast-2 · 버킷 shop-releases · 배포 E1ABCDEF</div>
-      </div>
-    </div>
-    <div class="meta">
-      <span class="tag mock">목업 · 가짜 데이터</span>
-      <span class="tag"><span class="dot" aria-hidden="true"></span><span id="poll">10초마다 새로 읽음</span></span>
-      <span class="tag">실행자 <span class="mono">github:kim-dev</span></span>
-    </div>
+    <span class="app">shop</span>
+    <span class="live"><i aria-hidden="true"></i><span id="ago">방금</span><span class="sample">예시 데이터</span></span>
   </header>
 
-  <div class="bands" id="bands"></div>
+  <div id="alert" hidden></div>
 
-  <section class="hero" aria-labelledby="now-h">
-    <div class="panel-head">
-      <h2 id="now-h">지금 나가는 버전</h2>
-      <span class="pill prog" id="phase">자동 진행 중</span>
+  <section aria-label="지금 나가는 버전">
+    <div class="split-head">
+      <div class="side"><span class="who">stable</span><span class="id hash" id="sId">a1b2c3d</span></div>
+      <div class="weight" id="weight">25<small>%</small></div>
+      <div class="side right"><span class="who">canary</span><span class="id hash" id="cId">c3d4e5f</span></div>
     </div>
-    <div class="channels">
-      <div class="chan">
-        <span class="label"><span class="swatch" style="background:var(--stable)"></span>STABLE</span>
-        <span class="id" id="stableId">a1b2c3d</span>
-        <span class="sub" id="stableSub">12-14 16:20부터 · 직전 9f8e7d6</span>
-      </div>
-      <div class="chan" id="canaryBox">
-        <span class="label"><span class="swatch" style="background:var(--canary)"></span>CANARY</span>
-        <span class="id" id="canaryId">c3d4e5f</span>
-        <span class="sub" id="canarySub">오늘 10:00 배포 · feat: 장바구니 쿠폰 · 커밋 c3d4e5f</span>
-      </div>
-      <div class="chan">
-        <span class="label">방문자 비율</span>
-        <span class="pct num" id="pct">25%</span>
-        <span class="sub" id="pctSub">측정 비율 24.1% (세션 기준)</span>
-      </div>
+    <div class="buckets" id="buckets" role="img" aria-label="방문자 100칸 중 25칸이 canary"></div>
+    <div class="track" id="track"></div>
+    <div class="next" id="next"></div>
+  </section>
+
+  <section class="judge" aria-label="오류율">
+    <div class="rates">
+      <div class="rate"><span class="k"><i style="background:var(--canary-line)"></i>canary</span><span class="v" id="cRate">0.21%</span></div>
+      <div class="rate"><span class="k"><i style="background:var(--stable-line)"></i>stable</span><span class="v" id="sRate">0.20%</span></div>
+      <div class="rate"><span class="k soft">세션</span><span class="n" id="samples">4,812</span></div>
+      <div class="verdict good" id="verdict"></div>
     </div>
-    <div>
-      <div class="split" role="img" id="split" aria-label="stable 75%, canary 25%"><div class="s" id="splitS" style="width:75%"></div><div class="c" id="splitC" style="width:25%"></div></div>
-      <div class="split-legend num"><span id="legS">stable 75%</span><span id="legC">canary 25%</span></div>
-    </div>
-    <div>
-      <div class="steps" id="steps"></div>
-      <p class="hint" id="nextHint" style="margin:8px 0 0">다음 단계(100%)까지 최소 18분. 그 뒤 승인이 필요하다.</p>
+    <div class="chart-wrap">
+      <svg class="chart" id="chart" viewBox="0 0 520 170" role="img" aria-label="오류율 추이"></svg>
+      <div class="tip" id="tip" hidden></div>
     </div>
   </section>
 
-  <div class="grid">
-    <div style="display:flex;flex-direction:column;gap:16px;min-width:0">
-      <section class="panel" aria-labelledby="guard-h">
-        <div class="panel-head">
-          <h2 id="guard-h">자동 판단 (guard · Sentry)</h2>
-          <span class="pill ok" id="verdictPill">통과</span>
-        </div>
-        <div class="rates">
-          <div class="rate"><span class="k">canary 오류율</span><span class="v num" id="cRate">0.21%</span></div>
-          <div class="rate"><span class="k">stable 오류율</span><span class="v num" id="sRate">0.20%</span></div>
-          <div class="rate"><span class="k">canary 표본</span><span class="v num" id="samples">4,812</span><span class="k">필요 200</span></div>
-        </div>
-        <div class="verdict" id="verdict">canary 오류율이 기준(stable의 1.5배, 0.30%)보다 낮다. 대기 시간이 지나면 다음 단계로 간다.</div>
-        <svg class="chart" id="chart" viewBox="0 0 560 150" role="img" aria-label="오류율 추이"></svg>
-        <div class="chart-legend"><span><i style="background:var(--canary)"></i>canary</span><span><i style="background:var(--stable)"></i>stable</span><span><i style="background:var(--bad);opacity:.6"></i>롤백 기준</span><span>· 화면을 연 뒤 읽은 값</span></div>
-      </section>
-
-      <section class="panel" aria-labelledby="hist-h">
-        <div class="panel-head"><h2 id="hist-h">기록</h2><span class="hint">최근 100건 · state.json</span></div>
-        <ol class="timeline" id="timeline"></ol>
-      </section>
+  <section class="controls" aria-label="조작" id="controls">
+    <div class="fader">
+      <label for="w" class="soft">비율</label>
+      <input type="range" id="w" min="0" max="100" value="25">
+      <output id="wOut" for="w">25%</output>
     </div>
+    <button class="btn" id="setBtn">적용</button>
+    <button class="btn fill" id="approveBtn">승인</button>
+    <button class="btn" id="promoteBtn">전체 전환</button>
+    <button class="btn" id="pauseBtn">멈춤</button>
+    <span class="gap"></span>
+    <button class="btn red" id="rollbackBtn">롤백</button>
+    <button class="btn red" id="revertBtn">되돌리기</button>
+    <div id="confirm" hidden></div>
+  </section>
 
-    <div style="display:flex;flex-direction:column;gap:16px;min-width:0">
-      <section class="panel" aria-labelledby="act-h">
-        <div class="panel-head"><h2 id="act-h">조작</h2><span class="hint">누르면 먼저 무엇이 바뀌는지 보여 준다</span></div>
-        <div class="actions" id="actions">
-          <div class="row">
-            <div class="slider">
-              <label for="w" class="hint" style="white-space:nowrap">비율</label>
-              <input type="range" id="w" min="0" max="100" step="1" value="25">
-              <output id="wOut" class="num" for="w">25%</output>
-            </div>
-            <button class="btn" id="setBtn">비율 바꾸기</button>
-          </div>
-          <div class="row">
-            <button class="btn primary" id="approveBtn">승인</button>
-            <button class="btn" id="promoteBtn">전체 전환</button>
-            <button class="btn" id="pauseBtn">멈춤</button>
-          </div>
-          <div class="divider"></div>
-          <div class="row">
-            <button class="btn danger" id="rollbackBtn">롤백</button>
-            <button class="btn danger" id="revertBtn">직전 stable로 되돌리기</button>
-          </div>
-          <div id="confirmSlot"></div>
-          <div class="divider"></div>
-          <div class="row">
-            <button class="btn" id="pinBtn">내 브라우저를 canary로 보는 링크 복사</button>
-          </div>
-          <p class="hint" style="margin:0">자동 진행과 자동 롤백은 CI의 kkanari tick이 한다. 이 화면을 닫아도 계속 돈다.</p>
-        </div>
-      </section>
-
-      <section class="panel" aria-labelledby="rel-h">
-        <div class="panel-head"><h2 id="rel-h">보관 중인 릴리스</h2><span class="hint">8개</span></div>
-        <div class="table-scroll">
-          <table>
-            <thead><tr><th>릴리스</th><th>역할</th><th>배포</th><th>올린 사람</th></tr></thead>
-            <tbody id="releases"></tbody>
-          </table>
-        </div>
-      </section>
-    </div>
+  <div class="lower">
+    <section aria-labelledby="h-log">
+      <h2 id="h-log">기록</h2>
+      <ol class="list" id="log"></ol>
+    </section>
+    <section aria-labelledby="h-rel">
+      <h2 id="h-rel">릴리스</h2>
+      <ul class="list rel" id="rels"></ul>
+      <p style="margin:12px 0 0"><button class="linky" id="pinBtn">canary 미리 보기 링크 복사</button></p>
+    </section>
   </div>
-
-  <footer>kkanari ui 목업 · 127.0.0.1:3000에서 열리는 화면을 미리 본 것이다. 버튼은 가짜 상태만 바꾼다.</footer>
-</div>
+</main>
 <div class="toast" id="toast" hidden></div>
 
 <script>
 const S = {
-  stable: 'a1b2c3d', previous: '9f8e7d6', canary: 'c3d4e5f', weight: 25, step: 1,
-  phase: 'progressing', // progressing | awaiting | paused | idle
-  steps: [{ w: 5, pause: '30분' }, { w: 25, pause: '1시간' }, { w: 100, approval: true }],
-  cRate: 0.21, sRate: 0.20, samples: 4812,
-  tickAgoMin: 3,
-  history: [
-    { t: '10:31', mark: 'canary', what: '5% → 25% (자동)', who: 'tick · 오류율 0.19% vs 0.20%' },
-    { t: '10:00', mark: 'canary', what: 'c3d4e5f 배포, 5%로 시작', who: 'github:kim-dev · main 머지' },
-    { t: '어제', mark: 'bad', what: 'b7c8d9e 자동 롤백', who: 'tick · 오류율 3.1% > 기준 0.30%' },
-    { t: '12-14', mark: 'stable', what: 'a1b2c3d가 stable이 됐다', who: 'github:lee-qa · 승인' },
+  stable: 'a1b2c3d', previous: '9f8e7d6', canary: 'c3d4e5f', weight: 25, step: 1, phase: 'run',
+  steps: [{ w: 5, wait: '30분' }, { w: 25, wait: '1시간' }, { w: 100, approval: true }],
+  c: 0.21, s: 0.20, n: 4812, series: [],
+  log: [
+    ['10:31', '5% → 25%'],
+    ['10:00', 'c3d4e5f 배포'],
+    ['어제', 'b7c8d9e 자동 롤백', true],
+    ['12-14', 'a1b2c3d 전환'],
   ],
-  series: [],
 }
-const RELEASES = [
-  ['c3d4e5f', ['canary'], '오늘 10:00', 'github:kim-dev'],
-  ['a1b2c3d', ['stable'], '12-14 15:02', 'github:park-fe'],
-  ['9f8e7d6', ['prev'], '12-11 11:40', 'github:park-fe'],
-  ['pr-218', ['preview'], '어제 17:22', 'github:choi-fe'],
-  ['b7c8d9e', [], '어제 14:10', 'github:kim-dev'],
-  ['8e9f0a1', [], '12-09 10:05', 'github:park-fe'],
-  ['7d8e9f0', [], '12-05 16:44', 'github:lee-qa'],
-  ['6c7d8e9', [], '12-02 09:30', 'github:park-fe'],
-]
-const ROLE = { stable: '지금 stable', canary: '지금 canary', prev: '직전 stable', preview: '미리 보기' }
+const RELS = ['c3d4e5f', 'a1b2c3d', '9f8e7d6', 'pr-218', 'b7c8d9e', '8e9f0a1']
+const WHEN = { c3d4e5f: '오늘 10:00', a1b2c3d: '12-14', '9f8e7d6': '12-11', 'pr-218': '어제', b7c8d9e: '어제', '8e9f0a1': '12-09' }
 const $ = (id) => document.getElementById(id)
+const toast = (m) => { const t = $('toast'); t.textContent = m; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => (t.hidden = true), 2200) }
+const stamp = () => new Date().toTimeString().slice(0, 5)
 
-function toast(msg) {
-  const el = $('toast'); el.textContent = msg; el.hidden = false
-  clearTimeout(toast.t); toast.t = setTimeout(() => { el.hidden = true }, 2600)
-}
+for (let i = 0; i < 30; i++) S.series.push({ c: 0.19 + Math.sin(i / 4) * 0.025 + Math.random() * 0.015, s: 0.2 + Math.cos(i / 5) * 0.01 })
+$('buckets').innerHTML = '<b></b>'.repeat(100)
 
-function seed() {
-  for (let i = 0; i < 24; i++) {
-    S.series.push({ c: 0.19 + Math.sin(i / 3) * 0.02 + Math.random() * 0.02, s: 0.2 + Math.cos(i / 4) * 0.01 })
-  }
-}
-
-function drawChart() {
-  const W = 560, H = 150, L = 36, R = 8, T = 8, B = 22
-  const max = Math.max(0.6, ...S.series.map((p) => Math.max(p.c, p.s, S.sRate * 1.5)) ) * 1.15
-  const x = (i) => L + (i / Math.max(1, S.series.length - 1)) * (W - L - R)
+function chart() {
+  const W = 520, H = 170, L = 34, R = 56, T = 10, B = 24
+  const limit = Math.max(S.s * 1.5, 0.5)
+  const max = Math.max(limit, ...S.series.map((p) => Math.max(p.c, p.s))) * 1.2
+  const x = (i) => L + (i / (S.series.length - 1)) * (W - L - R)
   const y = (v) => T + (1 - v / max) * (H - T - B)
-  const path = (k) => S.series.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[k]).toFixed(1)}`).join(' ')
-  const ticks = [0, max / 2, max].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)" stroke-width="1"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" font-size="10" fill="var(--muted)" font-family="IBM Plex Mono, monospace">${v.toFixed(1)}%</text>`).join('')
-  const limit = y(Math.max(S.sRate * 1.5, 0.5))
-  const last = S.series[S.series.length - 1]
-  const area = `${path('c')} L${x(S.series.length - 1)},${H - B} L${x(0)},${H - B} Z`
-  $('chart').innerHTML = `${ticks}
-    <line x1="${L}" x2="${W - R}" y1="${limit}" y2="${limit}" stroke="var(--bad)" stroke-opacity=".6" stroke-dasharray="4 4"/>
-    <path d="${area}" fill="var(--canary)" fill-opacity=".12"/>
-    <path d="${path('s')}" fill="none" stroke="var(--stable)" stroke-width="2"/>
-    <path d="${path('c')}" fill="none" stroke="var(--canary)" stroke-width="2.25"/>
-    <circle cx="${x(S.series.length - 1)}" cy="${y(last.c)}" r="4" fill="var(--canary)" stroke="var(--surface)" stroke-width="2"/>
-    <text x="${L}" y="${H - 6}" font-size="10" fill="var(--muted)">10분 전</text>
-    <text x="${W - R}" y="${H - 6}" font-size="10" fill="var(--muted)" text-anchor="end">지금</text>`
+  const line = (k) => S.series.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(p[k]).toFixed(1)}`).join('')
+  const last = S.series.length - 1, lc = S.series[last].c, ls = S.series[last].s
+  const grid = [0, max / 2].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--rule)"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="var(--soft)">${v.toFixed(1)}</text>`).join('')
+  // 끝점 이름표가 겹치지 않게 벌린다
+  let yc = y(lc), ys = y(ls); if (Math.abs(yc - ys) < 14) { const m = (yc + ys) / 2; yc = m - 7; ys = m + 7 }
+  $('chart').innerHTML = `${grid}
+    <line x1="${L}" x2="${W - R}" y1="${y(limit)}" y2="${y(limit)}" stroke="var(--bad)" stroke-dasharray="3 4" opacity=".7"/>
+    <text x="${W - R + 8}" y="${y(limit) + 4}" font-size="11" fill="var(--bad)">롤백 ${limit.toFixed(2)}</text>
+    <path d="${line('s')}" fill="none" stroke="var(--stable-line)" stroke-width="2" stroke-linejoin="round"/>
+    <path d="${line('c')}" fill="none" stroke="var(--canary-line)" stroke-width="2" stroke-linejoin="round"/>
+    <circle cx="${x(last)}" cy="${y(lc)}" r="4" fill="var(--canary-line)" stroke="var(--paper)" stroke-width="2"/>
+    <text x="${W - R + 8}" y="${yc + 4}" font-size="11" fill="var(--ink)">canary</text>
+    <text x="${W - R + 8}" y="${ys + 4}" font-size="11" fill="var(--soft)">stable</text>
+    <line id="cross" x1="0" x2="0" y1="${T}" y2="${H - B}" stroke="var(--soft)" opacity="0"/>
+    <rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent" id="hit"/>`
+  const svg = $('chart'), tip = $('tip')
+  $('hit').onmousemove = (e) => {
+    const r = svg.getBoundingClientRect(), px = ((e.clientX - r.left) / r.width) * W
+    const i = Math.max(0, Math.min(last, Math.round(((px - L) / (W - L - R)) * last)))
+    const cross = $('cross'); cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i)); cross.setAttribute('opacity', '.5')
+    tip.hidden = false; tip.style.left = `${(x(i) / W) * 100}%`
+    tip.textContent = `canary ${S.series[i].c.toFixed(2)}%  stable ${S.series[i].s.toFixed(2)}%`
+  }
+  $('hit').onmouseleave = () => { tip.hidden = true; $('cross').setAttribute('opacity', '0') }
 }
 
 function render() {
-  const hasCanary = !!S.canary
-  $('stableId').textContent = S.stable
-  $('stableSub').textContent = `직전 ${S.previous}`
-  $('canaryBox').style.opacity = hasCanary ? 1 : 0.45
-  $('canaryId').textContent = hasCanary ? S.canary : '없음'
-  $('canarySub').textContent = hasCanary ? '오늘 10:00 배포 · feat: 장바구니 쿠폰' : '다음 배포를 기다린다'
-  const w = hasCanary ? S.weight : 0
-  $('pct').textContent = `${w}%`
-  $('pctSub').textContent = hasCanary ? `측정 비율 ${(w * 0.964).toFixed(1)}% (세션 기준)` : '모두 stable'
-  $('splitS').style.width = `${100 - w}%`; $('splitC').style.width = `${w}%`
-  $('split').setAttribute('aria-label', `stable ${100 - w}%, canary ${w}%`)
-  $('legS').textContent = `stable ${100 - w}%`; $('legC').textContent = `canary ${w}%`
+  const live = !!S.canary, w = live ? S.weight : 0
+  $('sId').textContent = S.stable
+  $('cId').textContent = live ? S.canary : '—'
+  $('weight').innerHTML = `${w}<small>%</small>`
+  ;[...$('buckets').children].forEach((b, i) => b.classList.toggle('on', i < w))
+  $('buckets').setAttribute('aria-label', `방문자 100칸 중 ${w}칸이 canary`)
 
-  const phaseText = { progressing: '자동 진행 중', awaiting: '승인 대기', paused: '멈춤', idle: '카나리 없음', manual: '수동 조작 중' }
-  const phaseCls = { progressing: 'prog', awaiting: 'wait', paused: 'pause', idle: 'idle', manual: 'pause' }
-  $('phase').textContent = phaseText[S.phase]; $('phase').className = `pill ${phaseCls[S.phase]}`
-
-  $('steps').innerHTML = S.steps.map((st, i) => {
-    const cls = !hasCanary ? '' : i < S.step ? 'done' : i === S.step && S.phase !== 'manual' ? 'now' : ''
-    const d = st.approval ? '승인 필요' : `최소 ${st.pause}`
-    return `<div class="step ${cls}"><span class="w num">${st.w}%</span><span class="d">${i === S.step && hasCanary && S.phase !== 'manual' ? '지금 · ' : ''}${d}</span></div>`
+  $('track').innerHTML = S.steps.map((st, i) => {
+    const cls = !live ? '' : i < S.step ? 'done' : i === S.step ? 'now' : ''
+    const node = `<div class="node ${cls}"><span class="dot"></span><span class="n">${st.w}%</span></div>`
+    return i ? `<div class="line ${live && i <= S.step ? 'done' : ''}"></div>${node}` : node
   }).join('')
-  const hint = !hasCanary ? '진행 중인 카나리가 없다.'
-    : S.phase === 'awaiting' ? `다음 단계 ${S.steps[S.step + 1]?.w ?? 100}%는 승인을 기다린다. 오류율을 확인하고 승인한다.`
-    : S.phase === 'paused' ? '자동 진행이 멈춰 있다. 오류율이 기준을 넘으면 그래도 롤백한다.'
-    : S.phase === 'manual' ? '비율을 직접 바꿔 자동 진행이 멈췄다. 이후는 비율 바꾸기·전환·롤백으로 조절한다.'
-    : '다음 단계(100%)까지 최소 18분. 그 뒤 승인이 필요하다.'
-  $('nextHint').textContent = hint
+  $('next').textContent = !live ? '진행 중인 canary 없음'
+    : S.phase === 'wait' ? '100% 승인 대기'
+    : S.phase === 'pause' ? '멈춤'
+    : S.phase === 'manual' ? '수동'
+    : '다음 단계까지 18분'
 
-  $('cRate').textContent = hasCanary ? `${S.cRate.toFixed(2)}%` : '–'
-  $('sRate').textContent = `${S.sRate.toFixed(2)}%`
-  $('samples').textContent = hasCanary ? S.samples.toLocaleString() : '–'
-  const failing = hasCanary && S.cRate > S.sRate * 1.5 && S.cRate > 0.5
-  $('verdictPill').textContent = !hasCanary ? 'canary 없음' : failing ? '기준 초과' : '통과'
-  $('verdictPill').className = `pill ${!hasCanary ? 'idle' : failing ? 'bad' : 'ok'}`
-  $('verdict').className = `verdict ${!hasCanary ? 'wait' : failing ? 'bad' : ''}`
-  $('verdict').textContent = !hasCanary ? '비교할 canary가 없다.'
-    : failing ? `canary 오류율 ${S.cRate.toFixed(2)}%가 기준 ${(Math.max(S.sRate * 1.5, 0.5)).toFixed(2)}%를 넘었다. 다음 tick에서 자동 롤백한다.`
-    : `canary 오류율이 기준(stable의 1.5배, ${(S.sRate * 1.5).toFixed(2)}%)보다 낮다. 대기 시간이 지나면 다음 단계로 간다.`
-  drawChart()
+  $('cRate').textContent = live ? `${S.c.toFixed(2)}%` : '—'
+  $('sRate').textContent = `${S.s.toFixed(2)}%`
+  $('samples').textContent = live ? S.n.toLocaleString() : '—'
+  const bad = live && S.c > Math.max(S.s * 1.5, 0.5)
+  const v = $('verdict')
+  v.className = `verdict ${bad ? 'bad' : 'good'}`
+  v.innerHTML = !live ? '' : bad
+    ? `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 1 15 14H1Z" fill="currentColor"/><rect x="7.2" y="5.5" width="1.6" height="4.5" fill="var(--paper)"/><rect x="7.2" y="11" width="1.6" height="1.6" fill="var(--paper)"/></svg>기준 초과 <span class="soft">곧 자동 롤백</span>`
+    : `<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="m4.8 8.2 2.2 2.2 4.2-4.6" stroke="var(--paper)" stroke-width="1.8" fill="none"/></svg>정상`
+  chart()
 
-  const bands = []
-  if (S.tickAgoMin > 20) bands.push(['', `자동 진행 주체가 ${S.tickAgoMin}분째 돌지 않았다.`, 'CI의 kkanari-tick 워크플로가 멈췄는지 본다. 그동안 자동 롤백도 없다.'])
-  if (S.mirrorOff) bands.push(['bad', 'stable 미러가 stable과 다르다.', 'KVS를 읽지 못하면 방문자가 옛 버전을 받는다. 다음 tick이 맞추거나 kkanari doctor --fix로 맞춘다.'])
-  $('bands').innerHTML = bands.map(([c, b, how]) => `<div class="band ${c}" role="status"><div><b>${b}</b> <span class="how">${how}</span></div></div>`).join('')
+  const a = $('alert')
+  if (S.stuck) { a.hidden = false; a.className = 'alert'; a.innerHTML = `tick이 42분째 돌지 않았다 <span class="soft">자동 롤백도 멈춘 상태</span>` }
+  else a.hidden = true
 
-  $('timeline').innerHTML = S.history.map((h) => `<li><span class="t num">${h.t}</span><span class="mark ${h.mark}" aria-hidden="true"></span><div class="what">${h.what}<div class="who">${h.who}</div></div></li>`).join('')
-  $('releases').innerHTML = RELEASES.map(([id, roles, at, who]) => {
-    const live = id === S.stable ? ['stable'] : id === S.canary ? ['canary'] : id === S.previous ? ['prev'] : roles.filter((r) => r === 'preview')
-    return `<tr><td class="mono">${id}</td><td>${live.map((r) => `<span class="chip ${r}">${ROLE[r]}</span>`).join('') || '<span class="hint">–</span>'}</td><td class="num">${at}</td><td class="hint">${who}</td></tr>`
+  $('log').innerHTML = S.log.map(([t, what, bad]) => `<li><span class="t">${t}</span><span class="${bad ? 'bad' : ''}">${what.replace(/([0-9a-f]{7}|pr-\d+)/g, '<span class="hash">$1</span>')}</span></li>`).join('')
+  $('rels').innerHTML = RELS.map((id) => {
+    const role = id === S.stable ? ['s', 'stable'] : id === S.canary ? ['c', 'canary'] : id === S.previous ? ['', '직전'] : id.startsWith('pr-') ? ['', '미리 보기'] : ['', WHEN[id]]
+    return `<li><span class="hash">${id}</span><span class="role ${role[0]}">${role[1]}</span></li>`
   }).join('')
 
-  $('approveBtn').disabled = !(hasCanary && S.phase === 'awaiting')
-  $('promoteBtn').disabled = !hasCanary
-  $('rollbackBtn').disabled = !hasCanary
-  $('setBtn').disabled = !hasCanary
-  $('w').disabled = !hasCanary
-  $('pauseBtn').disabled = !hasCanary
-  $('pauseBtn').textContent = S.phase === 'paused' ? '재개' : '멈춤'
-  $('pinBtn').disabled = !hasCanary
+  $('approveBtn').disabled = !(live && S.phase === 'wait')
+  for (const id of ['setBtn', 'promoteBtn', 'rollbackBtn', 'pauseBtn', 'w']) $(id).disabled = !live
+  $('pauseBtn').textContent = S.phase === 'pause' ? '재개' : '멈춤'
+  $('pinBtn').hidden = !live
 }
 
-function confirmBox({ title, rows, note, danger, typed, run }) {
-  const slot = $('confirmSlot')
-  slot.innerHTML = `<div class="confirm" role="group" aria-labelledby="cf-h">
-    <h3 id="cf-h">${title}</h3>
-    <div class="diff">${rows.map(([k, a, b]) => `<span class="k">${k}</span><span class="mono">${a}</span><span class="arrow">→</span><span class="mono new">${b}</span>`).join('')}</div>
-    ${note ? `<p class="hint" style="margin:0">${note}</p>` : ''}
-    ${typed ? `<div class="typed"><label for="typedIn" class="hint">확인하려면 <b class="mono">${typed}</b>를 입력한다</label><input type="text" id="typedIn" autocomplete="off"></div>` : ''}
-    <div class="row"><button class="btn ${danger ? 'danger' : 'primary'}" id="cfGo" ${typed ? 'disabled' : ''}>실행</button><button class="btn" id="cfNo">취소</button></div>
-  </div>`
-  if (typed) $('typedIn').addEventListener('input', (e) => { $('cfGo').disabled = e.target.value.trim() !== typed })
-  $('cfNo').onclick = () => { slot.innerHTML = '' }
-  $('cfGo').onclick = () => { slot.innerHTML = ''; run(); render() }
-  $('cfGo').focus()
+function ask(change, run, { red, type } = {}) {
+  const box = $('confirm')
+  box.hidden = false; box.className = 'confirm'
+  box.innerHTML = `<span class="change">${change}</span>
+    ${type ? `<input id="typed" aria-label="${type} 입력" placeholder="${type}" autocomplete="off">` : ''}
+    <button class="btn ${red ? 'red' : 'fill'}" id="go" ${type ? 'disabled' : ''}>실행</button>
+    <button class="linky" id="no">취소</button>`
+  if (type) $('typed').oninput = (e) => ($('go').disabled = e.target.value.trim() !== type)
+  $('no').onclick = () => (box.hidden = true)
+  $('go').onclick = () => { box.hidden = true; run(); render() }
+  ;(type ? $('typed') : $('go')).focus()
 }
+const h = (id) => `<span class="hash">${id}</span>`
+const note = (what, bad) => S.log.unshift([stamp(), what, bad])
 
-const now = () => new Date().toTimeString().slice(0, 5)
-const log = (mark, what) => S.history.unshift({ t: now(), mark, what, who: 'ui · github:kim-dev' })
-
-$('w').addEventListener('input', (e) => { $('wOut').textContent = `${e.target.value}%` })
+$('w').oninput = (e) => ($('wOut').textContent = `${e.target.value}%`)
 $('setBtn').onclick = () => {
-  const to = Number($('w').value)
-  confirmBox({
-    title: '비율 바꾸기', rows: [['canary 비율', `${S.weight}%`, `${to}%`], ['자동 진행', '켜짐', '멈춤']],
-    note: '15초 안팎에 방문자에게 반영된다. 한 번 canary를 본 방문자는 비율을 올려도 계속 canary를 본다.',
-    run: () => { log('canary', `${S.weight}% → ${to}% (수동)`); S.weight = to; S.phase = 'manual'; toast(`비율을 ${to}%로 바꿨다`) },
-  })
+  const to = +$('w').value
+  ask(`canary <b>${S.weight}%</b> → <b>${to}%</b>`, () => { note(`${S.weight}% → ${to}%`); S.weight = to; S.phase = 'manual'; toast(`${to}%로 바꿨다`) })
 }
-$('approveBtn').onclick = () => confirmBox({
-  title: '승인: 다음 단계로', rows: [['canary 비율', `${S.weight}%`, '100% (전체 전환)'], ['stable', S.stable, S.canary]],
-  note: '마지막 단계라 승인하면 canary가 stable이 된다.',
-  run: () => { log('stable', `${S.canary}가 stable이 됐다 (승인)`); S.previous = S.stable; S.stable = S.canary; S.canary = null; S.phase = 'idle'; toast('전체 전환했다') },
-})
-$('promoteBtn').onclick = () => confirmBox({
-  title: '전체 전환', rows: [['stable', S.stable, S.canary], ['canary', S.canary, '없음']],
-  note: '남은 단계를 건너뛴다. 문제가 생기면 "직전 stable로 되돌리기"로 돌아간다.', typed: S.canary,
-  run: () => { log('stable', `${S.canary}가 stable이 됐다 (전체 전환)`); S.previous = S.stable; S.stable = S.canary; S.canary = null; S.phase = 'idle'; toast('전체 전환했다') },
-})
-$('rollbackBtn').onclick = () => confirmBox({
-  title: '롤백', rows: [['canary', `${S.canary} (${S.weight}%)`, '없음'], ['stable', S.stable, `${S.stable} (그대로)`]],
-  note: '12초 안팎에 모든 방문자가 stable을 받는다. 릴리스 폴더는 남아 열린 탭이 깨지지 않는다.', danger: true,
-  run: () => { log('bad', `${S.canary} 롤백 (수동)`); S.canary = null; S.phase = 'idle'; toast('롤백했다') },
-})
-$('revertBtn').onclick = () => confirmBox({
-  title: '직전 stable로 되돌리기', rows: [['stable', S.stable, S.previous], ...(S.canary ? [['canary', S.canary, '없음 (함께 중단)']] : [])],
-  note: '전체 전환한 뒤에 문제를 발견했을 때 쓴다. 다시 누르면 원래대로 돌아간다.', danger: true, typed: S.previous,
-  run: () => { log('stable', `stable을 ${S.stable}에서 ${S.previous}로 되돌렸다`); const p = S.stable; S.stable = S.previous; S.previous = p; S.canary = null; S.phase = 'idle'; toast('되돌렸다') },
-})
-$('pauseBtn').onclick = () => {
-  if (S.phase === 'paused') { S.phase = 'progressing'; log('canary', '자동 진행 재개'); toast('재개했다') }
-  else { S.phase = 'paused'; log('canary', '자동 진행 멈춤'); toast('멈췄다. 오류율이 기준을 넘으면 그래도 롤백한다') }
-  render()
-}
+$('approveBtn').onclick = () => ask(`${h(S.canary)}를 <b>100%</b>로`, () => { note(`${S.canary} 전환`); S.previous = S.stable; S.stable = S.canary; S.canary = null; toast('전환했다') })
+$('promoteBtn').onclick = () => ask(`stable ${h(S.stable)} → ${h(S.canary)}`, () => { note(`${S.canary} 전환`); S.previous = S.stable; S.stable = S.canary; S.canary = null; toast('전환했다') }, { type: S.canary })
+$('rollbackBtn').onclick = () => ask(`${h(S.canary)} 중단, 모두 ${h(S.stable)}`, () => { note(`${S.canary} 롤백`, true); S.canary = null; toast('롤백했다') }, { red: true })
+$('revertBtn').onclick = () => ask(`stable ${h(S.stable)} → ${h(S.previous)}`, () => { note(`${S.previous}로 되돌림`, true); const p = S.stable; S.stable = S.previous; S.previous = p; S.canary = null; toast('되돌렸다') }, { red: true, type: S.previous })
+$('pauseBtn').onclick = () => { S.phase = S.phase === 'pause' ? 'run' : 'pause'; note(S.phase === 'pause' ? '멈춤' : '재개'); render() }
 $('pinBtn').onclick = async () => {
   const link = `https://shop.example.com/?__canary=${S.canary}`
-  try { await navigator.clipboard.writeText(link); toast('링크를 복사했다. 이 링크로 연 브라우저만 canary를 본다') }
-  catch { toast(link) }
+  try { await navigator.clipboard.writeText(link); toast('복사했다') } catch { toast(link) }
 }
 
-// 폴링 흉내: 10초마다 값이 조금씩 변한다. 일정 시간 뒤 승인 대기로 넘어간다
-let ticks = 0
+let k = 0, since = Date.now()
+setInterval(() => { const s = Math.round((Date.now() - since) / 1000); $('ago').textContent = s < 5 ? '방금' : `${s}초 전` }, 1000)
 setInterval(() => {
+  since = Date.now()
   if (!S.canary) return
-  ticks++
-  S.cRate = Math.max(0.05, S.cRate + (Math.random() - 0.5) * 0.03)
-  S.samples += Math.floor(40 + Math.random() * 60)
-  S.series.push({ c: S.cRate, s: S.sRate + (Math.random() - 0.5) * 0.01 }); if (S.series.length > 60) S.series.shift()
-  if (ticks === 3 && S.phase === 'progressing') { S.phase = 'awaiting'; log('canary', '다음 단계 100%는 승인이 필요하다'); toast('승인 대기에 들어갔다') }
+  k++
+  S.c = Math.max(0.05, S.c + (Math.random() - 0.5) * 0.03); S.n += 40 + Math.floor(Math.random() * 60)
+  S.series.push({ c: S.c, s: S.s + (Math.random() - 0.5) * 0.01 }); S.series.shift()
+  if (k === 3 && S.phase === 'run') { S.phase = 'wait'; note('100% 승인 대기') }
   render()
 }, 10000)
-
-seed(); render()
+render()
 </script>
