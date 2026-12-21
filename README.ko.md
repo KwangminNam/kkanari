@@ -4,6 +4,12 @@
 
 > ⚠️ **아직 개발 중이다.** 정식 출시 전이고 **npm에 올라가 있지 않다.** 명령, 패키지 이름, 설정 항목이 바뀔 수 있다. 아직 운영 환경에 쓰지 않는다.
 
+<p align="center">
+  <img src="docs/media/kkanari-ui-demo.gif" width="320" alt="kkanari ui: canary를 10%에서 50%로 올리고, 일부러 넣은 오류로 자동 롤백되는 모습">
+  <br>
+  <sub>실제 AWS 테스트 계정에서 찍었다. <a href="docs/media/kkanari-ui-demo.mp4">MP4 (1080×1920)</a></sub>
+</p>
+
 정적 프론트엔드를 AWS에 카나리 배포하는 도구. 새 빌드를 방문자 5%에게 먼저 내보내고, 오류율을 보고, 전체로 넓히거나 되돌린다. 몇 초 안에 반영되고 재빌드도 캐시 무효화도 없다.
 
 S3, CloudFront, CloudFront Functions, CloudFront KeyValueStore만 쓴다. 띄워 둘 서버나 컨테이너가 없다.

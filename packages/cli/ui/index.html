@@ -51,6 +51,9 @@ h2 { font-size: 15px; font-weight: 700; margin: 0; }
 .buckets { display: grid; grid-template-columns: repeat(50, minmax(0, 1fr)); gap: 3px; margin-top: 18px; }
 .buckets b { aspect-ratio: 1 / 1.6; border-radius: 2px; background: var(--cell); transition: background .35s; }
 .buckets b.on { background: var(--canary); }
+/* 슬라이더로 고르는 중인 비율. 실행하기 전까지는 흐리게 */
+.buckets b.pre { background: var(--canary); opacity: .38; }
+.buckets b.drop { opacity: .38; }
 @media (max-width: 560px) { .buckets { grid-template-columns: repeat(25, minmax(0, 1fr)); } }
 
 .track { display: flex; align-items: center; margin-top: 22px; }
@@ -368,24 +371,32 @@ function ask(change, action, { red, type } = {}) {
     <button class="btn ${red ? 'red' : 'fill'}" id="go" ${type ? 'disabled' : ''}>실행</button>
     <button class="linky" id="no">취소</button>`
   if (type) $('typed').oninput = (e) => ($('go').disabled = e.target.value.trim() !== type)
-  $('no').onclick = () => { box.hidden = true; editing = false }
+  $('no').onclick = () => { box.hidden = true; editing = false; clearPreview() }
   $('go').onclick = async () => {
     $('go').disabled = true
     try {
       const r = await api('/api/action', action)
-      box.hidden = true; editing = false
+      box.hidden = true; editing = false; clearPreview()
       toast(r.noop ? '바뀐 것이 없다' : '반영했다. 모든 방문자에게는 1분 안팎')
       showInfo((r.notes || []).join(' '))
       await refresh()
     } catch (e) {
-      box.hidden = true; editing = false
+      box.hidden = true; editing = false; clearPreview()
       showError(e.message)
     }
   }
   ;(type ? $('typed') : $('go')).focus()
 }
 
-$('w').oninput = (e) => { editing = true; $('wOut').textContent = `${e.target.value}%` }
+function preview(to) {
+  const now = Math.round(S?.status?.canary ? S.status.weight : 0)
+  ;[...$('buckets').children].forEach((b, i) => {
+    b.classList.toggle('pre', i >= now && i < to)
+    b.classList.toggle('drop', i < now && i >= to)
+  })
+}
+function clearPreview() { for (const b of $('buckets').children) b.classList.remove('pre', 'drop') }
+$('w').oninput = (e) => { editing = true; $('wOut').textContent = `${e.target.value}%`; preview(+e.target.value) }
 $('setBtn').onclick = () => { const to = +$('w').value; ask(`canary <b>${S.status.weight}%</b> → <b>${to}%</b>`, { type: 'set', weight: to }) }
 $('approveBtn').onclick = () => ask(`${h(S.status.canary)} <b>${S.status.nextWeight}%</b>`, { type: 'approve' })
 $('promoteBtn').onclick = () => ask(`stable ${h(S.status.stable)} → ${h(S.status.canary)}`, { type: 'promote' }, { type: S.status.canary })

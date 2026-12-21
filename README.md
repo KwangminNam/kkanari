@@ -6,6 +6,12 @@
 >
 > CLI messages and most documentation are currently in Korean only. English output is planned.
 
+<p align="center">
+  <img src="docs/media/kkanari-ui-demo.gif" width="320" alt="kkanari ui: raising a canary from 10% to 50%, then an injected error triggers an automatic rollback">
+  <br>
+  <sub>Recorded on a real AWS test account. Subtitles in Korean. <a href="docs/media/kkanari-ui-demo.mp4">MP4 (1080×1920)</a></sub>
+</p>
+
 Canary deployments for static frontends on AWS. Ship a new build to 5% of visitors, watch the error rate, then roll forward or back — within about a minute, without rebuilding and without cache invalidation.
 
 kkanari uses only S3, CloudFront, CloudFront Functions and CloudFront KeyValueStore. There are no servers or containers to run.
