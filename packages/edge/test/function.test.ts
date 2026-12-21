@@ -173,6 +173,21 @@ describe('빌드된 viewer-request 함수', () => {
     const normal = (await handler(requestEvent('/cart'))) as any
     expect(normal.headers['x-canary-pinned']).toBeUndefined()
   })
+  it('G-13 빌드된 함수에서도 대상 지정이 동작하고, 대상 이름이 응답까지 전달된다', async () => {
+    const segments = { internal: { ip: ['203.0.113.0/24'] }, qa: { header: { name: 'x-qa', value: 'yes' } } }
+    const { handler } = load('viewer-request', stored(state({ weight: 0, segments: ['internal', 'qa'] })), { segments })
+    const req = (await handler(requestEvent('/'))) as any
+    expect(req.uri).toBe('/releases/c3d4e5f/index.html')
+    expect(req.headers['x-canary-segment'].value).toBe('internal')
+    const ev = requestEvent('/', { headers: { 'user-agent': { value: 'x' }, 'x-qa': { value: 'yes' } } })
+    ;(ev as any).viewer.ip = '198.51.100.1'
+    expect(((await handler(ev)) as any).headers['x-canary-segment'].value).toBe('qa')
+    // 요청자가 x-canary-segment를 넣어도 지운다
+    const forged = requestEvent('/', { headers: { 'x-canary-segment': { value: 'internal' } } })
+    ;(forged as any).viewer.ip = '198.51.100.1'
+    expect(((await handler(forged)) as any).headers['x-canary-segment']).toBeUndefined()
+
+  })
   it('S-17 강제 지정 해제', async () => {
     const { handler } = load('viewer-request', stored(state()))
     const res = (await handler(requestEvent('/', { querystring: { __canary: { value: 'off' } } }))) as any
@@ -243,7 +258,7 @@ describe('빌드된 viewer-response 함수', () => {
     const { handler } = load('viewer-response', { throws: true })
     const res = handler(responseEvent('/favicon.ico')) as any
     expect(res.headers['cache-control'].value).toBe('no-cache')
-    expect(res.headers['x-canary-proto'].value).toBe('1')
+    expect(res.headers['x-canary-proto'].value).toBe('2')
     expect(res.cookies.__cv.value).toMatch(/^d[0-9a-f]{21}$/)
     expect(res.headers['x-canary-release']).toBeUndefined()
   })
@@ -262,6 +277,14 @@ describe('빌드된 viewer-response 함수', () => {
     expect(res.cookies.__cv).toBeDefined()
   })
 
+  it('G-13 대상으로 정해진 응답이면 Server-Timing에 canary-segment를 더한다', () => {
+    const { handler } = load('viewer-response', { throws: true })
+    const event = responseEvent('/releases/c3d4e5f/index.html')
+    event.request.headers['x-canary-release'] = { value: 'c3d4e5f' }
+    event.request.headers['x-canary-channel'] = { value: 'canary' }
+    event.request.headers['x-canary-segment'] = { value: 'internal' }
+    expect((handler(event) as any).headers['server-timing'].value).toContain('canary-segment;desc="internal"')
+  })
   it('P-04 강제 지정이면 Server-Timing에 canary-pinned를 더한다', () => {
     const { handler } = load('viewer-response', { throws: true })
     const event = responseEvent('/releases/c3d4e5f/index.html')

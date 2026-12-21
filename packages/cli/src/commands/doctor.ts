@@ -160,7 +160,22 @@ const OPTION_FIELDS = [
   'cookie',
   'maxAgeDays',
   'stableUserAgents',
+  'segments',
 ] as const
+
+/** 키 순서와 상관없이 비교한다. Terraform의 jsonencode는 객체 키를 알파벳순으로 내보낸다 */
+export function canonical(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>
+    return `{${Object.keys(o)
+      .filter((k) => o[k] !== undefined && o[k] !== null)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(v)
+}
 
 /** 쿠키 전달 설정이 방문자 쿠키를 캐시 키에 넣는지 */
 function cookieInKey(behavior: string | undefined, names: string[], cookie: string): boolean {
@@ -250,7 +265,7 @@ export function inspectDistribution(input: InspectInput): Finding[] {
         fix: options.proto < expected.proto ? 'IaC 모듈을 올리거나 `kkanari attach --prepare`로 함수를 다시 게시한다' : 'CLI(@kkanari/cli)를 올린다',
       })
     }
-    const differing = OPTION_FIELDS.filter((f) => JSON.stringify(options[f]) !== JSON.stringify(expected[f]))
+    const differing = OPTION_FIELDS.filter((f) => canonical(options[f]) !== canonical(expected[f]))
     if (differing.length) {
       findings.push({
         id: `${id}.options`,

@@ -5,12 +5,14 @@ import {
   buildQuery,
   deriveVisitorId,
   isReleaseId,
+  parseCidr,
+  parseIp,
   parseState,
   respond,
   route,
   serializeState,
 } from '../src/route.js'
-import type { RouteResult } from '../src/types.js'
+import type { ChannelState, RouteInput, RouteResult } from '../src/types.js'
 import { deps, input, options, state } from './helpers.js'
 
 /** 항상 stable이 나오는 상태 */
@@ -397,7 +399,7 @@ describe('viewer-response', () => {
   })
   it('릴리스 폴더의 자산을 직접 요청한 응답은 건드리지 않는다', () => {
     const r = respond({ ...base, uri: '/releases/c3d4e5f/assets/main.js' }, opts, deps)
-    expect(r).toEqual({ rewritten: false, cookie: null, cacheControl: null, release: null, channel: null, pinned: false })
+    expect(r).toEqual({ rewritten: false, cookie: null, cacheControl: null, release: null, channel: null, pinned: false, segment: null })
   })
   it('P-04 강제 지정으로 나간 응답인지 알려 준다', () => {
     const hit = { ...base, uri: '/releases/c3d4e5f/index.html', release: 'c3d4e5f', channel: 'canary' }
@@ -437,3 +439,103 @@ describe('buildQuery', () => {
     expect(buildQuery(undefined, '__canary')).toBe('')
   })
 })
+
+describe('대상 지정 (G)', () => {
+  const opts = options({
+    segments: {
+      internal: { ip: ['203.0.113.0/24', '2001:db8:aa::/48'] },
+      'app-old': { userAgent: 'MyApp/[0-5]\\.' },
+      qa: { header: { name: 'X-QA', value: 'yes' }, cookie: { name: 'qa', value: '1' } },
+    },
+  })
+  const office = { ip: '203.0.113.50' }
+  const outside = { ip: '198.51.100.9', cookies: { __cv: 'visitor-0001' } }
+  const go = (st: ChannelState, patch: Partial<RouteInput>) => rewritten(route(input('/', patch), st, opts, deps))
+
+  it('G-01 켜진 대상은 비율 0이어도 canary', () => {
+    const st = state({ weight: 0, segments: ['internal'] })
+    expect(go(st, office)).toMatchObject({ release: 'c3d4e5f', channel: 'canary', segment: 'internal', bucket: null })
+    expect(go(st, outside)).toMatchObject({ release: 'a1b2c3d', channel: 'stable', segment: null })
+  })
+  it('G-02 켜진 대상 밖은 지금처럼 버킷으로 나눈다', () => {
+    const st = state({ weight: 100, segments: ['internal'] })
+    expect(go(st, outside)).toMatchObject({ channel: 'canary', segment: null })
+    expect(go(st, outside).bucket).not.toBeNull()
+  })
+  it('G-03 canary가 없으면 켜진 대상은 의미가 없다', () => {
+    expect(go(state({ canary: null, weight: 0, segments: ['internal'] }), office)).toMatchObject({ channel: 'stable', segment: null })
+  })
+  it('G-04 IPv4·IPv6 CIDR 경계', () => {
+    const st = state({ weight: 0, segments: ['internal'] })
+    for (const [ip, hit] of [
+      ['203.0.113.0', true],
+      ['203.0.113.255', true],
+      ['203.0.114.0', false],
+      ['203.0.112.255', false],
+      ['::ffff:203.0.113.7', true],
+      ['2001:db8:aa:1::5', true],
+      ['2001:db8:ab::1', false],
+      ['2001:0db8:00aa:ffff:ffff:ffff:ffff:ffff', true],
+      ['not-an-ip', false],
+      ['', false],
+    ] as const) {
+      expect(go(st, { ip }).segment, ip).toBe(hit ? 'internal' : null)
+    }
+  })
+  it('G-05 User-Agent 정규식, 헤더, 쿠키 조건 (하나만 맞아도 된다)', () => {
+    const st = state({ weight: 0, segments: ['app-old', 'qa'] })
+    expect(go(st, { ...outside, userAgent: 'MyApp/5.2 (iOS)' }).segment).toBe('app-old')
+    expect(go(st, { ...outside, userAgent: 'MyApp/6.0 (iOS)' }).segment).toBeNull()
+    expect(go(st, { ...outside, headers: { 'x-qa': 'yes' } }).segment).toBe('qa')
+    expect(go(st, { ...outside, headers: { 'x-qa': 'no' } }).segment).toBeNull()
+    expect(go(st, { ...outside, cookies: { qa: '1' } }).segment).toBe('qa')
+  })
+  it('G-06 고정 대상은 카나리와 상관없이 그 릴리스. 켜진 대상보다 먼저', () => {
+    const st = state({ weight: 50, segments: ['app-old'], fixed: { 'app-old': '0ldre1ease' } })
+    expect(go(st, { ...outside, userAgent: 'MyApp/5.2' })).toMatchObject({
+      release: '0ldre1ease',
+      channel: 'fixed',
+      segment: 'app-old',
+      uri: '/releases/0ldre1ease/index.html',
+    })
+    expect(go(state({ canary: null, weight: 0, fixed: { 'app-old': 'a1b2c3d' } }), { userAgent: 'MyApp/5.2' })).toMatchObject({
+      channel: 'stable',
+      segment: 'app-old',
+    })
+  })
+  it('G-07 개인 고정이 가장 먼저다', () => {
+    const st = state({ weight: 0, segments: ['internal'], fixed: { internal: '0ldre1ease' } })
+    expect(go(st, { ...office, cookies: { __cv_pin: 'a1b2c3d' } })).toMatchObject({ release: 'a1b2c3d', pinned: true, segment: null })
+  })
+  it('G-08 항상 stable인 경로·봇은 켜진 대상이어도 stable', () => {
+    const st = state({ weight: 0, segments: ['internal'] })
+    expect(rewritten(route(input('/robots.txt', office), st, opts, deps)).channel).toBe('stable')
+    expect(go(st, { ...office, userAgent: 'Googlebot/2.1' }).channel).toBe('stable')
+  })
+  it('G-09 정의에 없는 대상 이름이 KVS에 있으면 무시한다', () => {
+    expect(go(state({ weight: 0, segments: ['ghost'], fixed: { ghost: '0ldre1ease' } }), office)).toMatchObject({ channel: 'stable' })
+  })
+  it('G-10 KVS 값: 대상이 없으면 예전 모양 그대로, 있으면 g·f', () => {
+    expect(JSON.parse(serializeState(state()))).not.toHaveProperty('g')
+    const st = state({ segments: ['internal'], fixed: { 'app-old': '0ldre1ease' } })
+    const raw = JSON.parse(serializeState(st))
+    expect(raw).toMatchObject({ g: ['internal'], f: { 'app-old': '0ldre1ease' } })
+    expect(parseState(raw)).toEqual(st)
+    // 이상한 값은 버린다
+    expect(parseState({ ...raw, g: ['../x', 'ok', 'ok'], f: { 'Bad Name': 'a1b2c3d', good: '<x>' } })).toMatchObject({ segments: ['ok'], fixed: {} })
+  })
+  it('G-11 parseIp·parseCidr', () => {
+    expect(parseIp('::')).toEqual([0, 0, 0, 0, 0, 0, 0, 0])
+    expect(parseIp('1.2.3.4')).toEqual([0, 0, 0, 0, 0, 0xffff, 0x0102, 0x0304])
+    expect(parseIp('fe80::1%en0')).toEqual([0xfe80, 0, 0, 0, 0, 0, 0, 1])
+    for (const bad of ['1.2.3', '1.2.3.256', '1::2::3', '12345::', '1:2:3:4:5:6:7:8:9']) expect(parseIp(bad), bad).toBeNull()
+    expect(parseCidr('10.0.0.0/33')).toBeNull()
+    expect(parseCidr('10.0.0.0/8')).toMatchObject({ bits: 104 })
+    expect(parseCidr('2001:db8::/129')).toBeNull()
+  })
+  it('G-12 응답 헤더로 대상 이름을 알려 준다', () => {
+    const r = respond({ ...input('/'), uri: '/releases/c3d4e5f/index.html', release: 'c3d4e5f', channel: 'canary', segment: 'internal' }, opts, deps)
+    expect(r.segment).toBe('internal')
+  })
+})
+

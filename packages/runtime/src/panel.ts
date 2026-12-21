@@ -7,7 +7,7 @@
  *   import { mountPanel } from '@kkanari/runtime/panel'
  *   if (shouldShowPanel()) mountPanel()
  */
-import { getChannel, release as buildRelease, type Channel } from './index.js'
+import { getChannel, getSegment, release as buildRelease, type Channel } from './index.js'
 import { PANEL_KEY, shouldShowPanel } from './panel-gate.js'
 import { serverTiming } from './timing.js'
 
@@ -36,6 +36,8 @@ export interface PanelView {
   channel: Channel | null
   release: string
   pinned: boolean
+  /** 대상 지정으로 정해졌으면 그 이름 */
+  segment: string | null
   /** 채널을 모를 때 이유 */
   unknown: 'restored' | 'no-header' | null
   /** 방금 canary 고정을 눌렀는데 canary가 없었다 */
@@ -49,12 +51,14 @@ export function readView(env: {
   pinned: boolean
   navigationType: string | null
   want: string | null
+  segment?: string | null
 }): PanelView {
   const unknown = env.channel ? null : env.navigationType === 'back_forward' ? 'restored' : 'no-header'
   return {
     channel: env.channel,
     release: env.timingRelease || env.buildRelease,
     pinned: env.channel ? env.pinned : false,
+    segment: env.channel ? (env.segment ?? null) : null,
     unknown,
     noCanary: env.want === 'canary' && env.channel !== null && env.channel !== 'canary',
   }
@@ -104,6 +108,7 @@ button:focus-visible { outline: 2px solid #f5c400; outline-offset: 2px; }
 [data-ch="stable"] .dot { background: #c9ced3; }
 [data-ch="preview"] .dot { background: #7fb2ff; }
 [data-ch="fallback"] .dot { background: #ff7a6b; }
+[data-ch="fixed"] .dot { background: #b48cff; }
 .id { font: 500 12px/1 ui-monospace, "SF Mono", Menlo, monospace; color: #969da4; }
 .pin { width: 10px; height: 10px; flex: none; }
 .card { position: absolute; bottom: 42px; right: 0; width: 248px; padding: 14px; border-radius: 12px; background: #16191c; box-shadow: 0 0 0 1px #2a3036, 0 12px 32px rgba(0,0,0,.45); }
@@ -143,6 +148,7 @@ export function renderPanel(view: PanelView): string {
   if (view.noCanary) notes.push('<p class="note warn">지금 canary가 없다</p>')
   if (view.unknown === 'restored') notes.push('<p class="note">뒤로 가기로 복원된 화면이다. 새로고침하면 보인다</p>')
   if (view.unknown === 'no-header') notes.push('<p class="note">엣지 응답 헤더가 없다. 로컬 개발이거나 엣지 함수가 옛 버전이다</p>')
+  if (view.segment && !view.pinned) notes.push(`<p class="note">대상 지정: ${escape(view.segment)}</p>`)
   if (view.pinned) notes.push(`<p class="note">이 브라우저, 이 도메인만 ${escape(label)}로 고정됐다</p>`)
   return `<style>${CSS}</style>
 <div class="card" hidden role="dialog" aria-label="kkanari">
@@ -169,6 +175,7 @@ export function mountPanel(options: PanelOptions = {}): HTMLElement | null {
     pinned: serverTiming('canary-pinned') === '1',
     navigationType: navigationType(),
     want: takeWant(),
+    segment: getSegment(),
   })
 
   const host = document.createElement(TAG)

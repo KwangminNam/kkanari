@@ -35,6 +35,8 @@ const HELP = `kkanari — 정적 프론트엔드 카나리 배포
   rollback [--reason <사유>]   canary 중단, 모두 stable로
   revert [--reason <사유>]     stable을 직전 stable로 되돌린다 (promote 뒤에 문제를 발견했을 때)
   pause / resume      자동 진행 멈춤 / 재개
+  segment on|off <대상>        진행 중인 canary에 대상(설정의 segments)을 켜거나 끈다
+  fix <대상> <릴리스> / unfix <대상>   대상을 특정 릴리스에 고정 / 해제 (카나리와 상관없이 유지)
 
 자동 진행
   tick                스케줄러용. 지표를 보고 한 단계 진행하거나 롤백
@@ -250,6 +252,19 @@ async function main(argv: string[]): Promise<number> {
       revert: action({ type: 'revert', ...(typeof flags.reason === 'string' ? { reason: flags.reason } : {}) }),
       pause: action({ type: 'pause', ...(typeof flags.reason === 'string' ? { reason: flags.reason } : {}) }),
       resume: action({ type: 'resume' }),
+      segment: async () => {
+        const on = rest[0] === 'on' ? true : rest[0] === 'off' ? false : null
+        if (on === null || !rest[1]) return fail(2, '사용법: kkanari segment on|off <대상>')
+        return action({ type: 'segment', name: rest[1], on })()
+      },
+      fix: async () => {
+        if (!rest[0] || !rest[1]) return fail(2, '사용법: kkanari fix <대상> <릴리스>')
+        return action({ type: 'fix', segment: rest[0], release: rest[1] })()
+      },
+      unfix: async () => {
+        if (!rest[0]) return fail(2, '사용법: kkanari unfix <대상>')
+        return action({ type: 'unfix', segment: rest[0] })()
+      },
       preview: async () => {
         if (rest[0] !== 'rm' || !rest[1]) return fail(2, '사용법: kkanari preview rm <id>  (추가는 kkanari deploy --preview)')
         return action({ type: 'preview-remove', release: rest[1] })()

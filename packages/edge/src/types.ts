@@ -13,6 +13,24 @@ export interface ChannelState {
   salt: string
   /** `?__canary=<id>`로 미리 볼 수 있게 허용한 릴리스 (stable·canary 외) */
   previews: string[]
+  /** 지금 켜진 대상 이름. 맞는 방문자는 비율과 상관없이 canary를 받는다. canary가 없으면 무시 */
+  segments: string[]
+  /** 대상 → 릴리스. 맞는 방문자는 항상 그 릴리스를 받는다 (옛 앱 웹뷰 등). 카나리와 상관없이 유지된다 */
+  fixed: Record<string, string>
+}
+
+/**
+ * 대상 정의. 조건 중 하나라도 맞으면 그 대상이다.
+ * 접근 제어가 아니다. 헤더·쿠키는 누구나 붙일 수 있다.
+ */
+export interface SegmentRule {
+  /** CIDR 목록. IPv4·IPv6. 예: '203.0.113.0/24' */
+  ip?: string[]
+  /** User-Agent 정규식 (대소문자 무시) */
+  userAgent?: string
+  /** 요청 헤더 값이 정확히 같을 때. 이름은 소문자 */
+  header?: { name: string; value: string }
+  cookie?: { name: string; value: string }
 }
 
 /** 함수 코드에 박히는 옵션. IaC(또는 attach)가 정한다 */
@@ -36,6 +54,8 @@ export interface EdgeOptions {
   secret: string
   /** 항상 stable로 보낼 User-Agent 부분 문자열(소문자) */
   stableUserAgents: string[]
+  /** 대상 정의. 없으면 대상 지정을 쓰지 않는다 */
+  segments?: Record<string, SegmentRule>
 }
 
 export interface RouteInput {
@@ -46,9 +66,12 @@ export interface RouteInput {
   ip: string
   userAgent: string
   acceptLanguage: string
+  /** 요청 헤더(이름 소문자). 대상의 header 조건에만 쓴다 */
+  headers?: Record<string, string | undefined>
 }
 
-export type Channel = 'stable' | 'canary' | 'preview' | 'fallback'
+/** fixed: 대상 고정으로 stable·canary가 아닌 릴리스를 받았다 */
+export type Channel = 'stable' | 'canary' | 'preview' | 'fallback' | 'fixed'
 
 export type RouteResult =
   /** 릴리스 폴더의 자산을 직접 요청함. 그대로 통과 */
@@ -66,6 +89,8 @@ export type RouteResult =
       pinned: boolean
       /** 버킷 계산을 했으면 0~9999 */
       bucket: number | null
+      /** 대상(켜진 대상 또는 고정 대상)으로 정해졌으면 그 이름 */
+      segment: string | null
     }
 
 /** 런타임마다 구현이 다른 것 (CloudFront: require('crypto'), Node: node:crypto) */
@@ -86,6 +111,7 @@ export interface ResponseInput {
   channel: string | undefined
   /** 강제 지정 쿠키로 정해졌으면 '1' */
   pinned?: string | undefined
+  segment?: string | undefined
 }
 
 export interface ResponseResult {
@@ -98,4 +124,5 @@ export interface ResponseResult {
   channel: string | null
   /** 강제 지정 쿠키로 정해졌는지. 쿠키가 HttpOnly라 앱 JS가 직접 볼 수 없어 헤더로 알려 준다 */
   pinned: boolean
+  segment: string | null
 }

@@ -203,6 +203,7 @@ next     25%
 |---|---|
 | 내 브라우저에서 새 버전 보기 | `https://<주소>/?__canary=canary` (stable은 `=stable`, 해제는 `=off`, 특정 릴리스는 `=<ID>`) |
 | 비율 바꾸기 | `npx kkanari set 50` |
+| 사내(IP 대역 등)에 먼저 내보내기 | 설정에 `segments`와 `{ segments: ['internal'], pause: '1d' }` 단계 ([대상 지정 배포](docs/operations.md#대상-지정-배포-링-배포)) |
 | 모두에게 내보내기 | `npx kkanari promote` |
 | 카나리 중단 | `npx kkanari rollback` |
 | 전환한 뒤 문제를 발견해 되돌리기 | `npx kkanari revert` |

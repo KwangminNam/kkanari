@@ -1,4 +1,4 @@
-import { isReleaseId, type ChannelState } from '@kkanari/edge'
+import { isReleaseId, isSegmentName, serializeState, type ChannelState } from '@kkanari/edge'
 import { isValidWeight, type ResolvedConfig } from './config.js'
 
 export type Phase = 'idle' | 'progressing' | 'awaiting-approval' | 'paused'
@@ -49,6 +49,11 @@ export type Action =
   | { type: 'resume' }
   | { type: 'preview-add'; release: string }
   | { type: 'preview-remove'; release: string }
+  /** 진행 중인 canary에 대상을 켜거나 끈다 (단계와 따로) */
+  | { type: 'segment'; name: string; on: boolean }
+  /** 대상을 특정 릴리스에 고정한다. 카나리와 상관없이 유지된다 */
+  | { type: 'fix'; segment: string; release: string }
+  | { type: 'unfix'; segment: string }
   // 아래는 tick 전용
   /** unguarded: 오류율을 보지 않고 시간만으로 올린다 (guard 없음) */
   | { type: 'advance'; toStep: number; unguarded?: boolean }
@@ -57,7 +62,10 @@ export type Action =
 
 export type NotifyEvent =
   | { type: 'deployed'; release: string; weight: number; stable: string | null }
-  | { type: 'weight-changed'; release: string; from: number; to: number; auto: boolean; unguarded?: boolean }
+  | { type: 'weight-changed'; release: string; from: number; to: number; auto: boolean; unguarded?: boolean; segments?: string[] }
+  | { type: 'segment-changed'; release: string; segment: string; on: boolean }
+  /** release가 null이면 고정 해제 */
+  | { type: 'fixed'; segment: string; release: string | null }
   | { type: 'awaiting-approval'; release: string; nextWeight: number }
   | { type: 'promoted'; release: string; previous: string | null; unguarded?: boolean }
   | { type: 'rolled-back'; release: string; reason: string; auto: boolean }
@@ -97,6 +105,8 @@ export interface ActionContext {
 }
 
 export const MAX_PREVIEWS = 10
+/** CloudFront KeyValueStore 값 한도 */
+export const KVS_VALUE_LIMIT = 1024
 const HISTORY_LIMIT = 100
 /** 지표 조회가 이 횟수만큼 연속 실패하면 알린다 */
 export const GUARD_FAILURE_ALERT = 3
@@ -197,6 +207,12 @@ export function applyAction(
     } = {},
   ): Outcome => {
     const changed = next !== null && (channel === null || !sameChannel(channel, next))
+    if (changed) {
+      const size = Buffer.byteLength(serializeState(next!))
+      if (size > KVS_VALUE_LIMIT) {
+        return invalid(`KVS 값이 ${size}B로 한도 ${KVS_VALUE_LIMIT}B를 넘는다. 미리 보기(preview rm)나 대상 고정(unfix)을 정리한다`)
+      }
+    }
     let r = nextRollout
     // 방금까지 트래픽을 받다가 이제 안 받는 릴리스를 남긴다. prune이 최근 N일 안에 쓰인 릴리스를 지키는 근거다.
     // 열린 탭은 며칠 동안 그 릴리스의 조각을 요청한다 (rollback은 canary를 이미 기록한다)
@@ -243,6 +259,8 @@ export function applyAction(
       weight: 0,
       salt: channel?.salt ?? release,
       previews: (channel?.previews ?? []).filter((p) => p !== release),
+      segments: [],
+      fixed: channel?.fixed ?? {},
     }
     // 진행 중이던 다른 canary를 버리면 rollback처럼 알린다 (promote <id>)
     const dropped = channel?.canary && channel.canary !== release ? channel.canary : null
@@ -293,6 +311,8 @@ export function applyAction(
         weight,
         salt: action.release,
         previews: channel.previews.filter((p) => p !== action.release),
+        segments: usingSteps && !waiting ? [...first!.segments] : [],
+        fixed: channel.fixed ?? {},
       }
       const events: NotifyEvent[] = []
       // --replace로 진행 중이던 canary를 버리면 알린다
@@ -346,7 +366,7 @@ export function applyAction(
       if (!step) return invalid(`단계 ${action.toStep}가 없다`)
       if (step.weight >= 100) return promoted(channel.canary, '마지막 단계 도달', action.unguarded === true)
       return done(
-        { ...channel, weight: step.weight },
+        { ...channel, weight: step.weight, segments: [...step.segments] },
         { ...rollout, phase: 'progressing', resumePhase: null, step: action.toStep, stepStartedAt: at },
         {
           events: [
@@ -357,10 +377,11 @@ export function applyAction(
               to: step.weight,
               auto: true,
               ...(action.unguarded ? { unguarded: true } : {}),
+              ...addedSegments(channel, step.segments),
             },
           ],
           requires: [channel.canary, channel.stable],
-          history: { release: channel.canary, weight: step.weight },
+          history: { release: channel.canary, weight: step.weight, ...segmentReason(channel, step.segments) },
         },
       )
     }
@@ -386,12 +407,14 @@ export function applyAction(
       if (!step) return conflict('다음 단계가 설정에 없다 (rollout.steps가 바뀌었나?)')
       if (step.weight >= 100) return promoted(channel.canary, '승인')
       return done(
-        { ...channel, weight: step.weight },
+        { ...channel, weight: step.weight, segments: [...step.segments] },
         { ...rollout, phase: 'progressing', step: toStep, stepStartedAt: at },
         {
-          events: [{ type: 'weight-changed', release: channel.canary, from: channel.weight, to: step.weight, auto: false }],
+          events: [
+            { type: 'weight-changed', release: channel.canary, from: channel.weight, to: step.weight, auto: false, ...addedSegments(channel, step.segments) },
+          ],
           requires: [channel.canary, channel.stable],
-          history: { release: channel.canary, weight: step.weight },
+          history: { release: channel.canary, weight: step.weight, ...segmentReason(channel, step.segments) },
         },
       )
     }
@@ -411,7 +434,7 @@ export function applyAction(
     case 'rollback': {
       if (!channel?.canary) return done(null, rollout, { noop: true, notes: ['canary가 없다. 바꾼 것이 없다'] })
       return done(
-        { ...channel, canary: null, weight: 0 },
+        { ...channel, canary: null, weight: 0, segments: [] },
         idleFields(rollout),
         {
           events: [{ type: 'rolled-back', release: channel.canary, reason: action.reason, auto: action.auto === true }],
@@ -433,7 +456,7 @@ export function applyAction(
       }
       events.push({ type: 'reverted', release: target, from })
       return done(
-        { ...channel, stable: target, canary: null, weight: 0, previews: channel.previews.filter((p) => p !== target) },
+        { ...channel, stable: target, canary: null, weight: 0, segments: [], previews: channel.previews.filter((p) => p !== target) },
         { ...idleFields(rollout), previousStable: from },
         { events, requires: [target], history: { release: target, weight: 100, ...(action.reason ? { reason: action.reason } : {}) } },
       )
@@ -491,6 +514,61 @@ export function applyAction(
       )
     }
 
+    case 'segment': {
+      if (!isSegmentName(action.name) || !(action.name in ctx.config.segments)) {
+        return invalid(`설정의 segments에 없는 대상이다: ${action.name}`)
+      }
+      if (!channel?.canary) return conflict('canary가 없다. 대상은 진행 중인 canary에만 켠다')
+      const has = (channel.segments ?? []).includes(action.name)
+      if (has === action.on) return done(null, rollout, { noop: true, notes: [`${action.name}는 이미 ${action.on ? '켜져' : '꺼져'} 있다`] })
+      const segments = action.on ? [...(channel.segments ?? []), action.name] : (channel.segments ?? []).filter((s) => s !== action.name)
+      const notes: string[] = []
+      if (rollout.step !== null && ctx.config.rollout.steps.length) notes.push('자동 진행을 멈췄다. 이후 단계는 수동으로 조절한다')
+      return done(
+        { ...channel, segments },
+        { ...rollout, step: null },
+        {
+          events: [{ type: 'segment-changed', release: channel.canary, segment: action.name, on: action.on }],
+          requires: [channel.canary, channel.stable],
+          notes,
+          history: { release: channel.canary, weight: channel.weight, reason: `대상 ${action.name} ${action.on ? '켬' : '끔'}` },
+        },
+      )
+    }
+
+    case 'fix': {
+      if (!isSegmentName(action.segment) || !(action.segment in ctx.config.segments)) {
+        return invalid(`설정의 segments에 없는 대상이다: ${action.segment}`)
+      }
+      if (!isReleaseId(action.release)) return invalid(`릴리스 ID '${action.release}'는 쓸 수 없다`)
+      if (!channel) return conflict('stable이 아직 없다. 먼저 deploy한다')
+      if ((channel.fixed ?? {})[action.segment] === action.release) return done(null, rollout, { noop: true })
+      return done(
+        { ...channel, fixed: { ...(channel.fixed ?? {}), [action.segment]: action.release } },
+        rollout,
+        {
+          events: [{ type: 'fixed', segment: action.segment, release: action.release }],
+          requires: [action.release],
+          history: { release: action.release, weight: 0, reason: `대상 ${action.segment} 고정` },
+        },
+      )
+    }
+
+    case 'unfix': {
+      if (!channel || !(action.segment in (channel.fixed ?? {}))) return done(null, rollout, { noop: true, notes: [`${action.segment}는 고정돼 있지 않다`] })
+      const release = channel.fixed[action.segment]!
+      const fixed = { ...channel.fixed }
+      delete fixed[action.segment]
+      return done(
+        { ...channel, fixed },
+        rollout,
+        {
+          events: [{ type: 'fixed', segment: action.segment, release: null }],
+          history: { release, weight: 0, reason: `대상 ${action.segment} 고정 해제` },
+        },
+      )
+    }
+
     case 'guard-status': {
       if (action.available) {
         const failures = rollout.guardFailures
@@ -533,6 +611,19 @@ function sameChannel(a: ChannelState, b: ChannelState): boolean {
     a.weight === b.weight &&
     a.salt === b.salt &&
     a.previews.length === b.previews.length &&
-    a.previews.every((p, i) => p === b.previews[i])
+    a.previews.every((p, i) => p === b.previews[i]) &&
+    JSON.stringify(a.segments ?? []) === JSON.stringify(b.segments ?? []) &&
+    JSON.stringify(a.fixed ?? {}) === JSON.stringify(b.fixed ?? {})
   )
+}
+
+/** 이번 단계에서 새로 켠 대상 (알림용) */
+function addedSegments(channel: ChannelState, next: string[]): { segments?: string[] } {
+  const added = next.filter((s) => !(channel.segments ?? []).includes(s))
+  return added.length ? { segments: added } : {}
+}
+
+function segmentReason(channel: ChannelState, next: string[]): { reason?: string } {
+  const added = next.filter((s) => !(channel.segments ?? []).includes(s))
+  return added.length ? { reason: `대상 ${added.join(', ')} 켬` } : {}
 }

@@ -33,6 +33,12 @@ export interface Status {
   canary: string | null
   weight: number
   previews: string[]
+  /** 켜진 대상 (canary가 있을 때만 의미가 있다) */
+  segments: string[]
+  /** 대상 → 고정된 릴리스 */
+  fixed: Record<string, string>
+  /** 다음 단계에서 새로 켜질 대상 */
+  nextSegments: string[]
   phase: Phase
   step: number | null
   totalSteps: number
@@ -62,6 +68,9 @@ export function buildStatus(
     canary: channel?.canary ?? null,
     weight: channel?.weight ?? 0,
     previews: channel?.previews ?? [],
+    segments: channel?.canary ? (channel.segments ?? []) : [],
+    fixed: channel?.fixed ?? {},
+    nextSegments: channel?.canary && next ? next.segments.filter((s) => !(channel.segments ?? []).includes(s)) : [],
     phase: rollout.phase,
     step: rollout.step,
     totalSteps: steps.length,

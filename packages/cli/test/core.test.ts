@@ -10,8 +10,8 @@ const NOW = new Date('2026-12-20T01:00:00.000Z')
 const config = resolveConfig()
 const ctx = { config, now: NOW, actor: 'tester' }
 
-const idle: ChannelState = { stable: STABLE, canary: null, weight: 0, salt: STABLE, previews: [] }
-const at = (weight: number): ChannelState => ({ stable: STABLE, canary: CANARY, weight, salt: CANARY, previews: [] })
+const idle: ChannelState = { stable: STABLE, canary: null, weight: 0, salt: STABLE, previews: [], segments: [], fixed: {} }
+const at = (weight: number): ChannelState => ({ stable: STABLE, canary: CANARY, weight, salt: CANARY, previews: [], segments: [], fixed: {} })
 const progressing = (step: number | null, patch: Partial<RolloutState> = {}): RolloutState => ({
   ...emptyRollout(),
   canary: CANARY,
@@ -159,7 +159,7 @@ describe('상태 전이 applyAction', () => {
   })
   it('O-07 promote는 세 값을 한 번에 바꾸고 직전 stable을 기억한다', () => {
     const out = apply(at(25), progressing(1), { type: 'promote' })
-    expect(out.channel).toEqual({ stable: CANARY, canary: null, weight: 0, salt: CANARY, previews: [] })
+    expect(out.channel).toEqual({ stable: CANARY, canary: null, weight: 0, salt: CANARY, previews: [], segments: [], fixed: {} })
     expect(out.rollout).toMatchObject({ phase: 'idle', canary: null, previousStable: STABLE })
     expect(out.stableChangedTo).toBe(CANARY)
     expect(out.requiresReleases).toEqual([CANARY])

@@ -11,8 +11,8 @@ import { status, tick, watch } from '../src/commands/tick.js'
 import type { ChannelState } from '@kkanari/edge'
 import { CANARY, MIN, STABLE, makeCtx, makeDist } from './helpers.js'
 
-const idle: ChannelState = { stable: STABLE, canary: null, weight: 0, salt: STABLE, previews: [] }
-const at = (weight: number): ChannelState => ({ stable: STABLE, canary: CANARY, weight, salt: CANARY, previews: [] })
+const idle: ChannelState = { stable: STABLE, canary: null, weight: 0, salt: STABLE, previews: [], segments: [], fixed: {} }
+const at = (weight: number): ChannelState => ({ stable: STABLE, canary: CANARY, weight, salt: CANARY, previews: [], segments: [], fixed: {} })
 const guard = {
   provider: { type: 'sentry', org: 'o', project: 'p' },
   rules: [{ metric: 'errorRate', compare: 'stable', maxIncrease: 0.5 }],
@@ -306,7 +306,7 @@ describe('비율 조정, 전환, 롤백 (O)', () => {
     const ctx = makeCtx({ channel: at(25) })
     const data = ok(await runAction(ctx, { type: 'promote' }))
     expect(ctx.store.writes).toBe(1)
-    expect(ctx.store.state).toEqual({ stable: CANARY, canary: null, weight: 0, salt: CANARY, previews: [] })
+    expect(ctx.store.state).toEqual({ stable: CANARY, canary: null, weight: 0, salt: CANARY, previews: [], segments: [], fixed: {} })
     expect(ctx.storage.mirror).toBe(CANARY)
     expect(data.status).toMatchObject({ stable: CANARY, canary: null, phase: 'idle', previousStable: STABLE, mirror: CANARY })
     expect(ctx.notifier.types()).toEqual(['promoted'])
@@ -620,7 +620,7 @@ describe('동시 실행 (X)', () => {
       ok(await runAction(ctx, { type: 'rollback', reason: '먼저' }))
     }
     expect(await runAction(ctx, { type: 'promote' })).toMatchObject({ ok: false, exitCode: 3 })
-    expect(ctx.store.state).toEqual({ stable: STABLE, canary: null, weight: 0, salt: CANARY, previews: [] })
+    expect(ctx.store.state).toEqual({ stable: STABLE, canary: null, weight: 0, salt: CANARY, previews: [], segments: [], fixed: {} })
     expect(ctx.storage.mirror).toBe(STABLE)
   })
   it('X-04 CI 두 개가 동시에 배포하면 하나만 canary가 된다', async () => {

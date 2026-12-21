@@ -7,7 +7,7 @@ locals {
   # packages/edge의 EdgeOptions와 항목이 정확히 같아야 한다.
   # proto는 CLI가 맞춰 보는 버전이다. 손으로 바꾸지 않는다.
   edge_options = {
-    proto            = 1
+    proto            = 2
     key              = var.kvs_key
     prefix           = var.prefix
     routing          = var.routing_mode
@@ -21,6 +21,10 @@ locals {
   }
 
   placeholder = "\"__CANARY_OPTIONS__\""
+
+  # 대상을 쓰지 않으면 segments 항목을 넣지 않는다 (CLI의 toEdgeOptions와 같은 모양, doctor 비교용).
+  # 두 갈래가 모두 문자열이라 조건식의 타입이 맞는다
+  function_options = length(var.segments) > 0 ? jsonencode(merge(local.edge_options, { segments = var.segments })) : jsonencode(local.edge_options)
 
   iam_enabled  = var.bucket_name != null
   bucket_arn   = var.bucket_name == null ? null : "arn:${data.aws_partition.current.partition}:s3:::${var.bucket_name}"
@@ -50,7 +54,7 @@ resource "aws_cloudfront_function" "viewer_request" {
   runtime = "cloudfront-js-2.0"
   comment = "kkanari: rewrite to release folder (${var.name})"
   publish = true
-  code    = replace(file("${path.module}/functions/viewer-request.js"), local.placeholder, jsonencode(local.edge_options))
+  code    = replace(file("${path.module}/functions/viewer-request.js"), local.placeholder, local.function_options)
 
   key_value_store_associations = [aws_cloudfront_key_value_store.this.arn]
 }
@@ -60,7 +64,7 @@ resource "aws_cloudfront_function" "viewer_response" {
   runtime = "cloudfront-js-2.0"
   comment = "kkanari: visitor cookie and cache headers (${var.name})"
   publish = true
-  code    = replace(file("${path.module}/functions/viewer-response.js"), local.placeholder, jsonencode(local.edge_options))
+  code    = replace(file("${path.module}/functions/viewer-response.js"), local.placeholder, local.function_options)
 }
 
 # ───────────────────────── IAM 정책 문서 (bucket_name이 있을 때만) ─────────────────────────

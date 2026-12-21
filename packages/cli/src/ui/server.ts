@@ -98,7 +98,7 @@ export async function snapshot(ctx: Ctx) {
     now: ctx.clock.now().toISOString(),
     status: st.ok ? st.data : null,
     notes: st.ok ? st.notes : [],
-    steps: ctx.config.rollout.steps.map((s) => ({ weight: s.weight, pauseMs: s.pauseMs, approval: s.approval })),
+    steps: ctx.config.rollout.steps.map((s) => ({ weight: s.weight, pauseMs: s.pauseMs, approval: s.approval, segments: s.segments })),
     guard: ctx.config.guard
       ? {
           provider: ctx.config.guard.provider.type,

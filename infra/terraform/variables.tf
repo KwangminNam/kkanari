@@ -115,3 +115,14 @@ variable "github_oidc" {
     error_message = "github_oidc.repository는 \"org/repo\" 형태여야 한다."
   }
 }
+
+variable "segments" {
+  description = <<-EOT
+    대상 지정 배포(링 배포)의 대상 정의. kkanari.config.ts의 segments와 같아야 한다 (doctor가 비교한다).
+    이름 → { ip = ["203.0.113.0/24"], userAgent = "MyApp/[0-5]\\.", header = { name = "x-qa", value = "1" }, cookie = { name = "qa", value = "1" } }
+    조건 중 하나라도 맞으면 그 대상이다. 접근 제어가 아니다(헤더·쿠키는 누구나 붙일 수 있다).
+  EOT
+  type        = any
+  default     = {}
+}
+

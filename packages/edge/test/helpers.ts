@@ -11,7 +11,7 @@ export function options(patch: Partial<EdgeOptions> = {}): EdgeOptions {
 }
 
 export function state(patch: Partial<ChannelState> = {}): ChannelState {
-  return { stable: 'a1b2c3d', canary: 'c3d4e5f', weight: 25, salt: 'c3d4e5f', previews: [], ...patch }
+  return { stable: 'a1b2c3d', canary: 'c3d4e5f', weight: 25, salt: 'c3d4e5f', previews: [], segments: [], fixed: {}, ...patch }
 }
 
 export function input(uri: string, patch: Partial<RouteInput> = {}): RouteInput {

@@ -36,14 +36,16 @@ export function formatStatus(s: Status): string {
   if (s.canary) {
     const step =
       s.step === null ? '수동' : s.step < 0 ? `시작 전/${s.totalSteps}` : `단계 ${s.step + 1}/${s.totalSteps}`
-    lines.push(`canary   ${s.canary}   ${s.weight}%   ${step}   시작 ${time(s.startedAt)}, 이 단계 ${time(s.stepStartedAt)}부터`)
+    lines.push(
+      `canary   ${s.canary}   ${s.weight}%${s.segments.length ? ` + 대상 ${s.segments.join(', ')}` : ''}   ${step}   시작 ${time(s.startedAt)}, 이 단계 ${time(s.stepStartedAt)}부터`,
+    )
     const next =
       s.phase === 'paused'
         ? '멈춤 (kkanari resume)'
         : s.phase === 'awaiting-approval'
-          ? `${s.nextWeight ?? '?'}%   승인 대기 (kkanari approve)`
+          ? `${s.nextWeight ?? '?'}%${plusSegments(s.nextSegments)}   승인 대기 (kkanari approve)`
           : s.nextWeight !== null
-            ? `${s.nextWeight}%`
+            ? `${s.nextWeight}%${plusSegments(s.nextSegments)}`
             : s.step === null
               ? '수동 조작 중 (set / promote / rollback)'
               : '마지막 단계 (promote / rollback)'
@@ -53,7 +55,13 @@ export function formatStatus(s: Status): string {
     lines.push('canary   없음')
   }
   if (s.previews.length) lines.push(`preview  ${s.previews.join(', ')}   (?__canary=<id>)`)
+  const fixed = Object.entries(s.fixed)
+  if (fixed.length) lines.push(`fixed    ${fixed.map(([seg, rel]) => `${seg} → ${rel}`).join(', ')}   (kkanari unfix <대상>)`)
   return lines.join('\n')
+}
+
+function plusSegments(names: string[]): string {
+  return names.length ? ` + 대상 ${names.join(', ')}` : ''
 }
 
 export function formatList(rows: ReleaseRow[]): string {

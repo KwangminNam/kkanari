@@ -8,7 +8,8 @@ import { serverTiming } from './timing.js'
 declare const __KKANARI_RELEASE__: string | undefined
 declare const process: { env: Record<string, string | undefined> }
 
-export type Channel = 'stable' | 'canary' | 'preview' | 'fallback'
+/** fixed: 대상 고정으로 stable·canary가 아닌 릴리스를 받았다 (옛 앱 웹뷰 등) */
+export type Channel = 'stable' | 'canary' | 'preview' | 'fallback' | 'fixed'
 
 function readRelease(): string {
   try {
@@ -48,7 +49,9 @@ export const release: string = readRelease()
  */
 export function getChannel(): Channel | null {
   const value = serverTiming('canary-channel')
-  return value === 'stable' || value === 'canary' || value === 'preview' || value === 'fallback' ? value : null
+  return value === 'stable' || value === 'canary' || value === 'preview' || value === 'fallback' || value === 'fixed'
+    ? value
+    : null
 }
 
 /** canary로 나온 페이지인지. 알 수 없으면 null */
@@ -64,6 +67,11 @@ export function isCanary(): boolean | null {
 export function isPinned(): boolean | null {
   if (getChannel() === null) return null
   return serverTiming('canary-pinned') === '1'
+}
+
+/** 대상 지정(사내 먼저, 옛 앱 고정 등)으로 정해졌으면 그 대상 이름. 아니면 null */
+export function getSegment(): string | null {
+  return serverTiming('canary-segment')
 }
 
 const RELOAD_KEY = '__canary_reloaded'

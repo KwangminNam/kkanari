@@ -50,12 +50,21 @@ export function decide(
   const remaining = startedAt + current.pauseMs - now.getTime()
   if (remaining > 0) return { action: null, reason: `이 단계의 대기 시간이 ${Math.ceil(remaining / 60_000)}분 남았다` }
 
-  if (verdict.status === 'insufficient') {
+  // 비율 0에 대상만 켠 단계(사내 먼저 등)는 표본이 적은 게 정상이다. 시간과 승인으로 넘긴다.
+  // 규칙 위반(fail)은 위에서 이미 걸렀다
+  const segmentOnly = current.weight === 0 && current.segments.length > 0
+  if (verdict.status === 'insufficient' && !segmentOnly) {
     return { action: null, reason: `표본이 부족해 올리지 않는다 (${verdict.samples}/${verdict.need})` }
   }
 
   if (next.approval) {
     return { action: { type: 'request-approval', nextStep: nextIndex }, reason: `다음 단계(${next.weight}%)는 승인이 필요하다` }
+  }
+  if (verdict.status === 'insufficient') {
+    return {
+      action: { type: 'advance', toStep: nextIndex },
+      reason: `다음 단계 ${next.weight}%로 올린다. 대상만 켠 단계라 표본 부족(${verdict.samples}/${verdict.need})은 보지 않았다`,
+    }
   }
   if (verdict.status === 'disabled') {
     return {

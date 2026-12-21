@@ -434,9 +434,9 @@ describe('kkanari init', () => {
     })
     // 오류 수집 도구를 찾지 못하면 비율을 올릴 때마다 사람이 승인한다
     expect(res.config.rollout.steps).toEqual([
-      { weight: 5, pauseMs: 0, approval: false },
-      { weight: 25, pauseMs: 0, approval: true },
-      { weight: 100, pauseMs: 0, approval: true },
+      { weight: 5, pauseMs: 0, approval: false, segments: [] },
+      { weight: 25, pauseMs: 0, approval: true, segments: [] },
+      { weight: 100, pauseMs: 0, approval: true, segments: [] },
     ])
     // 스택의 함수 옵션이 설정 파일과 같다
     const stack = JSON.parse(t.read('kkanari-stack.json')) as Template

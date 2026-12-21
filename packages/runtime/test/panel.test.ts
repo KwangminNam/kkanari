@@ -54,7 +54,7 @@ describe('패널 화면', () => {
 
   it('채널·릴리스·고정 여부', () => {
     const v = readView({ ...base, channel: 'canary', pinned: true })
-    expect(v).toEqual({ channel: 'canary', release: 'c3d4e5f', pinned: true, unknown: null, noCanary: false })
+    expect(v).toEqual({ channel: 'canary', release: 'c3d4e5f', pinned: true, segment: null, unknown: null, noCanary: false })
     const html = renderPanel(v)
     expect(html).toContain('data-t="canary" aria-pressed="true"')
     expect(html).toContain('고정됐다')
@@ -73,6 +73,11 @@ describe('패널 화면', () => {
   })
   it('canary로 고정하려 했는데 canary가 없으면 알려 준다', () => {
     expect(renderPanel(readView({ ...base, channel: 'stable', want: 'canary' }))).toContain('지금 canary가 없다')
+  })
+  it('대상 지정으로 받은 화면이면 대상 이름을 보여 준다', () => {
+    const html = renderPanel(readView({ ...base, channel: 'canary', segment: 'internal' }))
+    expect(html).toContain('대상 지정: internal')
+    expect(renderPanel(readView({ ...base, channel: 'fixed', segment: 'app-old', timingRelease: '0ldapp1' }))).toContain('data-ch="fixed"')
   })
   it('헤더 값을 그대로 HTML에 넣지 않는다', () => {
     const html = renderPanel(readView({ ...base, channel: 'stable', timingRelease: '<img src=x onerror=alert(1)>' }))

@@ -205,6 +205,7 @@ From here you can:
 |---|---|
 | See the new release in your own browser | `https://<domain>/?__canary=canary` (`=stable` for stable, `=off` to undo, `=<id>` for a specific release) |
 | Change the ratio | `npx kkanari set 50` |
+| Ship to the office (IP ranges, headers…) first | add `segments` and a `{ segments: ['internal'], pause: '1d' }` step ([targeted rollout](docs/operations.md#대상-지정-배포-링-배포), Korean) |
 | Ship it to everyone | `npx kkanari promote` |
 | Stop the canary | `npx kkanari rollback` |
 | Undo a promote | `npx kkanari revert` |

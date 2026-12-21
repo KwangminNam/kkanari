@@ -4,7 +4,7 @@ import type { CommandResult, Ctx } from './context.js'
 
 export interface ReleaseRow {
   id: string
-  role: ('stable' | 'canary' | 'previous' | 'preview')[]
+  role: ('stable' | 'canary' | 'previous' | 'preview' | 'fixed')[]
   complete: boolean
   createdAt: string
   meta: ReleaseMeta | null
@@ -25,6 +25,7 @@ export async function list(ctx: Ctx): Promise<CommandResult<ReleaseRow[]>> {
       if (channel?.canary === e.id) role.push('canary')
       if (previous === e.id && channel?.stable !== e.id) role.push('previous')
       if (channel?.previews.includes(e.id)) role.push('preview')
+      if (Object.values(channel?.fixed ?? {}).includes(e.id)) role.push('fixed')
       return { id: e.id, role, complete: e.meta !== null, createdAt: e.meta?.createdAt ?? e.lastModified, meta: e.meta }
     })
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -65,6 +66,8 @@ export async function prune(ctx: Ctx): Promise<CommandResult<PruneResult>> {
   protect(channel.canary, 'canary')
   protect(rollout.previousStable, '직전 stable')
   for (const p of channel.previews) protect(p, '미리 보기')
+  // 대상 고정(옛 앱 웹뷰 등)은 몇 달씩 간다. 지우면 그 사용자에게 404가 난다
+  for (const [seg, rel] of Object.entries(channel.fixed ?? {})) protect(rel, `대상 ${seg} 고정`)
   for (const h of rollout.history) {
     if (now - Date.parse(h.at) <= minAgeDays * DAY) protect(h.release, `최근 ${minAgeDays}일 안에 쓰였다`)
   }

@@ -17,7 +17,8 @@ import type {
   RouteResult,
 } from './types.js'
 
-export const PROTO = 1
+/** 2: KVS에 켜진 대상(g)·고정 대상(f), 함수 옵션에 segments */
+export const PROTO = 2
 /** KVS 읽기에 실패했을 때 쓰는 폴더. promote 때마다 stable 릴리스를 복사해 둔다 */
 export const STABLE_MIRROR = '_stable'
 export const PIN_QUERY = '__canary'
@@ -26,6 +27,11 @@ export const BUCKETS = 10000
 
 var ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
 var VID_RE = /^[A-Za-z0-9_-]{8,64}$/
+var SEG_RE = /^[a-z0-9][a-z0-9-]{0,23}$/
+
+export function isSegmentName(v: unknown): v is string {
+  return typeof v === 'string' && SEG_RE.test(v)
+}
 
 /** `?__canary=` 값으로 따로 쓰는 단어. 릴리스 ID로 쓸 수 없다 */
 export const RESERVED_IDS = ['off', 'canary', 'stable']
@@ -63,24 +69,126 @@ export function parseState(raw: unknown): ChannelState | null {
       if (isReleaseId(r.p[i])) previews.push(r.p[i])
     }
   }
+  var segments: string[] = []
+  if (Array.isArray(r.g)) {
+    for (var j = 0; j < r.g.length; j++) {
+      if (isSegmentName(r.g[j]) && segments.indexOf(r.g[j]) < 0) segments.push(r.g[j])
+    }
+  }
+  var fixed: Record<string, string> = {}
+  if (r.f && typeof r.f === 'object' && !Array.isArray(r.f)) {
+    var f = r.f as Record<string, unknown>
+    var names = Object.keys(f)
+    for (var k = 0; k < names.length; k++) {
+      var n = names[k] as string
+      if (isSegmentName(n) && isReleaseId(f[n])) fixed[n] = f[n] as string
+    }
+  }
   return {
     stable: r.s,
     canary: canary,
     weight: canary ? w / 100 : 0,
     salt: typeof r.x === 'string' && r.x ? r.x : r.s,
     previews: previews,
+    segments: segments,
+    fixed: fixed,
   }
 }
 
 export function serializeState(state: ChannelState): string {
-  return JSON.stringify({
+  var out: Record<string, unknown> = {
     v: 1,
     s: state.stable,
     c: state.canary,
     w: state.canary ? Math.round(state.weight * 100) : 0,
     x: state.salt,
     p: state.previews,
-  })
+  }
+  // 대상 지정을 쓰지 않으면 값 모양이 예전과 같다 (KVS 값 한도 1KB도 아낀다)
+  if (state.segments && state.segments.length) out.g = state.segments
+  if (state.fixed && Object.keys(state.fixed).length) out.f = state.fixed
+  return JSON.stringify(out)
+}
+
+// ───────────────────────── IP 대역 ─────────────────────────
+
+function parseV4(s: string): number[] | null {
+  var p = s.split('.')
+  if (p.length !== 4) return null
+  var o: number[] = []
+  for (var i = 0; i < 4; i++) {
+    if (!/^[0-9]{1,3}$/.test(p[i] as string)) return null
+    var n = parseInt(p[i] as string, 10)
+    if (n > 255) return null
+    o.push(n)
+  }
+  return [((o[0] as number) << 8) | (o[1] as number), ((o[2] as number) << 8) | (o[3] as number)]
+}
+
+/** IP → 16비트 묶음 8개. IPv4는 IPv4 매핑 IPv6(::ffff:a.b.c.d)로 바꿔 같은 방식으로 비교한다 */
+export function parseIp(ip: string): number[] | null {
+  if (typeof ip !== 'string' || !ip) return null
+  var zone = ip.indexOf('%')
+  if (zone >= 0) ip = ip.slice(0, zone)
+  if (ip.indexOf(':') < 0) {
+    var v4 = parseV4(ip)
+    return v4 ? [0, 0, 0, 0, 0, 0xffff, v4[0] as number, v4[1] as number] : null
+  }
+  var last = ip.lastIndexOf(':')
+  if (ip.indexOf('.', last) > 0) {
+    var t = parseV4(ip.slice(last + 1))
+    if (!t) return null
+    ip = ip.slice(0, last + 1) + (t[0] as number).toString(16) + ':' + (t[1] as number).toString(16)
+  }
+  var halves = ip.split('::')
+  if (halves.length > 2) return null
+  var head = halves[0] ? (halves[0] as string).split(':') : []
+  var tail = halves.length === 2 && halves[1] ? (halves[1] as string).split(':') : []
+  var fill = 8 - head.length - tail.length
+  if (halves.length === 2 ? fill < 1 : fill !== 0) return null
+  var groups = head.slice()
+  for (var z = 0; z < fill; z++) groups.push('0')
+  groups = groups.concat(tail)
+  var out: number[] = []
+  for (var g = 0; g < 8; g++) {
+    if (!/^[0-9a-fA-F]{1,4}$/.test(groups[g] as string)) return null
+    out.push(parseInt(groups[g] as string, 16))
+  }
+  return out
+}
+
+interface Net {
+  a: number[]
+  bits: number
+}
+
+/** '203.0.113.0/24', '2001:db8::/32'. 형식이 틀리면 null */
+export function parseCidr(cidr: string): Net | null {
+  if (typeof cidr !== 'string') return null
+  var slash = cidr.indexOf('/')
+  var addr = parseIp(slash >= 0 ? cidr.slice(0, slash) : cidr)
+  if (!addr) return null
+  var v4 = cidr.indexOf(':') < 0
+  var max = v4 ? 32 : 128
+  var bits = max
+  if (slash >= 0) {
+    var b = cidr.slice(slash + 1)
+    if (!/^[0-9]{1,3}$/.test(b)) return null
+    bits = parseInt(b, 10)
+    if (bits > max) return null
+  }
+  return { a: addr, bits: v4 ? bits + 96 : bits }
+}
+
+function inNet(addr: number[], net: Net): boolean {
+  var left = net.bits
+  for (var i = 0; i < 8 && left > 0; i++) {
+    var take = left >= 16 ? 16 : left
+    var mask = (0xffff << (16 - take)) & 0xffff
+    if (((addr[i] as number) & mask) !== ((net.a[i] as number) & mask)) return false
+    left -= 16
+  }
+  return true
 }
 
 // ───────────────────────── 해시와 버킷 ─────────────────────────
@@ -134,16 +242,56 @@ function globToRegExp(globs: string[]): RegExp | null {
   return new RegExp('^(?:' + parts.join('|') + ')$')
 }
 
+interface CompiledSegment {
+  nets: Net[]
+  ua: RegExp | null
+  header: { name: string; value: string } | null
+  cookie: { name: string; value: string } | null
+}
+
 interface Compiled {
   page: RegExp | null
   stable: RegExp | null
+  seg: Record<string, CompiledSegment>
+}
+
+function compileSegments(opts: EdgeOptions): Record<string, CompiledSegment> {
+  var out: Record<string, CompiledSegment> = {}
+  var defs = opts.segments || {}
+  var names = Object.keys(defs)
+  for (var i = 0; i < names.length; i++) {
+    var name = names[i] as string
+    var d = defs[name]
+    if (!d) continue
+    var nets: Net[] = []
+    var ips = d.ip || []
+    for (var j = 0; j < ips.length; j++) {
+      var n = parseCidr(ips[j] as string)
+      if (n) nets.push(n)
+    }
+    var ua: RegExp | null = null
+    if (d.userAgent) {
+      try {
+        ua = new RegExp(d.userAgent, 'i')
+      } catch (e) {
+        ua = null
+      }
+    }
+    out[name] = {
+      nets: nets,
+      ua: ua,
+      header: d.header && d.header.name ? { name: d.header.name.toLowerCase(), value: d.header.value } : null,
+      cookie: d.cookie && d.cookie.name ? d.cookie : null,
+    }
+  }
+  return out
 }
 
 /** glob 컴파일 결과를 옵션 객체에 붙여 둔다. 함수 인스턴스가 재사용되는 동안 한 번만 만든다 */
 function compiled(opts: EdgeOptions): Compiled {
   var o = opts as EdgeOptions & { _c?: Compiled }
   if (!o._c) {
-    o._c = { page: globToRegExp(opts.pagePatterns), stable: globToRegExp(opts.alwaysStable) }
+    o._c = { page: globToRegExp(opts.pagePatterns), stable: globToRegExp(opts.alwaysStable), seg: compileSegments(opts) }
   }
   return o._c
 }
@@ -191,6 +339,19 @@ export function rewriteUri(uri: string, release: string, opts: EdgeOptions): str
 function isAllowedPin(id: string | undefined, state: ChannelState): id is string {
   if (!isReleaseId(id)) return false
   return id === state.stable || id === state.canary || state.previews.indexOf(id) >= 0
+}
+
+/** 요청이 대상에 드는지. 조건 중 하나라도 맞으면 든다. addr는 요청마다 한 번만 계산해 넘긴다 */
+function inSegment(name: string, input: RouteInput, addr: number[] | null, opts: EdgeOptions): boolean {
+  var s = compiled(opts).seg[name]
+  if (!s) return false
+  if (addr) {
+    for (var i = 0; i < s.nets.length; i++) if (inNet(addr, s.nets[i] as Net)) return true
+  }
+  if (s.ua && s.ua.test(input.userAgent || '')) return true
+  if (s.header && input.headers && input.headers[s.header.name] === s.header.value) return true
+  if (s.cookie && input.cookies[s.cookie.name] === s.cookie.value) return true
+  return false
 }
 
 function isStableUserAgent(userAgent: string, opts: EdgeOptions): boolean {
@@ -246,6 +407,7 @@ export function route(
       channel: 'fallback',
       pinned: false,
       bucket: null,
+      segment: null,
     }
   }
 
@@ -263,23 +425,58 @@ export function route(
   var channel: Channel = 'stable'
   var pinned = false
   var bucket: number | null = null
+  var segment: string | null = null
+  // IP는 대상이 있을 때만 해석한다
+  var addr: number[] | null | undefined
 
   var pin = input.cookies[opts.cookie + '_pin']
   if (isAllowedPin(pin, state)) {
+    // 1. 개인 고정이 가장 우선
     release = pin
     pinned = true
     channel = pin === state.stable ? 'stable' : pin === state.canary ? 'canary' : 'preview'
-  } else if (state.canary && state.weight > 0) {
-    var c = compiled(opts)
-    if (!(c.stable && c.stable.test(uri)) && !isStableUserAgent(input.userAgent, opts)) {
-      var cookie = input.cookies[opts.cookie]
-      var vid = isVisitorId(cookie)
-        ? cookie
-        : deriveVisitorId(input.ip, input.userAgent, input.acceptLanguage, opts, deps)
-      bucket = bucketOf(vid, state.salt)
-      if (bucket < Math.round(state.weight * 100)) {
-        release = state.canary
-        channel = 'canary'
+  } else {
+    // 2. 고정 대상: 카나리와 상관없이 항상 그 릴리스
+    var fixedMap = state.fixed || {}
+    var fixedNames = Object.keys(fixedMap)
+    for (var i = 0; i < fixedNames.length; i++) {
+      var fname = fixedNames[i] as string
+      if (addr === undefined) addr = parseIp(input.ip)
+      if (inSegment(fname, input, addr, opts)) {
+        release = fixedMap[fname] as string
+        segment = fname
+        channel = release === state.stable ? 'stable' : release === state.canary ? 'canary' : 'fixed'
+        break
+      }
+    }
+    if (segment === null && state.canary) {
+      var c = compiled(opts)
+      // 3. 항상 stable인 경로·봇은 대상이어도 stable
+      if (!(c.stable && c.stable.test(uri)) && !isStableUserAgent(input.userAgent, opts)) {
+        // 4. 켜진 대상은 비율과 상관없이 canary
+        var active = state.segments || []
+        for (var s = 0; s < active.length; s++) {
+          var sname = active[s] as string
+          if (addr === undefined) addr = parseIp(input.ip)
+          if (inSegment(sname, input, addr, opts)) {
+            release = state.canary
+            channel = 'canary'
+            segment = sname
+            break
+          }
+        }
+        // 5. 버킷
+        if (segment === null && state.weight > 0) {
+          var cookie = input.cookies[opts.cookie]
+          var vid = isVisitorId(cookie)
+            ? cookie
+            : deriveVisitorId(input.ip, input.userAgent, input.acceptLanguage, opts, deps)
+          bucket = bucketOf(vid, state.salt)
+          if (bucket < Math.round(state.weight * 100)) {
+            release = state.canary
+            channel = 'canary'
+          }
+        }
       }
     }
   }
@@ -291,6 +488,7 @@ export function route(
     channel: channel,
     pinned: pinned,
     bucket: bucket,
+    segment: segment,
   }
 }
 
@@ -338,6 +536,7 @@ export function respond(input: ResponseInput, opts: EdgeOptions, deps: EdgeDeps)
     release: input.release || null,
     channel: input.channel || null,
     pinned: input.pinned === '1',
+    segment: input.segment && isSegmentName(input.segment) ? input.segment : null,
   }
   if (!rewritten) return out
 

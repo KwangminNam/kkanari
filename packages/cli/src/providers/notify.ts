@@ -9,7 +9,11 @@ export function describeEvent(event: NotifyEvent): string {
     case 'deployed':
       return `${event.release} 배포. canary ${event.weight}% (stable ${event.stable ?? '없음'})`
     case 'weight-changed':
-      return `${event.release} ${event.from}% → ${event.to}%${event.auto ? ' (자동)' : ''}${event.unguarded ? UNGUARDED : ''}`
+      return `${event.release} ${event.from}% → ${event.to}%${event.segments?.length ? ` + 대상 ${event.segments.join(', ')}` : ''}${event.auto ? ' (자동)' : ''}${event.unguarded ? UNGUARDED : ''}`
+    case 'segment-changed':
+      return `${event.release} 대상 ${event.segment} ${event.on ? '켬. 이 대상은 비율과 상관없이 canary를 받는다' : '끔'}`
+    case 'fixed':
+      return event.release ? `대상 ${event.segment}를 ${event.release}에 고정했다` : `대상 ${event.segment} 고정을 풀었다`
     case 'awaiting-approval':
       return `${event.release} 다음 단계 ${event.nextWeight}%는 승인이 필요하다 (kkanari approve)`
     case 'promoted':

@@ -46,6 +46,11 @@ h2 { font-size: 15px; font-weight: 700; margin: 0; }
 .side.right { text-align: right; align-items: flex-end; }
 .side .who { font-size: 13px; color: var(--soft); }
 .side .id { font-size: 20px; overflow-wrap: anywhere; }
+.segs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.segs:empty { display: none; }
+.seg { font-size: 13px; padding: 3px 9px; border-radius: 999px; border: 1.5px solid var(--canary-line); font-weight: 600; }
+.seg.fix { border-color: var(--line); color: var(--soft); font-weight: 500; }
+.seg.fix b { color: var(--ink); font-weight: 600; }
 .weight { font-weight: 800; font-size: clamp(56px, 11vw, 104px); line-height: .9; letter-spacing: -.04em; text-align: center; font-variant-numeric: tabular-nums; }
 .weight small { font-size: .42em; letter-spacing: 0; margin-left: 2px; }
 .buckets { display: grid; grid-template-columns: repeat(50, minmax(0, 1fr)); gap: 3px; margin-top: 18px; }
@@ -135,6 +140,7 @@ h2 { font-size: 15px; font-weight: 700; margin: 0; }
       <div class="side right"><span class="who">canary</span><span class="id hash" id="cId">—</span></div>
     </div>
     <div class="buckets" id="buckets" role="img" aria-label="방문자 100칸"></div>
+    <div class="segs" id="segs" aria-label="대상"></div>
     <div class="track" id="track"></div>
     <div class="next" id="next"></div>
   </section>
@@ -268,6 +274,25 @@ const LOG = {
   retired: (e) => `${h(e.release)} 물러남`,
   'preview-add': (e) => `${h(e.release)} 미리 보기`,
   'preview-remove': (e) => `${h(e.release)} 미리 보기 해제`,
+  // 대상 이름은 아래 줄(reason)에 나온다
+  segment: (e) => `${h(e.release)} ${e.weight}%`,
+  fix: (e) => `${h(e.release)} 고정`,
+  unfix: (e) => `${h(e.release)} 고정 해제`,
+}
+
+/** 단계 이름: 비율만, 비율 + 새로 켠 대상, 대상만 */
+/** 남은 시간: 90분 미만은 분, 48시간 미만은 시간, 그 이상은 일 */
+function span(ms) {
+  const m = Math.ceil(ms / 60000)
+  if (m < 90) return `${m}분`
+  const hr = Math.round(m / 60)
+  return hr < 48 ? `${hr}시간` : `${Math.round(hr / 24)}일`
+}
+
+function stepLabel(s, prev) {
+  const added = (s.segments ?? []).filter((x) => !(prev?.segments ?? []).includes(x))
+  const w = s.weight === 0 ? '' : `${s.weight}%`
+  return [w, added.map(esc).join(', ')].filter(Boolean).join(' + ') + (s.approval ? ' 승인' : '')
 }
 
 function render() {
@@ -280,22 +305,27 @@ function render() {
   $('weight').innerHTML = `${Number.isInteger(w) ? w : w.toFixed(2)}<small>%</small>`
   ;[...$('buckets').children].forEach((b, i) => b.classList.toggle('on', i < Math.round(w)))
   $('buckets').setAttribute('aria-label', `방문자 100칸 중 ${Math.round(w)}칸이 canary`)
+  // 켜진 대상은 비율과 상관없이 canary를 받는다. 고정은 카나리와 따로 간다
+  $('segs').innerHTML =
+    (live ? (st.segments ?? []).map((n) => `<span class="seg" title="비율과 상관없이 canary">+ ${esc(n)}</span>`).join('') : '') +
+    Object.entries(st.fixed ?? {}).map(([n, r]) => `<span class="seg fix" title="고정">${esc(n)} <b>${h(r)}</b></span>`).join('')
 
   const steps = S.steps
   $('track').innerHTML = steps.map((s, i) => {
     const cls = !live || st.step === null ? '' : i < st.step ? 'done' : i === st.step ? 'now' : ''
-    const node = `<div class="node ${cls}"><span class="dot"></span><span class="n">${s.weight}%${s.approval ? ' 승인' : ''}</span></div>`
+    const node = `<div class="node ${cls}"><span class="dot"></span><span class="n">${stepLabel(s, steps[i - 1])}</span></div>`
     return i ? `<div class="line ${cls === 'done' || cls === 'now' ? 'done' : ''}"></div>${node}` : node
   }).join('')
   let next = '진행 중인 canary 없음'
   if (live) {
-    if (st.phase === 'awaiting-approval') next = `${st.nextWeight ?? ''}% 승인 대기`
+    const plus = (st.nextSegments ?? []).length ? ` + ${st.nextSegments.join(', ')}` : ''
+    if (st.phase === 'awaiting-approval') next = `${st.nextWeight ?? ''}%${plus} 승인 대기`
     else if (st.phase === 'paused') next = '멈춤'
     else if (st.step === null) next = '수동'
     else {
       const cur = steps[st.step]
       const left = cur ? Date.parse(st.stepStartedAt) + cur.pauseMs - Date.parse(S.now) : 0
-      next = st.nextWeight == null ? '마지막 단계' : left > 0 ? `${st.nextWeight}%까지 ${Math.ceil(left / 60000)}분` : `곧 ${st.nextWeight}%`
+      next = st.nextWeight == null ? '마지막 단계' : left > 0 ? `${st.nextWeight}%${plus}까지 ${span(left)}` : `곧 ${st.nextWeight}%${plus}`
     }
   }
   $('next').textContent = next

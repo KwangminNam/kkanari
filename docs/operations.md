@@ -24,6 +24,9 @@
 | 진행 중인 canary를 새 커밋으로 바꾼다 | `kkanari deploy --replace` |
 | QA가 미리 본다 | `https://shop.com/?__canary=canary` (`=stable`, `=<id>`, 해제는 `=off`). 앱 안 패널을 켜 두면 버튼으로 한다 |
 | PR을 실제 도메인에서 본다 | `kkanari deploy --preview --release pr-123` → `?__canary=pr-123` → `kkanari preview rm pr-123` |
+| 사내에 먼저 내보낸다 | 설정의 첫 단계를 `{ segments: ['internal'], pause: '1d' }`로 ([대상 지정 배포](#대상-지정-배포-링-배포)) |
+| 진행 중인 canary를 특정 대상에게만 더 연다 | `kkanari segment on qa` (끄기는 `off`) |
+| 옛 앱 웹뷰를 옛 프론트에 묶어 둔다 | `kkanari fix app-old <릴리스>` … `kkanari unfix app-old` |
 | 지금 누가 무엇을 보는지 모르겠다 | `kkanari status`, `kkanari simulate /경로 --cookie <방문자 ID>` |
 | 뭔가 이상하다 | `kkanari doctor`, `kkanari doctor --live https://shop.com/` |
 
@@ -125,6 +128,42 @@ canary({ panel: true })
 - Next.js나 다른 빌드 도구에서는 직접 붙인다: `import('@kkanari/runtime/panel').then((m) => m.autoMountPanel())`.
 
 엣지 함수가 이 기능 이전 버전이면 채널이 "알 수 없음"으로 나오거나 고정 버튼이 동작하지 않는다. Terraform을 다시 적용하거나 `kkanari attach`로 함수를 바꾼다.
+
+## 대상 지정 배포 (링 배포)
+
+비율 대신 "누구"로 먼저 연다. 사내(사무실·VPN 출구 IP)에 하루 → 일반 방문자 5% → 25% → 승인 후 100% 같은 순서다.
+
+```ts
+// kkanari.config.ts
+segments: {
+  internal: { ip: ['203.0.113.0/24', '2001:db8:aa::/48'] },
+  qa: { header: { name: 'x-qa', value: 'on' } },
+  'app-old': { userAgent: 'MyApp/[0-5]\\.' },   // 앱 6.0 미만의 웹뷰
+},
+rollout: {
+  steps: [
+    { segments: ['internal'], pause: '1d' },   // 비율 0, 사내만
+    { weight: 5, pause: '30m' },               // 사내는 계속 canary
+    { weight: 25, pause: '1h' },
+    { weight: 100, approval: true },
+  ],
+},
+```
+
+- 조건(IP 대역, User-Agent 정규식, 헤더, 쿠키) 중 하나라도 맞으면 그 대상이다.
+- 켜진 대상은 이후 단계에도 이어진다. 5% 단계에서 직원이 다시 추첨으로 돌아가지 않는다.
+- rollback·promote·revert는 켜진 대상을 끈다.
+- 대상만 켠 단계(비율 0)는 표본이 적은 게 정상이라, tick이 "표본 부족"으로 멈추지 않고 대기 시간이 지나면 넘어간다. 오류율이 규칙을 넘으면 그대로 롤백한다. 사람이 보고 넘기려면 다음 단계에 `approval: true`를 둔다.
+- 대상 정의는 엣지 함수 옵션에 들어간다. Terraform 모듈 변수 `segments`(또는 `kkanari attach --prepare`)로 함수에도 같은 값을 넣어야 하고, 다르면 `kkanari doctor`가 알린다.
+- 한도: 대상 10개, IP 대역 모두 합쳐 40개. 함수 코드 10KB 안에 들어가야 하기 때문이다.
+
+**고정 대상.** `kkanari fix app-old a1b2c3d`는 그 대상을 특정 릴리스에 묶는다. 카나리·전환과 상관없이 유지되고, `prune`은 그 릴리스를 지우지 않는다. 새 프론트가 옛 앱의 네이티브 브리지와 맞지 않을 때 쓴다. `kkanari unfix app-old`로 푼다.
+
+**주의.**
+
+- 접근 제어가 아니다. 헤더·쿠키는 누구나 붙일 수 있다. canary에 공개 전 기능이 있으면 피처 플래그와 인증으로 막는다.
+- IP는 사무실·VPN 출구만 잡힌다. 재택·모바일 데이터로 접속한 직원은 빠진다. 개인 단위로 확실히 넣으려면 `?__canary=canary`(또는 앱 안 패널)를 함께 안내한다.
+- 사내 사용 패턴은 일반 방문자와 달라서 오류율 비교가 흔들릴 수 있다.
 
 ## 알림
 

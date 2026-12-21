@@ -101,11 +101,16 @@ s3://<bucket>/<prefix>/               ← prefix 기본값 releases
 | 4 | `/<prefix>/…`의 그 밖 | 그대로 통과 (열린 탭이 요청하는 자산) |
 | 5 | KVS를 못 읽음, 값이 없음, 형식이 틀림 | `_stable` 폴더로 9번 수행 |
 | 6 | 쿼리 `__canary=off` | 302. 강제 지정 쿠키를 지우고 같은 주소로 |
-| 6' | 쿼리 `__canary=<id>`, id가 stable·canary·미리 보기 목록 중 하나 | 302. 강제 지정 쿠키를 심고 `__canary`를 뺀 같은 주소로 |
+| 6' | 쿼리 `__canary=canary`·`stable` | 302. 그 순간의 릴리스 ID로 쿠키를 심는다 (canary가 없으면 쿠키를 지운다) |
+| 6'' | 쿼리 `__canary=<id>`, id가 stable·canary·미리 보기 목록 중 하나 | 302. 강제 지정 쿠키를 심고 `__canary`를 뺀 같은 주소로 |
 | 7 | 쿠키 `__cv_pin`이 허용 목록에 있음 | 그 릴리스 |
-| 8 | canary 없음, weight 0, `alwaysStable` 경로, stable 고정 User-Agent | stable |
-| 8' | 그 외 | `bucket = hash(salt + ':' + 방문자 ID) % 10000`, `bucket < weight × 100`이면 canary |
-| 9 | URI 변경 | 아래 표. 요청에 `x-canary-release`, `x-canary-channel`을 붙인다 |
+| 7' | 고정 대상(`f`)에 맞음 | 그 대상의 릴리스 (카나리와 상관없이) |
+| 8 | canary 없음, `alwaysStable` 경로, stable 고정 User-Agent | stable |
+| 8' | 켜진 대상(`g`)에 맞음 | canary (비율과 상관없이) |
+| 8'' | 그 외 | `bucket = hash(salt + ':' + 방문자 ID) % 10000`, `bucket < weight × 100`이면 canary |
+| 9 | URI 변경 | 아래 표. 요청에 `x-canary-release`, `x-canary-channel`(대상이면 `x-canary-segment`, 강제 지정이면 `x-canary-pinned`)을 붙인다 |
+
+**대상 맞추기**: 함수 옵션 `segments`의 정의 하나에 IP 대역(IPv4·IPv6 CIDR), User-Agent 정규식, 헤더 값, 쿠키 값을 둘 수 있고, 하나라도 맞으면 그 대상이다. 접근 제어가 아니다. 헤더·쿠키는 누구나 붙일 수 있고, IP는 사무실·VPN 출구만 잡힌다.
 
 **방문자 ID**: 쿠키 `__cv`가 있고 형식이 맞으면 그 값. 아니면 `'d' + sha256(비밀값 | IP | User-Agent | Accept-Language)`의 앞 21자.
 
@@ -219,8 +224,12 @@ KVS를 쓰기 **전에** 결과 상태가 가리킬 릴리스(stable, canary, �
 | `w` | canary 비율 × 100 (0~10000). 2500 = 25% |
 | `x` | salt |
 | `p` | 미리 보기를 허용한 릴리스 ID (최대 10개) |
+| `g` | 켜진 대상 이름. 대상을 쓰지 않으면 넣지 않는다 |
+| `f` | 고정 대상: 이름 → 릴리스 ID. 비어 있으면 넣지 않는다 |
 
-코드에서는 `ChannelState { stable, canary, weight, salt, previews }`로 다룬다. 엣지와 CLI가 같은 `parseState`/`serializeState`를 쓴다.
+`g`·`f`가 없으면 값 모양이 프로토콜 1과 같다. 옛 함수는 두 필드를 무시하므로 대상 지정만 동작하지 않는다(doctor가 프로토콜 차이를 알린다). 값 전체는 1KB를 넘으면 안 되고, CLI가 쓰기 전에 확인한다.
+
+코드에서는 `ChannelState { stable, canary, weight, salt, previews, segments, fixed }`로 다룬다. 엣지와 CLI가 같은 `parseState`/`serializeState`를 쓴다.
 
 ### 5.2 진행 상태 `<prefix>/_canary/state.json`
 

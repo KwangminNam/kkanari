@@ -2,12 +2,7 @@
 // 위쪽에 route.ts의 컴파일 결과가 붙고, 맨 위에 `import cf from 'cloudfront'`가 붙는다.
 // 여기서는 CloudFront 이벤트를 route()의 입력·출력으로 번역만 한다.
 
-var OPTIONS = "__CANARY_OPTIONS__";
-var DEPS = {
-  sha256: function (s) {
-    return require('crypto').createHash('sha256').update(s).digest('hex');
-  },
-};
+// OPTIONS·DEPS는 scripts/bundle.mjs가 파일 맨 위에 선언한다 (doctor가 OPTIONS를 꺼내 읽는다)
 
 function headerValue(headers, name) {
   return headers[name] ? headers[name].value : '';
@@ -19,6 +14,9 @@ function toInput(event) {
   var names = Object.keys(req.cookies || {});
   for (var i = 0; i < names.length; i++) cookies[names[i]] = req.cookies[names[i]].value;
   var q = req.querystring && req.querystring[PIN_QUERY];
+  var headers = {};
+  var hnames = Object.keys(req.headers || {});
+  for (var h = 0; h < hnames.length; h++) headers[hnames[h]] = req.headers[hnames[h]].value;
   return {
     uri: req.uri,
     pinQuery: q ? q.value : undefined,
@@ -26,6 +24,7 @@ function toInput(event) {
     ip: (event.viewer && event.viewer.ip) || '',
     userAgent: headerValue(req.headers, 'user-agent'),
     acceptLanguage: headerValue(req.headers, 'accept-language'),
+    headers: headers,
   };
 }
 
@@ -86,5 +85,6 @@ async function handler(event) {
   req.headers['x-canary-release'] = { value: result.release };
   req.headers['x-canary-channel'] = { value: result.channel };
   if (result.pinned) req.headers['x-canary-pinned'] = { value: '1' };
+  if (result.segment) req.headers['x-canary-segment'] = { value: result.segment };
   return req;
 }

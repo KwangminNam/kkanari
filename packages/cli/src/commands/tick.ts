@@ -93,12 +93,14 @@ export async function tick(ctx: Ctx): Promise<CommandResult<TickResult>> {
       verdict.status === 'insufficient' ? { canarySamples: verdict.samples, stableSamples: verdict.stable.samples } : undefined
     const noted = await runAction(ctx, (channel, rollout) => {
       if (channel?.canary !== canary) return null
-      if (available && rollout.guardFailures === 0 && !insufficient && !rollout.insufficientSince) return null
+      // 비율 0에 대상만 켠 단계는 표본이 적은 게 정상이다. "지표 연결이 틀렸다"고 알리지 않는다
+      const quietInsufficient = insufficient && channel.weight === 0 && (channel.segments ?? []).length > 0 ? undefined : insufficient
+      if (available && rollout.guardFailures === 0 && !quietInsufficient && !rollout.insufficientSince) return null
       return {
         type: 'guard-status',
         available,
         ...(available ? {} : { error: (verdict as { error: string }).error }),
-        ...(insufficient ? { insufficient } : {}),
+        ...(quietInsufficient ? { insufficient: quietInsufficient } : {}),
       }
     })
     if (!noted.ok) return noted

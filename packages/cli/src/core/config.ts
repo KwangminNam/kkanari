@@ -1,4 +1,12 @@
-import { DEFAULT_ALWAYS_STABLE, DEFAULT_STABLE_USER_AGENTS, PROTO, type EdgeOptions } from '@kkanari/edge'
+import {
+  DEFAULT_ALWAYS_STABLE,
+  DEFAULT_STABLE_USER_AGENTS,
+  PROTO,
+  isSegmentName,
+  parseCidr,
+  type EdgeOptions,
+  type SegmentRule,
+} from '@kkanari/edge'
 
 // ───────────────────────── 사용자가 쓰는 형태 ─────────────────────────
 
@@ -12,6 +20,12 @@ export interface CanaryConfig {
   /** 기본값 { mode: 'spa' } */
   routing?: RoutingConfig
   sticky?: StickyConfig
+  /**
+   * 대상 정의. 이름 → 조건(IP 대역, User-Agent, 헤더, 쿠키 중 하나라도 맞으면).
+   * rollout.steps[].segments로 켜고, `kkanari fix <대상> <릴리스>`로 고정한다.
+   * 엣지 함수 옵션에 들어가므로 IaC 모듈 변수 segments와 같아야 한다.
+   */
+  segments?: Record<string, SegmentRule>
   /** 생략하면 deploy는 initialWeight로 시작하고 이후는 전부 수동이다 */
   rollout?: RolloutConfig
   /** 생략하면 자동 롤백이 없다 */
@@ -65,8 +79,13 @@ export interface RolloutConfig {
 }
 
 export interface RolloutStep {
-  /** 0 초과 100 이하. 뒤 단계일수록 커야 한다. 100이면 promote와 같다 */
-  weight: number
+  /**
+   * 0 초과 100 이하. 뒤 단계일수록 커야 한다. 100이면 promote와 같다.
+   * segments가 있으면 생략(0)하거나 앞 단계와 같아도 된다
+   */
+  weight?: number
+  /** 이 단계부터 켜는 대상. 켜진 대상은 이후 단계에도 이어진다 */
+  segments?: string[]
   /** 이 단계에 머무는 최소 시간. 마지막 단계에서는 무시한다 */
   pause?: Duration
   /** true면 이 단계로 들어가기 전에 `kkanari approve`를 기다린다. 첫 단계에 두면 0%로 올려 두고 기다린다 */
@@ -198,6 +217,7 @@ export interface ResolvedConfig {
     alwaysStable: string[]
   }
   sticky: { cookie: string; maxAgeDays: number; stableUserAgents: string[] }
+  segments: Record<string, SegmentRule>
   rollout: { steps: ResolvedStep[]; initialWeight: number }
   guard: ResolvedGuard | null
   notify: NotifyConfig
@@ -206,6 +226,8 @@ export interface ResolvedConfig {
 
 export interface ResolvedStep {
   weight: number
+  /** 이 단계에서 켜져 있는 대상 (앞 단계에서 켠 것 포함) */
+  segments: string[]
   /** 밀리초 */
   pauseMs: number
   approval: boolean
@@ -247,6 +269,9 @@ export function isValidWeight(n: unknown): n is number {
 
 const PREFIX_RE = /^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*$/
 const COOKIE_RE = /^[A-Za-z0-9_-]{1,32}$/
+/** 엣지 함수 코드 크기 한도(10KB) 안에 옵션이 들어가도록 */
+export const MAX_SEGMENTS = 10
+export const MAX_SEGMENT_CIDRS = 40
 /** 설정 파일에 자격증명을 적지 못하게 한다. 토큰은 환경변수 이름으로만 받는다 */
 const SECRET_KEY_RE = /(secret|password|token|accesskey|credential|apikey|privatekey)$/i
 
@@ -278,7 +303,7 @@ export function validateConfig(raw: unknown): ValidateResult {
   }
 
   if (!isObj(raw)) return { ok: false, errors: [{ path: '', message: '설정은 객체여야 한다' }] }
-  known(raw, '', ['app', 'provider', 'build', 'routing', 'sticky', 'rollout', 'guard', 'notify', 'retention'])
+  known(raw, '', ['app', 'provider', 'build', 'routing', 'sticky', 'segments', 'rollout', 'guard', 'notify', 'retention'])
 
   const app = str(raw.app, 'app')
 
@@ -350,6 +375,65 @@ export function validateConfig(raw: unknown): ValidateResult {
     ),
   }
 
+  // segments
+  const segments: Record<string, SegmentRule> = {}
+  if (raw.segments !== undefined) {
+    if (!isObj(raw.segments)) err('segments', '객체여야 한다')
+    else {
+      const names = Object.keys(raw.segments)
+      if (names.length > MAX_SEGMENTS) err('segments', `대상은 ${MAX_SEGMENTS}개까지다 (엣지 함수 코드 크기 한도)`)
+      let cidrs = 0
+      for (const name of names) {
+        const at = `segments.${name}`
+        if (!isSegmentName(name)) {
+          err(at, '이름은 영문 소문자·숫자·- 24자 이내여야 한다')
+          continue
+        }
+        const d = raw.segments[name]
+        if (!isObj(d)) {
+          err(at, '객체여야 한다')
+          continue
+        }
+        known(d, at, ['ip', 'userAgent', 'header', 'cookie'])
+        const rule: SegmentRule = {}
+        if (d.ip !== undefined) {
+          const ips = strList(d.ip, `${at}.ip`, [])
+          ips.forEach((c, i) => {
+            if (!parseCidr(c)) err(`${at}.ip[${i}]`, "'203.0.113.0/24'이나 '2001:db8::/32' 같은 CIDR이어야 한다")
+          })
+          cidrs += ips.length
+          if (ips.length) rule.ip = ips
+        }
+        if (d.userAgent !== undefined) {
+          const ua = str(d.userAgent, `${at}.userAgent`)
+          if (ua.length > 200) err(`${at}.userAgent`, '200자 이내여야 한다')
+          try {
+            new RegExp(ua, 'i')
+            if (ua) rule.userAgent = ua
+          } catch {
+            err(`${at}.userAgent`, '정규식으로 읽을 수 없다')
+          }
+        }
+        for (const kind of ['header', 'cookie'] as const) {
+          const v = d[kind]
+          if (v === undefined) continue
+          if (!isObj(v) || typeof v.name !== 'string' || typeof v.value !== 'string' || !v.value) {
+            err(`${at}.${kind}`, "{ name: '…', value: '…' } 모양이어야 한다")
+            continue
+          }
+          const nameRe = kind === 'header' ? /^[A-Za-z0-9-]{1,64}$/ : COOKIE_RE
+          if (!nameRe.test(v.name)) err(`${at}.${kind}.name`, '영문·숫자·- 이름이어야 한다')
+          rule[kind] = { name: kind === 'header' ? v.name.toLowerCase() : v.name, value: v.value }
+        }
+        if (!rule.ip && !rule.userAgent && !rule.header && !rule.cookie) {
+          err(at, 'ip, userAgent, header, cookie 중 하나는 있어야 한다')
+        }
+        segments[name] = rule
+      }
+      if (cidrs > MAX_SEGMENT_CIDRS) err('segments', `IP 대역은 모두 합쳐 ${MAX_SEGMENT_CIDRS}개까지다`)
+    }
+  }
+
   // rollout
   const rollout: ResolvedConfig['rollout'] = { steps: [], initialWeight: 5 }
   if (raw.rollout !== undefined) {
@@ -365,18 +449,30 @@ export function validateConfig(raw: unknown): ValidateResult {
         if (!Array.isArray(ro.steps) || ro.steps.length === 0) err('rollout.steps', '단계가 하나 이상 있어야 한다')
         else {
           let prev = 0
+          const active: string[] = []
           ro.steps.forEach((step: unknown, i: number) => {
             const at = `rollout.steps[${i}]`
             if (!isObj(step)) return err(at, '객체여야 한다')
-            known(step, at, ['weight', 'pause', 'approval'])
+            known(step, at, ['weight', 'pause', 'approval', 'segments'])
+            const added = step.segments === undefined ? [] : strList(step.segments, `${at}.segments`, [])
+            added.forEach((name, j) => {
+              if (!(name in segments)) err(`${at}.segments[${j}]`, `segments에 정의되지 않은 대상이다: ${name}`)
+            })
+            const fresh = added.filter((n) => !active.includes(n))
+            if (added.length && !fresh.length) err(`${at}.segments`, '앞 단계에서 이미 켠 대상이다')
             let weight = 0
-            if (!isValidWeight(step.weight) || step.weight <= 0) {
-              err(`${at}.weight`, '0 초과 100 이하여야 한다 (소수 둘째 자리까지)')
+            if (step.weight === undefined && fresh.length) {
+              weight = prev
+            } else if (!isValidWeight(step.weight) || (step.weight <= 0 && !fresh.length)) {
+              err(`${at}.weight`, '0 초과 100 이하여야 한다 (소수 둘째 자리까지). segments를 켜는 단계는 생략할 수 있다')
             } else {
               weight = step.weight
-              if (weight <= prev) err(`${at}.weight`, `앞 단계(${prev})보다 커야 한다`)
+              if (fresh.length ? weight < prev : weight <= prev) {
+                err(`${at}.weight`, fresh.length ? `앞 단계(${prev})보다 작을 수 없다` : `앞 단계(${prev})보다 커야 한다`)
+              }
               prev = weight
             }
+            active.push(...fresh)
             let pauseMs = 0
             if (step.pause !== undefined) {
               const ms = parseDuration(step.pause)
@@ -384,7 +480,7 @@ export function validateConfig(raw: unknown): ValidateResult {
               else pauseMs = ms
             }
             if (step.approval !== undefined && typeof step.approval !== 'boolean') err(`${at}.approval`, '불리언이어야 한다')
-            rollout.steps.push({ weight, pauseMs, approval: step.approval === true })
+            rollout.steps.push({ weight, pauseMs, approval: step.approval === true, segments: [...active] })
           })
         }
       }
@@ -581,7 +677,7 @@ export function validateConfig(raw: unknown): ValidateResult {
   }
 
   if (errors.length) return { ok: false, errors }
-  return { ok: true, config: { app, provider, build, routing, sticky, rollout, guard, notify, retention } }
+  return { ok: true, config: { app, provider, build, routing, sticky, segments, rollout, guard, notify, retention } }
 }
 
 /** 설정 파일에서 엣지 함수 옵션을 만든다. attach·init·doctor(비교)가 쓴다 */
@@ -598,5 +694,7 @@ export function toEdgeOptions(config: ResolvedConfig, secret: string): EdgeOptio
     maxAgeDays: config.sticky.maxAgeDays,
     secret,
     stableUserAgents: config.sticky.stableUserAgents,
+    // 대상을 쓰지 않으면 옵션 모양이 예전과 같다 (doctor 비교, IaC 모듈 변수 기본값과 맞춘다)
+    ...(Object.keys(config.segments).length ? { segments: config.segments } : {}),
   }
 }
