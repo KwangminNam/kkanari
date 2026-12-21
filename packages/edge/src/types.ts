@@ -84,6 +84,8 @@ export interface ResponseInput {
   /** viewer-request가 요청에 붙인 헤더가 보이면 그 값 */
   release: string | undefined
   channel: string | undefined
+  /** 강제 지정 쿠키로 정해졌으면 '1' */
+  pinned?: string | undefined
 }
 
 export interface ResponseResult {
@@ -94,4 +96,6 @@ export interface ResponseResult {
   cacheControl: string | null
   release: string | null
   channel: string | null
+  /** 강제 지정 쿠키로 정해졌는지. 쿠키가 HttpOnly라 앱 JS가 직접 볼 수 없어 헤더로 알려 준다 */
+  pinned: boolean
 }

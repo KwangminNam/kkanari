@@ -120,6 +120,36 @@ describe('Vite 플러그인으로 빌드한 결과 (B)', () => {
     expect(verified.ok).toBe(false)
   })
 
+  it('panel 옵션이 없으면 패널 파일도 스크립트도 넣지 않는다', () => {
+    expect(files.some((f) => f.startsWith('kkanari/'))).toBe(false)
+    expect(html).not.toContain('kkanari/loader.js')
+  })
+
+  it('P-05 panel: true → 로더를 <script src>로 부르고, 패널 파일이 릴리스 폴더에 함께 들어간다', async () => {
+    const out = await buildExample({ base: BASE, release: RELEASE, panel: true })
+    const panelHtml = readFileSync(join(out, 'index.html'), 'utf8')
+    expect(panelHtml).toContain(`<script type="module" src="${BASE}kkanari/loader.js"></script>`)
+    // CSP가 인라인 스크립트를 막는 앱에서도 동작하도록 인라인 스크립트가 없다
+    expect(panelHtml).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/)
+    const loader = readFileSync(join(out, 'kkanari/loader.js'), 'utf8')
+    // 모든 방문자가 받는 파일. 패널 본체는 켤 때만 받는다
+    expect(Buffer.byteLength(loader)).toBeLessThanOrEqual(1024)
+    expect(loader).toContain('./panel.js')
+    expect(loader).not.toContain('kkanari-panel')
+    expect(existsSync(join(out, 'kkanari/panel.js'))).toBe(true)
+    // 배포 전 검사도 통과하고, 엣지는 패널 파일을 릴리스 폴더에서 그대로 준다
+    expect(await verifyOutput(out, await collectFiles(out), RELEASE, 'releases')).toEqual({ ok: true })
+    const state: ChannelState = { stable: RELEASE, canary: null, weight: 0, salt: 's', previews: [] }
+    const deps = { sha256: (s: string) => createHash('sha256').update(s).digest('hex') }
+    const r = route(
+      { uri: `${BASE}kkanari/panel.js`, pinQuery: undefined, cookies: {}, ip: '1.1.1.1', userAgent: 'x', acceptLanguage: 'ko' },
+      state,
+      defaultEdgeOptions('secret'),
+      deps,
+    )
+    expect(r).toEqual({ kind: 'pass', uri: `${BASE}kkanari/panel.js` })
+  })
+
   it('vite.config의 base가 KKANARI_BASE와 다르면 빌드를 멈춘다', () => {
     const plugin = canary({ base: BASE, release: RELEASE })
     const config = plugin.config as (c: { base?: string }) => unknown

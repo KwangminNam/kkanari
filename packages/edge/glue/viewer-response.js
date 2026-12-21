@@ -29,6 +29,7 @@ function handler(event) {
         acceptLanguage: headerValue(req.headers, 'accept-language'),
         release: headerValue(req.headers, 'x-canary-release') || undefined,
         channel: headerValue(req.headers, 'x-canary-channel') || undefined,
+        pinned: headerValue(req.headers, 'x-canary-pinned') || undefined,
       },
       OPTIONS,
       DEPS
@@ -45,7 +46,9 @@ function handler(event) {
       res.headers['x-canary-release'] = { value: out.release };
       res.headers['x-canary-channel'] = { value: out.channel };
       res.headers['server-timing'] = {
-        value: 'canary-channel;desc="' + out.channel + '", canary-release;desc="' + out.release + '"',
+        value:
+          'canary-channel;desc="' + out.channel + '", canary-release;desc="' + out.release + '"' +
+          (out.pinned ? ', canary-pinned;desc="1"' : ''),
       };
     }
   } catch (e) {}

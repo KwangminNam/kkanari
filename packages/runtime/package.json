@@ -2,12 +2,31 @@
   "name": "@kkanari/runtime",
   "version": "0.1.0",
   "license": "MIT",
-  "description": "앱에서 읽는 릴리스 정보. 의존성 없음",
+  "description": "앱에서 읽는 릴리스 정보와 앱 안 패널. 의존성 없음",
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": [
+    "./dist/browser/*",
+    "./dist/panel-loader.js"
+  ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
-  "files": ["dist"],
-  "scripts": { "build": "tsc -p tsconfig.json", "typecheck": "tsc -p tsconfig.json --noEmit" }
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./panel": {
+      "types": "./dist/panel.d.ts",
+      "default": "./dist/panel.js"
+    },
+    "./browser/loader.js": "./dist/browser/loader.js",
+    "./browser/panel.js": "./dist/browser/panel.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/browser.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  }
 }

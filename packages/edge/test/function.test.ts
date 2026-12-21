@@ -161,6 +161,18 @@ describe('빌드된 viewer-request 함수', () => {
       expect(location.startsWith('//'), location).toBe(false)
     }
   })
+  it('P-01 역할 이름으로 고정하면 쿠키에는 릴리스 ID가 들어가고, 이후 요청에 고정 표시가 붙는다', async () => {
+    const { handler } = load('viewer-request', stored(state({ weight: 5 })))
+    const res = (await handler(requestEvent('/cart', { querystring: { __canary: { value: 'canary' } } }))) as any
+    expect(res.statusCode).toBe(302)
+    expect(res.headers.location.value).toBe('/cart')
+    expect(res.cookies.__cv_pin.value).toBe('c3d4e5f')
+    const req = (await handler(requestEvent('/cart', { cookies: { __cv_pin: { value: 'c3d4e5f' } } }))) as any
+    expect(req.headers['x-canary-channel'].value).toBe('canary')
+    expect(req.headers['x-canary-pinned'].value).toBe('1')
+    const normal = (await handler(requestEvent('/cart'))) as any
+    expect(normal.headers['x-canary-pinned']).toBeUndefined()
+  })
   it('S-17 강제 지정 해제', async () => {
     const { handler } = load('viewer-request', stored(state()))
     const res = (await handler(requestEvent('/', { querystring: { __canary: { value: 'off' } } }))) as any
@@ -248,6 +260,17 @@ describe('빌드된 viewer-response 함수', () => {
       'canary-channel;desc="canary", canary-release;desc="c3d4e5f"',
     )
     expect(res.cookies.__cv).toBeDefined()
+  })
+
+  it('P-04 강제 지정이면 Server-Timing에 canary-pinned를 더한다', () => {
+    const { handler } = load('viewer-response', { throws: true })
+    const event = responseEvent('/releases/c3d4e5f/index.html')
+    event.request.headers['x-canary-release'] = { value: 'c3d4e5f' }
+    event.request.headers['x-canary-channel'] = { value: 'canary' }
+    event.request.headers['x-canary-pinned'] = { value: '1' }
+    expect((handler(event) as any).headers['server-timing'].value).toBe(
+      'canary-channel;desc="canary", canary-release;desc="c3d4e5f", canary-pinned;desc="1"',
+    )
   })
 
   it('자산 직접 요청은 캐시 헤더를 그대로 둔다', () => {

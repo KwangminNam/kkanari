@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import type { Plugin } from 'vite'
 
 export interface CanaryPluginOptions {
@@ -5,6 +7,23 @@ export interface CanaryPluginOptions {
   release?: string
   /** 자산 경로 접두어. 기본값은 환경변수 KKANARI_BASE, 없으면 Vite 설정 그대로 */
   base?: string
+  /**
+   * 앱 안 패널. 이 화면이 어느 버전인지 보여 주고 내 브라우저만 canary·stable로 고정한다.
+   * 일반 방문자에게는 뜨지 않는다(`?__kkanari_debug=1`로 켜거나 고정된 화면일 때만).
+   * 모든 방문자는 1KB 이하의 로더만 받고, 패널 본체는 켤 때만 받는다.
+   */
+  panel?: boolean
+}
+
+/** 빌드 결과 안의 패널 파일 경로. base 아래에 놓인다 */
+const PANEL_DIR = 'kkanari'
+
+function panelFiles(): Record<string, string> {
+  const require = createRequire(import.meta.url)
+  return {
+    'loader.js': readFileSync(require.resolve('@kkanari/runtime/browser/loader.js'), 'utf8'),
+    'panel.js': readFileSync(require.resolve('@kkanari/runtime/browser/panel.js'), 'utf8'),
+  }
 }
 
 /**
@@ -20,6 +39,9 @@ export interface CanaryPluginOptions {
 export function canary(options: CanaryPluginOptions = {}): Plugin {
   const release = options.release ?? process.env.KKANARI_RELEASE ?? 'local'
   const base = options.base ?? process.env.KKANARI_BASE
+  let resolvedBase = '/'
+  let files: Record<string, string> | null = null
+  const panel = () => (files ??= panelFiles())
 
   return {
     name: 'kkanari',
@@ -35,8 +57,37 @@ export function canary(options: CanaryPluginOptions = {}): Plugin {
         define: { __KKANARI_RELEASE__: JSON.stringify(release) },
       }
     },
+    configResolved(config) {
+      resolvedBase = config.base
+    },
+    configureServer(server) {
+      if (!options.panel) return
+      // 개발 서버에서도 같은 주소로 준다 (엣지 헤더가 없으니 채널은 '알 수 없음'으로 보인다)
+      server.middlewares.use((req, res, next) => {
+        const path = (req.url ?? '').split('?')[0] ?? ''
+        const prefix = `${resolvedBase}${PANEL_DIR}/`
+        const name = path.startsWith(prefix) ? path.slice(prefix.length) : ''
+        const body = name ? panel()[name] : undefined
+        if (body === undefined) return next()
+        res.setHeader('content-type', 'text/javascript; charset=utf-8')
+        res.end(body)
+      })
+    },
+    generateBundle() {
+      if (!options.panel) return
+      for (const [name, source] of Object.entries(panel())) {
+        this.emitFile({ type: 'asset', fileName: `${PANEL_DIR}/${name}`, source })
+      }
+    },
     transformIndexHtml() {
-      return [{ tag: 'meta', attrs: { name: 'kkanari-release', content: release }, injectTo: 'head' }]
+      const tags: { tag: string; attrs: Record<string, string>; injectTo: 'head' | 'body' }[] = [
+        { tag: 'meta', attrs: { name: 'kkanari-release', content: release }, injectTo: 'head' },
+      ]
+      // 인라인 스크립트를 쓰지 않는다. 앱의 CSP가 인라인을 막아도 동작하게
+      if (options.panel) {
+        tags.push({ tag: 'script', attrs: { type: 'module', src: `${resolvedBase}${PANEL_DIR}/loader.js` }, injectTo: 'body' })
+      }
+      return tags
     },
   }
 }

@@ -2,6 +2,8 @@
  * 이 패키지는 버전을 **고르지 않는다.** 버전은 CDN에서 이미 정해졌고, 여기서는 그 결과를 앱에 알려 줄 뿐이다.
  */
 
+import { serverTiming } from './timing.js'
+
 /** 빌드 도구가 치환해 넣는 값 (@kkanari/vite의 define) */
 declare const __KKANARI_RELEASE__: string | undefined
 declare const process: { env: Record<string, string | undefined> }
@@ -37,21 +39,6 @@ function readRelease(): string {
  */
 export const release: string = readRelease()
 
-function serverTiming(name: string): string | null {
-  try {
-    const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined
-    const entries = nav && nav.serverTiming
-    if (!entries) return null
-    for (let i = 0; i < entries.length; i++) {
-      const entry = entries[i]
-      if (entry && entry.name === name) return entry.description || null
-    }
-  } catch {
-    // Server-Timing을 지원하지 않는 브라우저
-  }
-  return null
-}
-
 /**
  * 이 페이지가 어느 채널로 나왔는지. 알 수 없으면 null.
  *
@@ -68,6 +55,15 @@ export function getChannel(): Channel | null {
 export function isCanary(): boolean | null {
   const channel = getChannel()
   return channel === null ? null : channel === 'canary'
+}
+
+/**
+ * `?__canary=`로 고정된 화면인지. 알 수 없으면 null.
+ * 고정 쿠키는 HttpOnly라 JS가 못 읽으므로 엣지가 Server-Timing에 실어 준 값을 본다.
+ */
+export function isPinned(): boolean | null {
+  if (getChannel() === null) return null
+  return serverTiming('canary-pinned') === '1'
 }
 
 const RELOAD_KEY = '__canary_reloaded'

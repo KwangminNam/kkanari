@@ -27,8 +27,11 @@ export const BUCKETS = 10000
 var ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
 var VID_RE = /^[A-Za-z0-9_-]{8,64}$/
 
+/** `?__canary=` 값으로 따로 쓰는 단어. 릴리스 ID로 쓸 수 없다 */
+export const RESERVED_IDS = ['off', 'canary', 'stable']
+
 export function isReleaseId(v: unknown): v is string {
-  return typeof v === 'string' && ID_RE.test(v)
+  return typeof v === 'string' && ID_RE.test(v) && RESERVED_IDS.indexOf(v) < 0
 }
 
 export function isVisitorId(v: unknown): v is string {
@@ -248,6 +251,12 @@ export function route(
 
   var q = input.pinQuery
   if (q === 'off') return { kind: 'redirect', pin: 'clear', uri: uri }
+  // 이름 대신 역할로 고정한다. 앱 안 패널처럼 지금 canary의 ID를 모르는 쪽이 쓴다.
+  // 쿠키에는 그 순간의 릴리스 ID가 들어가므로, 그 릴리스가 물러나면 고정도 저절로 풀린다
+  if (q === 'canary' || q === 'stable') {
+    var target = q === 'canary' ? state.canary : state.stable
+    return target ? { kind: 'redirect', pin: target, uri: uri } : { kind: 'redirect', pin: 'clear', uri: uri }
+  }
   if (isAllowedPin(q, state)) return { kind: 'redirect', pin: q, uri: uri }
 
   var release = state.stable
@@ -328,6 +337,7 @@ export function respond(input: ResponseInput, opts: EdgeOptions, deps: EdgeDeps)
     cacheControl: null,
     release: input.release || null,
     channel: input.channel || null,
+    pinned: input.pinned === '1',
   }
   if (!rewritten) return out
 

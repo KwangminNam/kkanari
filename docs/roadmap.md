@@ -11,12 +11,28 @@ kkanari는 개발 중이다. 지금까지 된 것과 확인된 것은 [poc-check
 | GitHub Actions 워크플로 실측 | `init`이 만드는 세 워크플로를 실제로 돌려 본 적이 없다 | OIDC 역할, `production` 환경 승인, cron 지연, 자동 롤백 시 종료 코드 5 |
 | 실제 브라우저 테스트 (Playwright) | 지금은 curl로만 확인했다 | 뒤로 가기 캐시, 탭을 열어 둔 채 롤백, 모바일 Safari, `reloadOnChunkError` |
 
+## 배포 전략 넓히기
+
+외부 검토(2026-12-21)에서 제안받은 것. 바탕(버전마다 폴더 + 엣지에서 고르기 + 상태는 KVS)이 카나리 전용이 아니라서 얹을 수 있다. 위에서부터 한다.
+
+| 할 일 | 내용 | 메모 |
+|---|---|---|
+| 블루그린 문서화 | `deploy --preview` → 확인 → `promote`. 이미 되는 것 | `rollout.steps: [{ weight: 100, approval: true }]` 예시 |
+| 트래픽 전 자동 점검 | canary 0%에서 미리 보기 주소로 Playwright 등 핵심 화면 점검, 통과해야 첫 비율 시작 | 첫 단계 승인 자리에 사람 대신 테스트 |
+| **대상 지정 배포 (링 배포)** | 비율이 아니라 "누구"로 나눈다. 사내 IP → 5% → 25% → 100%. 옛 앱 웹뷰는 특정 릴리스에 고정 | 대상 정의(IP 대역, User-Agent, 헤더·쿠키)는 함수 옵션, 켜진 대상은 KVS(`g`, `f`). KVS 모양이 바뀌어 `PROTO` 2. 켜진 대상은 이후 단계에 누적. IP는 사무실·VPN 출구만 잡히고 헤더·쿠키는 위조 가능(접근 제어 아님). 사내 단계는 표본이 적어 guard 대신 시간 + 승인. CIDR 비교 비용을 L3에서 잰다 |
+| 예약 전환 | "내일 10시에 100%" | `tick`에 시각 조건. cron 지연 수 분 |
+| 점검 페이지 스위치 | 점검 릴리스로 즉시 전체 전환, 끝나면 복귀 | `kkanari maintenance on/off`로 분리 (`promote`로 흉내 내면 이력이 꼬인다) |
+
+A/B 테스트는 하지 않는다. 같은 사람이 몇 주 같은 그룹에 있어야 하는데 배포마다 salt가 바뀌고, 실험 통계는 범위 밖이다.
+
 ## 그다음
 
 | 할 일 | 메모 |
 |---|---|
 | Sentry·Datadog 실제 계정으로 확인 | Datadog은 버전 검색어(`version:`)와 오류 종류 속성(`@issue.id`)이 문서로 확인되지 않았다 |
 | Next.js static export 실제 배포 | App Router의 RSC 페이로드(`.txt`)가 전환 뒤 열린 탭에서 어떻게 되는지 |
+| 앱 안 패널: `@kkanari/next` 옵션 | 지금 Next.js는 `autoMountPanel()`을 직접 부른다 |
+| 앱 안 패널: 실제 CloudFront에서 확인 | 로컬 엣지(같은 `route()`/`respond()`)로만 확인했다 |
 | Vue·Svelte 예제와 실측 | "React 전용이 아니다"의 근거 |
 | `static` 모드 404 페이지 | 사용자 지정 오류 응답이 `_stable/404.html`을 가져올 때 요청 함수를 다시 거치는지 (거치면 `.html` 차단에 걸린다) |
 | 기존 viewer-request 함수와 자동 합치기 | 지금은 손으로 합친다 ([adoption.md](adoption.md#기존-함수와-합치기)) |

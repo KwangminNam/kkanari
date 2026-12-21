@@ -4,6 +4,7 @@ import {
   bucketOf,
   buildQuery,
   deriveVisitorId,
+  isReleaseId,
   parseState,
   respond,
   route,
@@ -274,6 +275,27 @@ describe('버전 선택과 사용자 고정 (S)', () => {
       uri: '/x',
     })
   })
+  it('P-01 ?__canary=canary·stable → 그 순간의 릴리스 ID로 고정한다 (앱 안 패널용)', () => {
+    expect(route(input('/a', { pinQuery: 'canary' }), state({ weight: 5 }), opts, deps)).toEqual({
+      kind: 'redirect',
+      pin: 'c3d4e5f',
+      uri: '/a',
+    })
+    expect(route(input('/a', { pinQuery: 'stable' }), state({ weight: 5 }), opts, deps)).toEqual({
+      kind: 'redirect',
+      pin: 'a1b2c3d',
+      uri: '/a',
+    })
+  })
+  it('P-02 canary가 없을 때 ?__canary=canary는 고정을 푼다', () => {
+    expect(route(input('/', { pinQuery: 'canary' }), idle, opts, deps)).toEqual({ kind: 'redirect', pin: 'clear', uri: '/' })
+  })
+  it('P-03 canary·stable·off는 릴리스 ID가 될 수 없다', () => {
+    for (const word of ['canary', 'stable', 'off']) expect(isReleaseId(word), word).toBe(false)
+    expect(isReleaseId('canary-2')).toBe(true)
+    // 쿠키에 역할 이름이 들어 있어도 고정으로 보지 않는다
+    expect(pick(state({ weight: 0 }), { cookies: { __cv_pin: 'canary' } })).toMatchObject({ pinned: false })
+  })
   it('S-18 고정해 둔 canary가 롤백되면 고정이 풀린다', () => {
     expect(pick(idle, { cookies: { __cv_pin: 'c3d4e5f' } })).toMatchObject({
       release: 'a1b2c3d',
@@ -375,7 +397,12 @@ describe('viewer-response', () => {
   })
   it('릴리스 폴더의 자산을 직접 요청한 응답은 건드리지 않는다', () => {
     const r = respond({ ...base, uri: '/releases/c3d4e5f/assets/main.js' }, opts, deps)
-    expect(r).toEqual({ rewritten: false, cookie: null, cacheControl: null, release: null, channel: null })
+    expect(r).toEqual({ rewritten: false, cookie: null, cacheControl: null, release: null, channel: null, pinned: false })
+  })
+  it('P-04 강제 지정으로 나간 응답인지 알려 준다', () => {
+    const hit = { ...base, uri: '/releases/c3d4e5f/index.html', release: 'c3d4e5f', channel: 'canary' }
+    expect(respond({ ...hit, pinned: '1' }, opts, deps).pinned).toBe(true)
+    expect(respond(hit, opts, deps).pinned).toBe(false)
   })
   it('Sec-11 쿠키 속성', () => {
     const r = respond(base, opts, deps)

@@ -201,7 +201,7 @@ next     25%
 
 | 하고 싶은 것 | 방법 |
 |---|---|
-| 내 브라우저에서 새 버전 보기 | `https://<주소>/?__canary=<canary ID>` (해제: `?__canary=off`) |
+| 내 브라우저에서 새 버전 보기 | `https://<주소>/?__canary=canary` (stable은 `=stable`, 해제는 `=off`, 특정 릴리스는 `=<ID>`) |
 | 비율 바꾸기 | `npx kkanari set 50` |
 | 모두에게 내보내기 | `npx kkanari promote` |
 | 카나리 중단 | `npx kkanari rollback` |
@@ -212,6 +212,8 @@ next     25%
 비율 변경은 15초 안팎부터 반영되기 시작해 1분 안팎에 모든 방문자에게 퍼진다.
 
 명령 대신 화면으로 보고 조작하려면 `npx kkanari ui`를 실행해 터미널에 나온 주소를 연다. 이 컴퓨터(127.0.0.1)에서만 열리고, 주소에 든 일회용 토큰이 있어야 한다.
+
+QA·기획자가 운영 사이트에서 지금 화면이 어느 버전인지 보고 canary·stable을 오가려면 앱 안 패널을 켠다. 빌드 플러그인에 `canary({ panel: true })`를 주고, 사이트를 `?__kkanari_debug=1`로 연다. 일반 방문자에게는 뜨지 않고 800B 정도의 로더만 받는다. 패널은 **내 브라우저 하나만** 바꾼다. 비율·승인·롤백은 `kkanari ui`의 몫이다. 이 기능은 엣지 함수가 최신이어야 한다(Terraform 다시 적용 또는 `kkanari attach`).
 
 > **단계(5% → 25% → 100%)는 저절로 올라가지 않는다.** 누군가 주기적으로 `kkanari tick`을 실행해야 한다. 방법은 둘이다.
 > - 배포하고 이어서 지켜보기: `npx kkanari deploy --watch` (1분마다 판단, 승인 단계에서 멈춘다)
@@ -289,7 +291,7 @@ module.exports = withCanary({ output: 'export' })
 | `@kkanari/edge` | 엣지 판단 로직(순수 함수)과 CloudFront Function 소스 |
 | `@kkanari/vite` | Vite 플러그인 |
 | `@kkanari/next` | `next.config` 헬퍼 (static export 전용) |
-| `@kkanari/runtime` | 앱에서 읽는 릴리스 ID. 의존성 0 |
+| `@kkanari/runtime` | 앱에서 읽는 릴리스 ID·채널과 앱 안 패널(`/panel`). 의존성 0 |
 | `infra/terraform` | Terraform 모듈: KVS, 함수 2개, IAM |
 
 ## 문서

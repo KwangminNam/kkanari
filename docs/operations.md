@@ -22,7 +22,7 @@
 | 비율을 직접 정하고 싶다 | `kkanari set 40` (자동 진행은 멈춘다) |
 | 급해서 바로 전체에 내보낸다 | `kkanari deploy --weight 100` 또는 진행 중이면 `kkanari promote` |
 | 진행 중인 canary를 새 커밋으로 바꾼다 | `kkanari deploy --replace` |
-| QA가 미리 본다 | `https://shop.com/?__canary=<id>` (해제는 `?__canary=off`) |
+| QA가 미리 본다 | `https://shop.com/?__canary=canary` (`=stable`, `=<id>`, 해제는 `=off`). 앱 안 패널을 켜 두면 버튼으로 한다 |
 | PR을 실제 도메인에서 본다 | `kkanari deploy --preview --release pr-123` → `?__canary=pr-123` → `kkanari preview rm pr-123` |
 | 지금 누가 무엇을 보는지 모르겠다 | `kkanari status`, `kkanari simulate /경로 --cookie <방문자 ID>` |
 | 뭔가 이상하다 | `kkanari doctor`, `kkanari doctor --live https://shop.com/` |
@@ -99,6 +99,32 @@ kkanari ui
 - 이 컴퓨터(127.0.0.1)에서만 열린다. 주소에 든 일회용 토큰이 있어야 하고, 화면을 연 뒤 주소창에서 토큰을 지운다. 다른 사이트가 이 화면으로 요청을 보내 롤백시키지 못하게 `Origin`·`Host`를 확인한다.
 - 포트는 기본으로 비어 있는 임의 포트다. `--port 3000`처럼 흔한 포트를 고르면 다른 개발 서버와 부딪힐 수 있다. 실제로 3000번을 다른 서버가 모든 주소로 잡고 있을 때, kkanari는 오류 없이 떴는데 브라우저는 다른 서버를 열었다.
 - 배포(`deploy`), 정리(`prune`), 인프라 변경(`attach`)은 화면에서 하지 않는다.
+
+## 앱 안 패널
+
+운영 사이트 화면 구석에 뜨는 배지다. 이 화면의 채널(stable·canary·preview·fallback)과 릴리스 ID를 보여 주고, **내 브라우저 하나만** canary·stable로 고정하거나 풀어 준다. 다른 방문자에게는 영향이 없고, AWS 권한도 필요 없다.
+
+| | `kkanari ui` | 앱 안 패널 |
+|---|---|---|
+| 바꾸는 범위 | 모든 방문자 | 내 브라우저 하나 |
+| 누가 | 배포 담당 개발자 | QA, 기획자, 개발자 |
+| 권한 | AWS 자격증명, 지표 API 키 | 없음 |
+
+켜는 법
+
+```ts
+// vite.config.ts
+canary({ panel: true })
+```
+
+- `?__kkanari_debug=1`로 들어오면 뜨고, 그 탭에서는 계속 뜬다. `?__kkanari_debug=0`이나 패널의 ×로 끈다.
+- 고정된 화면이면 쿼리 없이도 뜬다. 고정을 풀 수단이 보여야 하기 때문이다.
+- 일반 방문자는 로더(1KB 이하)만 받고, 패널 본체는 켤 때만 받는다. 로더는 `<script src>`로 불러서 인라인 스크립트를 막은 CSP에서도 동작한다.
+- 버튼은 `?__canary=canary|stable|off`로 이동한다. 엣지가 그 순간의 릴리스 ID로 쿠키를 심으므로, 고정한 canary가 롤백되면 고정도 저절로 풀린다.
+- 고정 쿠키는 도메인마다 따로다. `www`와 맨 도메인을 같이 쓰면 각각 고정한다.
+- Next.js나 다른 빌드 도구에서는 직접 붙인다: `import('@kkanari/runtime/panel').then((m) => m.autoMountPanel())`.
+
+엣지 함수가 이 기능 이전 버전이면 채널이 "알 수 없음"으로 나오거나 고정 버튼이 동작하지 않는다. Terraform을 다시 적용하거나 `kkanari attach`로 함수를 바꾼다.
 
 ## 알림
 

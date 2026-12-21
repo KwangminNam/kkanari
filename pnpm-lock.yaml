@@ -74,6 +74,10 @@ importers:
   packages/runtime: {}
 
   packages/vite:
+    dependencies:
+      '@kkanari/runtime':
+        specifier: workspace:^
+        version: link:../runtime
     devDependencies:
       vite:
         specifier: ^5.4.0

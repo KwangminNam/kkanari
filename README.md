@@ -203,7 +203,7 @@ From here you can:
 
 | Goal | How |
 |---|---|
-| See the new release in your own browser | `https://<domain>/?__canary=<canary id>` (undo with `?__canary=off`) |
+| See the new release in your own browser | `https://<domain>/?__canary=canary` (`=stable` for stable, `=off` to undo, `=<id>` for a specific release) |
 | Change the ratio | `npx kkanari set 50` |
 | Ship it to everyone | `npx kkanari promote` |
 | Stop the canary | `npx kkanari rollback` |
@@ -211,7 +211,11 @@ From here you can:
 | List stored releases | `npx kkanari list` |
 | Measure the real ratio and check the setup | `npx kkanari doctor --live https://<domain>/` |
 
-A ratio change takes about 15 seconds to reach visitors.
+A ratio change starts reaching visitors in about 15 seconds and reaches all of them in about a minute.
+
+To see and drive the rollout on a screen instead, run `npx kkanari ui` and open the address it prints. It only listens on 127.0.0.1 and needs the one-time token in that address.
+
+For QA and product people on the live site, turn on the in-app panel: pass `canary({ panel: true })` to the build plugin and open the site with `?__kkanari_debug=1`. It shows which release this page is and lets you pin **your own browser** to canary or stable. Regular visitors never see it and only download an ~800-byte loader. Ratio, approval and rollback stay in `kkanari ui`. The panel needs the latest edge functions (re-apply Terraform or run `kkanari attach`).
 
 > **Steps (5% → 25% → 100%) do not advance by themselves.** Something has to run `kkanari tick` regularly. There are two ways:
 > - Deploy and keep watching: `npx kkanari deploy --watch` (checks every minute and stops at an approval step)
@@ -289,7 +293,7 @@ Details (Korean): [docs/security.md](docs/security.md)
 | `@kkanari/edge` | edge routing logic (pure functions) and the CloudFront Function sources |
 | `@kkanari/vite` | Vite plugin |
 | `@kkanari/next` | `next.config` helper (static export only) |
-| `@kkanari/runtime` | release ID for your app. Zero dependencies |
+| `@kkanari/runtime` | release ID and channel for your app, plus the in-app panel (`/panel`). Zero dependencies |
 | `infra/terraform` | Terraform module: KeyValueStore, two functions, IAM |
 
 ## Documentation

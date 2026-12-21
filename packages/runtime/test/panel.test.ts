@@ -1,0 +1,100 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { decidePanel } from '../src/panel-gate.js'
+import { pinUrl, readView, renderPanel } from '../src/panel.js'
+
+function memory(init: Record<string, string> = {}) {
+  const data = { ...init }
+  return { getItem: (k: string) => data[k] ?? null, setItem: (k: string, v: string) => void (data[k] = v), data }
+}
+
+describe('패널을 띄울지 (P)', () => {
+  it('일반 방문자에게는 뜨지 않는다', () => {
+    expect(decidePanel({ search: '', storage: memory(), pinned: false })).toBe(false)
+    expect(decidePanel({ search: '?q=1', storage: null, pinned: false })).toBe(false)
+  })
+  it('?__kkanari_debug=1이면 켜고 같은 탭 동안 기억한다. =0이면 끈다', () => {
+    const s = memory()
+    expect(decidePanel({ search: '?__kkanari_debug=1', storage: s, pinned: false })).toBe(true)
+    expect(decidePanel({ search: '', storage: s, pinned: false })).toBe(true)
+    expect(decidePanel({ search: '?__kkanari_debug=0', storage: s, pinned: true })).toBe(false)
+    expect(decidePanel({ search: '', storage: s, pinned: true })).toBe(false)
+  })
+  it('고정된 화면이면 켠다. 고정을 풀 수단이 보여야 한다', () => {
+    expect(decidePanel({ search: '', storage: memory(), pinned: true })).toBe(true)
+  })
+  it('저장소가 예외를 던져도 쿼리대로 한다', () => {
+    const broken = {
+      getItem: () => {
+        throw new Error('blocked')
+      },
+      setItem: () => {
+        throw new Error('blocked')
+      },
+    }
+    expect(decidePanel({ search: '?__kkanari_debug=1', storage: broken, pinned: false })).toBe(true)
+    expect(decidePanel({ search: '', storage: broken, pinned: false })).toBe(false)
+  })
+})
+
+describe('고정 주소', () => {
+  it('다른 쿼리와 해시는 그대로 두고 __canary만 바꾼다', () => {
+    expect(pinUrl('https://shop.example/cart?sort=price#top', 'canary')).toBe(
+      'https://shop.example/cart?sort=price&__canary=canary#top',
+    )
+    expect(pinUrl('https://shop.example/?__canary=stable', 'off')).toBe('https://shop.example/?__canary=off')
+  })
+  it('경로가 //로 시작해도 다른 도메인 주소가 되지 않는다', () => {
+    const href = pinUrl('https://shop.example//evil.com/', 'stable')
+    expect(new URL(href, 'https://shop.example/').origin).toBe('https://shop.example')
+  })
+})
+
+describe('패널 화면', () => {
+  const base = { timingRelease: 'c3d4e5f', buildRelease: 'local', pinned: false, navigationType: 'navigate', want: null }
+
+  it('채널·릴리스·고정 여부', () => {
+    const v = readView({ ...base, channel: 'canary', pinned: true })
+    expect(v).toEqual({ channel: 'canary', release: 'c3d4e5f', pinned: true, unknown: null, noCanary: false })
+    const html = renderPanel(v)
+    expect(html).toContain('data-t="canary" aria-pressed="true"')
+    expect(html).toContain('고정됐다')
+  })
+  it('분배로 canary가 된 화면은 "자동"이 눌린 상태다', () => {
+    const html = renderPanel(readView({ ...base, channel: 'canary' }))
+    expect(html).toContain('data-t="off" aria-pressed="true"')
+    expect(html).not.toContain('고정됐다')
+  })
+  it('채널을 모르면 이유를 보여 준다', () => {
+    expect(readView({ ...base, channel: null, timingRelease: null, navigationType: 'back_forward' })).toMatchObject({
+      unknown: 'restored',
+      release: 'local',
+    })
+    expect(renderPanel(readView({ ...base, channel: null, timingRelease: null }))).toContain('엣지 응답 헤더가 없다')
+  })
+  it('canary로 고정하려 했는데 canary가 없으면 알려 준다', () => {
+    expect(renderPanel(readView({ ...base, channel: 'stable', want: 'canary' }))).toContain('지금 canary가 없다')
+  })
+  it('헤더 값을 그대로 HTML에 넣지 않는다', () => {
+    const html = renderPanel(readView({ ...base, channel: 'stable', timingRelease: '<img src=x onerror=alert(1)>' }))
+    expect(html).not.toContain('<img')
+  })
+})
+
+describe('isPinned', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  it('엣지가 실어 준 canary-pinned를 읽는다', async () => {
+    vi.resetModules()
+    const { isPinned } = await import('../src/index.js')
+    expect(isPinned()).toBeNull()
+    vi.stubGlobal('performance', {
+      getEntriesByType: () => [
+        { serverTiming: [{ name: 'canary-channel', description: 'canary' }, { name: 'canary-pinned', description: '1' }] },
+      ],
+    })
+    expect(isPinned()).toBe(true)
+    vi.stubGlobal('performance', {
+      getEntriesByType: () => [{ serverTiming: [{ name: 'canary-channel', description: 'stable' }] }],
+    })
+    expect(isPinned()).toBe(false)
+  })
+})

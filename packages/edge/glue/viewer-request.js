@@ -85,5 +85,6 @@ async function handler(event) {
   req.uri = result.uri;
   req.headers['x-canary-release'] = { value: result.release };
   req.headers['x-canary-channel'] = { value: result.channel };
+  if (result.pinned) req.headers['x-canary-pinned'] = { value: '1' };
   return req;
 }
