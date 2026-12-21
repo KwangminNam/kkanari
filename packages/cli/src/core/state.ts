@@ -184,6 +184,19 @@ export function applyAction(
   ): Outcome => {
     const changed = next !== null && (channel === null || !sameChannel(channel, next))
     let r = nextRollout
+    // 방금까지 트래픽을 받다가 이제 안 받는 릴리스를 남긴다. prune이 최근 N일 안에 쓰인 릴리스를 지키는 근거다.
+    // 열린 탭은 며칠 동안 그 릴리스의 조각을 요청한다 (rollback은 canary를 이미 기록한다)
+    if (changed && channel) {
+      const serving = new Set([next!.stable, next!.canary].filter((v): v is string => v !== null))
+      const retired: HistoryEntry[] = []
+      if (!serving.has(channel.stable)) {
+        retired.push({ at, action: 'retired', release: channel.stable, weight: 0, actor: ctx.actor, reason: 'stable에서 물러남' })
+      }
+      if (channel.canary && !serving.has(channel.canary) && action.type !== 'rollback') {
+        retired.push({ at, action: 'retired', release: channel.canary, weight: 0, actor: ctx.actor, reason: 'canary가 중단됨' })
+      }
+      if (retired.length) r = { ...r, history: [...r.history, ...retired].slice(-HISTORY_LIMIT) }
+    }
     if (opts.history) {
       const entry: HistoryEntry = {
         at,
@@ -217,11 +230,16 @@ export function applyAction(
       salt: channel?.salt ?? release,
       previews: (channel?.previews ?? []).filter((p) => p !== release),
     }
+    // 진행 중이던 다른 canary를 버리면 rollback처럼 알린다 (promote <id>)
+    const dropped = channel?.canary && channel.canary !== release ? channel.canary : null
     return done(
       next,
       { ...idleFields(rollout), previousStable: previous === release ? rollout.previousStable : previous },
       {
-        events: [{ type: 'promoted', release, previous, ...(unguarded ? { unguarded } : {}) }],
+        events: [
+          ...(dropped ? [{ type: 'rolled-back' as const, release: dropped, reason: `다른 릴리스(${release})를 promote하며 중단`, auto: false }] : []),
+          { type: 'promoted', release, previous, ...(unguarded ? { unguarded } : {}) },
+        ],
         requires: [release],
         history: { release, weight: 100, ...(reason ? { reason } : {}) },
       },
@@ -262,7 +280,12 @@ export function applyAction(
         salt: action.release,
         previews: channel.previews.filter((p) => p !== action.release),
       }
-      const events: NotifyEvent[] = [{ type: 'deployed', release: action.release, weight, stable: channel.stable }]
+      const events: NotifyEvent[] = []
+      // --replace로 진행 중이던 canary를 버리면 알린다
+      if (channel.canary && channel.canary !== action.release) {
+        events.push({ type: 'rolled-back', release: channel.canary, reason: `새 릴리스(${action.release})로 교체하며 중단`, auto: false })
+      }
+      events.push({ type: 'deployed', release: action.release, weight, stable: channel.stable })
       if (waiting) events.push({ type: 'awaiting-approval', release: action.release, nextWeight: first!.weight })
       return done(
         next,

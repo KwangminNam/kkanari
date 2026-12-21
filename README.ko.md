@@ -53,7 +53,7 @@ kkanari revert            # 전환한 뒤에 문제를 발견했을 때 직전 s
 
 **아직 확인하지 않은 것**: Sentry·Datadog 지표 공급자, GitHub Actions 워크플로, 실제 브라우저(뒤로 가기 캐시, 모바일 Safari), 순수 Vite·Next.js static export 밖의 프레임워크
 
-로컬 테스트 332개 통과.
+로컬 테스트 336개 통과.
 
 ## 빠른 시작 (새 프로젝트)
 

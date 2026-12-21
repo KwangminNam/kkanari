@@ -633,6 +633,30 @@ describe('목록과 정리', () => {
     })
     expect(ctx.storage.releases.has(STABLE)).toBe(true)
   })
+  it('오래 stable이던 릴리스도 물러난 뒤 minAgeDays 동안은 지우지 않는다 (외부 검토 3번)', async () => {
+    const DAY = 24 * 60 * MIN
+    const ctx = makeCtx({ channel: null, releases: [] })
+    const start = ctx.clock.now().getTime()
+    const at = (days: number) => new Date(start + days * DAY).toISOString()
+    ctx.storage.seed('rel-a', at(0)).seed('rel-b', at(19)).seed('rel-c', at(20))
+
+    ok(await runAction(ctx, { type: 'promote', release: 'rel-a' })) // 0일: A가 stable
+    ctx.clock.advance(20 * DAY)
+    ok(await runAction(ctx, { type: 'promote', release: 'rel-b' })) // 20일: B
+    ctx.clock.advance(1 * DAY)
+    ok(await runAction(ctx, { type: 'promote', release: 'rel-c' })) // 21일: C. 직전 stable은 B
+    // PR 미리 보기 등으로 최근 릴리스가 keep(10)개를 넘게 쌓인다
+    for (let i = 0; i < 12; i++) ctx.storage.seed(`pr-${i}`, at(21))
+
+    const res = ok(await prune(ctx))
+    expect(res.kept.find((k) => k.id === 'rel-a')?.why).toBe('최근 7일 안에 쓰였다')
+    expect(res.removed).not.toContain('rel-a')
+    expect(ctx.storage.rollout!.history.filter((h) => h.action === 'retired').map((h) => h.release)).toEqual(['rel-a', 'rel-b'])
+
+    // 7일이 더 지나면 지운다
+    ctx.clock.advance(8 * DAY)
+    expect(ok(await prune(ctx)).removed).toContain('rel-a')
+  })
   it('KVS를 못 읽으면 prune은 아무것도 지우지 않는다', async () => {
     const ctx = makeCtx({ channel: null })
     expect(await prune(ctx)).toMatchObject({ ok: false, exitCode: 3 })

@@ -169,6 +169,32 @@ describe('상태 전이 applyAction', () => {
     expect(out.channel).toMatchObject({ stable: '0ldre1ease', canary: null, weight: 0 })
     expect(out.rollout.previousStable).toBe(STABLE)
   })
+  it('물러나는 stable과 버려지는 canary를 기록한다 (prune의 근거)', () => {
+    const retired = (out: ReturnType<typeof apply>) => out.rollout.history.filter((h) => h.action === 'retired').map((h) => [h.release, h.reason])
+    // canary를 올리면 옛 stable만 물러난다
+    expect(retired(apply(at(25), progressing(1), { type: 'promote' }))).toEqual([[STABLE, 'stable에서 물러남']])
+    // rollback은 canary를 이미 자기 기록으로 남기므로 겹쳐 적지 않는다
+    expect(retired(apply(at(25), progressing(1), { type: 'rollback', reason: 'x' }))).toEqual([])
+    // 비율만 바꾸면 물러나는 것이 없다
+    expect(retired(apply(at(25), progressing(1), { type: 'set', weight: 40 }))).toEqual([])
+  })
+  it('promote <다른 ID>는 진행 중이던 canary를 중단했다고 알리고 기록한다 (외부 검토 10번)', () => {
+    const out = apply(at(25), progressing(1), { type: 'promote', release: '0ldre1ease' })
+    expect(out.events).toEqual([
+      { type: 'rolled-back', release: CANARY, reason: '다른 릴리스(0ldre1ease)를 promote하며 중단', auto: false },
+      { type: 'promoted', release: '0ldre1ease', previous: STABLE },
+    ])
+    expect(out.rollout.history.map((h) => [h.action, h.release])).toEqual([
+      ['retired', STABLE],
+      ['retired', CANARY],
+      ['promote', '0ldre1ease'],
+    ])
+  })
+  it('deploy --replace도 버려지는 canary를 알리고 기록한다', () => {
+    const out = apply(at(25), progressing(1), { type: 'deploy', release: 'e5f6a7b', replace: true })
+    expect(out.events.map((e) => e.type)).toEqual(['rolled-back', 'deployed'])
+    expect(out.rollout.history.filter((h) => h.action === 'retired').map((h) => h.release)).toEqual([CANARY])
+  })
   it('O-10~12 rollback은 멱등이다', () => {
     const out = apply(at(25), progressing(1), { type: 'rollback', reason: '수동' })
     expect(out.channel).toEqual({ ...idle, salt: CANARY })
