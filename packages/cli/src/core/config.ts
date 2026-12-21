@@ -2,6 +2,7 @@ import {
   DEFAULT_ALWAYS_STABLE,
   DEFAULT_STABLE_USER_AGENTS,
   PROTO,
+  buildFunctionCode,
   isSegmentName,
   parseCidr,
   type EdgeOptions,
@@ -269,9 +270,18 @@ export function isValidWeight(n: unknown): n is number {
 
 const PREFIX_RE = /^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*$/
 const COOKIE_RE = /^[A-Za-z0-9_-]{1,32}$/
-/** 엣지 함수 코드 크기 한도(10KB) 안에 옵션이 들어가도록 */
-export const MAX_SEGMENTS = 10
-export const MAX_SEGMENT_CIDRS = 40
+/**
+ * 엣지 함수 실행량 한도 안에 들도록 정한 상한 (2026-12-22 CloudFront TestFunction 실측).
+ * 모든 대상이 켜지고 어디에도 맞지 않는 방문자가 최악이다. 비싼 것은 IP 대역 해석이다:
+ * 대상 6개 + 대역 20개 + 정규식 6개는 통과, IPv4 대역만 24개면 RangeError: Instruction limit exceeded.
+ * 실패 지점의 절반인 12개로 둔다. 정규식은 10개도 통과했다
+ */
+export const MAX_SEGMENTS = 6
+export const MAX_SEGMENT_CIDRS = 12
+/** pagePatterns + alwaysStable. 요청마다 주소와 하나씩 비교한다 */
+export const MAX_PATH_GLOBS = 50
+/** 방문자 ID 비밀값 길이 (Terraform random_id 16바이트의 hex, init이 만드는 값과 같다) */
+const SECRET_LENGTH = 32
 /** 설정 파일에 자격증명을 적지 못하게 한다. 토큰은 환경변수 이름으로만 받는다 */
 const SECRET_KEY_RE = /(secret|password|token|accesskey|credential|apikey|privatekey)$/i
 
@@ -349,6 +359,9 @@ export function validateConfig(raw: unknown): ValidateResult {
     trailingSlash: r.trailingSlash === true,
     pagePatterns: strList(r.pagePatterns, 'routing.pagePatterns', []),
     alwaysStable: strList(r.alwaysStable, 'routing.alwaysStable', DEFAULT_ALWAYS_STABLE),
+  }
+  if (routing.pagePatterns.length + routing.alwaysStable.length > MAX_PATH_GLOBS) {
+    err('routing', `pagePatterns와 alwaysStable은 합쳐 ${MAX_PATH_GLOBS}개까지다 (엣지 함수 실행량 한도)`)
   }
   for (const key of ['pagePatterns', 'alwaysStable'] as const) {
     routing[key].forEach((g, i) => {
@@ -677,7 +690,17 @@ export function validateConfig(raw: unknown): ValidateResult {
   }
 
   if (errors.length) return { ok: false, errors }
-  return { ok: true, config: { app, provider, build, routing, sticky, segments, rollout, guard, notify, retention } }
+  const config: ResolvedConfig = { app, provider, build, routing, sticky, segments, rollout, guard, notify, retention }
+  // 옵션은 함수 코드에 그대로 박힌다. 개수 제한만으로는 10KB를 넘을 수 있어 실제로 만들어 본다
+  try {
+    buildFunctionCode('viewer-request', toEdgeOptions(config, 'x'.repeat(SECRET_LENGTH)))
+  } catch (e) {
+    return {
+      ok: false,
+      errors: [{ path: Object.keys(segments).length ? 'segments' : 'routing', message: `엣지 함수에 넣을 수 없다: ${(e as Error).message}` }],
+    }
+  }
+  return { ok: true, config }
 }
 
 /** 설정 파일에서 엣지 함수 옵션을 만든다. attach·init·doctor(비교)가 쓴다 */

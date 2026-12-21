@@ -2,3 +2,4 @@
 *.tfstate*
 .terraform.lock.hcl
 *.out
+*.auto.tfvars.json

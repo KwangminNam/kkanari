@@ -112,33 +112,70 @@ export function serializeState(state: ChannelState): string {
 
 // ───────────────────────── IP 대역 ─────────────────────────
 
-function parseV4(s: string): number[] | null {
-  var p = s.split('.')
-  if (p.length !== 4) return null
-  var o: number[] = []
-  for (var i = 0; i < 4; i++) {
-    if (!/^[0-9]{1,3}$/.test(p[i] as string)) return null
-    var n = parseInt(p[i] as string, 10)
-    if (n > 255) return null
-    o.push(n)
+// IP 해석에는 정규식을 쓰지 않는다. CloudFront Functions는 요청 하나의 정규식 실행량에 한도가 있고
+// (RangeError: Regex execute instruction limit exceeded, 실측), 대역 수십 개를 정규식으로 읽으면 그 한도에 닿는다
+
+/** 0-9로만 된 1~max자 문자열이면 그 값, 아니면 -1 */
+function digits(s: string, max: number): number {
+  if (!s || s.length > max) return -1
+  var n = 0
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i)
+    if (c < 48 || c > 57) return -1
+    n = n * 10 + (c - 48)
   }
-  return [((o[0] as number) << 8) | (o[1] as number), ((o[2] as number) << 8) | (o[3] as number)]
+  return n
 }
 
-/** IP → 16비트 묶음 8개. IPv4는 IPv4 매핑 IPv6(::ffff:a.b.c.d)로 바꿔 같은 방식으로 비교한다 */
+/** 16진수 1~4자면 그 값, 아니면 -1 */
+function hex4(s: string): number {
+  if (!s || s.length > 4) return -1
+  var n = 0
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i)
+    var v = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 102 ? c - 87 : c >= 65 && c <= 70 ? c - 55 : -1
+    if (v < 0) return -1
+    n = n * 16 + v
+  }
+  return n
+}
+
+/** IPv4 → 32비트 정수. 아니면 -1 */
+function v4Int(s: string): number {
+  var p = s.split('.')
+  if (p.length !== 4) return -1
+  var n = 0
+  for (var i = 0; i < 4; i++) {
+    var d = digits(p[i] as string, 3)
+    if (d < 0 || d > 255) return -1
+    n = n * 256 + d
+  }
+  return n
+}
+
+/** 방문자 IP. IPv4(IPv4 매핑 IPv6 포함)는 정수로, IPv6는 16비트 묶음으로 */
+interface Visitor {
+  v4: number
+  v6: number[] | null
+}
+
+function visitorOf(ip: string): Visitor {
+  if (typeof ip !== 'string' || !ip) return { v4: -1, v6: null }
+  if (ip.indexOf(':') < 0) return { v4: v4Int(ip), v6: null }
+  var lower = ip.toLowerCase()
+  if (lower.indexOf('::ffff:') === 0 && lower.indexOf('.') > 0) return { v4: v4Int(lower.slice(7)), v6: null }
+  return { v4: -1, v6: parseIp(ip) }
+}
+
+/**
+ * IP → 16비트 묶음 8개. IPv4는 IPv4 매핑 IPv6(::ffff:a.b.c.d)로 바꾼다.
+ * CloudFront가 넘기지 않는 형식(영역 표기 %eth0, IPv6 안의 a.b.c.d)은 받지 않는다 (코드 크기 한도)
+ */
 export function parseIp(ip: string): number[] | null {
   if (typeof ip !== 'string' || !ip) return null
-  var zone = ip.indexOf('%')
-  if (zone >= 0) ip = ip.slice(0, zone)
   if (ip.indexOf(':') < 0) {
-    var v4 = parseV4(ip)
-    return v4 ? [0, 0, 0, 0, 0, 0xffff, v4[0] as number, v4[1] as number] : null
-  }
-  var last = ip.lastIndexOf(':')
-  if (ip.indexOf('.', last) > 0) {
-    var t = parseV4(ip.slice(last + 1))
-    if (!t) return null
-    ip = ip.slice(0, last + 1) + (t[0] as number).toString(16) + ':' + (t[1] as number).toString(16)
+    var n = v4Int(ip)
+    return n < 0 ? null : [0, 0, 0, 0, 0, 0xffff, Math.floor(n / 65536), n % 65536]
   }
   var halves = ip.split('::')
   if (halves.length > 2) return null
@@ -151,8 +188,9 @@ export function parseIp(ip: string): number[] | null {
   groups = groups.concat(tail)
   var out: number[] = []
   for (var g = 0; g < 8; g++) {
-    if (!/^[0-9a-fA-F]{1,4}$/.test(groups[g] as string)) return null
-    out.push(parseInt(groups[g] as string, 16))
+    var v = hex4(groups[g] as string)
+    if (v < 0) return null
+    out.push(v)
   }
   return out
 }
@@ -172,10 +210,8 @@ export function parseCidr(cidr: string): Net | null {
   var max = v4 ? 32 : 128
   var bits = max
   if (slash >= 0) {
-    var b = cidr.slice(slash + 1)
-    if (!/^[0-9]{1,3}$/.test(b)) return null
-    bits = parseInt(b, 10)
-    if (bits > max) return null
+    bits = digits(cidr.slice(slash + 1), 3)
+    if (bits < 0 || bits > max) return null
   }
   return { a: addr, bits: v4 ? bits + 96 : bits }
 }
@@ -231,58 +267,101 @@ export function deriveVisitorId(
 
 // ───────────────────────── 경로 ─────────────────────────
 
-function globToRegExp(globs: string[]): RegExp | null {
-  if (!globs || !globs.length) return null
-  var parts: string[] = []
-  for (var i = 0; i < globs.length; i++) {
-    var g = (globs[i] as string).replace(/[.+^${}()|[\]\\?]/g, '\\$&')
-    g = g.replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '.*')
-    parts.push(g)
+/**
+ * glob 비교. `*`는 '/'를 뺀 아무 글자, `**`는 '/'를 포함한 아무 글자, 나머지는 그대로.
+ * 정규식으로 바꾸지 않는다. 바꾸는 과정과 큰 정규식 실행이 요청마다 CloudFront의 정규식 실행량 한도를 먹는다 (실측)
+ */
+export function globMatch(p: string, s: string, pi?: number, si?: number): boolean {
+  var i = pi || 0
+  var j = si || 0
+  while (i < p.length) {
+    var c = p.charAt(i)
+    if (c === '*') {
+      var deep = p.charAt(i + 1) === '*'
+      var next = i + (deep ? 2 : 1)
+      if (next === p.length) return deep || s.indexOf('/', j) < 0
+      for (var k = j; k <= s.length; k++) {
+        if (globMatch(p, s, next, k)) return true
+        if (!deep && s.charAt(k) === '/') return false
+      }
+      return false
+    }
+    if (j >= s.length || s.charAt(j) !== c) return false
+    i++
+    j++
   }
-  return new RegExp('^(?:' + parts.join('|') + ')$')
+  return j === s.length
+}
+
+function matchAny(globs: string[], s: string): boolean {
+  for (var i = 0; i < globs.length; i++) if (globMatch(globs[i] as string, s)) return true
+  return false
 }
 
 interface CompiledSegment {
-  nets: Net[]
+  /** 방문자 IP 종류에 맞는 것만 처음 쓸 때 만든다 */
+  v4: number[][] | null
+  v6: Net[] | null
+  ips: string[]
   ua: RegExp | null
   header: { name: string; value: string } | null
   cookie: { name: string; value: string } | null
 }
 
 interface Compiled {
-  page: RegExp | null
-  stable: RegExp | null
-  seg: Record<string, CompiledSegment>
+  /** 해석한 대상. null은 정의에 없음 */
+  seg: Record<string, CompiledSegment | null>
 }
 
-function compileSegments(opts: EdgeOptions): Record<string, CompiledSegment> {
-  var out: Record<string, CompiledSegment> = {}
-  var defs = opts.segments || {}
-  var names = Object.keys(defs)
-  for (var i = 0; i < names.length; i++) {
-    var name = names[i] as string
-    var d = defs[name]
-    if (!d) continue
-    var nets: Net[] = []
-    var ips = d.ip || []
-    for (var j = 0; j < ips.length; j++) {
-      var n = parseCidr(ips[j] as string)
-      if (n) nets.push(n)
+/**
+ * 대상 하나를 해석한다. 요청에서 실제로 검사하는 대상만 부른다.
+ * CloudFront Functions는 요청마다 새로 시작하고 실행량 한도가 있어서(실측: 대상 10개를 모두 해석하면
+ * RangeError: Instruction limit exceeded), 정의 전체를 미리 해석하지 않는다
+ */
+function compileSegment(opts: EdgeOptions, name: string): CompiledSegment | null {
+  var d = opts.segments ? opts.segments[name] : undefined
+  if (!d) return null
+  var ua: RegExp | null = null
+  if (d.userAgent) {
+    try {
+      ua = new RegExp(d.userAgent, 'i')
+    } catch (e) {
+      ua = null
     }
-    var ua: RegExp | null = null
-    if (d.userAgent) {
-      try {
-        ua = new RegExp(d.userAgent, 'i')
-      } catch (e) {
-        ua = null
-      }
-    }
-    out[name] = {
-      nets: nets,
-      ua: ua,
-      header: d.header && d.header.name ? { name: d.header.name.toLowerCase(), value: d.header.value } : null,
-      cookie: d.cookie && d.cookie.name ? d.cookie : null,
-    }
+  }
+  return {
+    v4: null,
+    v6: null,
+    ips: d.ip || [],
+    ua: ua,
+    header: d.header && d.header.name ? { name: d.header.name.toLowerCase(), value: d.header.value } : null,
+    cookie: d.cookie && d.cookie.name ? d.cookie : null,
+  }
+}
+
+/** IPv4 대역 → [시작, 끝] (정수). IPv6 대역은 건너뛴다 */
+function v4Ranges(ips: string[]): number[][] {
+  var out: number[][] = []
+  for (var i = 0; i < ips.length; i++) {
+    var c = ips[i] as string
+    if (c.indexOf(':') >= 0) continue
+    var slash = c.indexOf('/')
+    var base = v4Int(slash >= 0 ? c.slice(0, slash) : c)
+    var bits = slash >= 0 ? digits(c.slice(slash + 1), 2) : 32
+    if (base < 0 || bits < 0 || bits > 32) continue
+    var size = Math.pow(2, 32 - bits)
+    var start = base - (base % size)
+    out.push([start, start + size - 1])
+  }
+  return out
+}
+
+function v6Nets(ips: string[]): Net[] {
+  var out: Net[] = []
+  for (var i = 0; i < ips.length; i++) {
+    if ((ips[i] as string).indexOf(':') < 0) continue
+    var n = parseCidr(ips[i] as string)
+    if (n) out.push(n)
   }
   return out
 }
@@ -291,7 +370,7 @@ function compileSegments(opts: EdgeOptions): Record<string, CompiledSegment> {
 function compiled(opts: EdgeOptions): Compiled {
   var o = opts as EdgeOptions & { _c?: Compiled }
   if (!o._c) {
-    o._c = { page: globToRegExp(opts.pagePatterns), stable: globToRegExp(opts.alwaysStable), seg: compileSegments(opts) }
+    o._c = { seg: {} }
   }
   return o._c
 }
@@ -326,8 +405,7 @@ function lastSegment(uri: string): string {
 /** 정규화된 주소 → 릴리스 폴더 안의 객체 주소 */
 export function rewriteUri(uri: string, release: string, opts: EdgeOptions): string {
   var base = '/' + opts.prefix + '/' + release
-  var c = compiled(opts)
-  var isFile = lastSegment(uri).indexOf('.') >= 0 && !(c.page && c.page.test(uri))
+  var isFile = lastSegment(uri).indexOf('.') >= 0 && !matchAny(opts.pagePatterns || [], uri)
   if (isFile) return base + uri
   if (opts.routing === 'spa') return base + '/index.html'
   var p = uri
@@ -342,11 +420,22 @@ function isAllowedPin(id: string | undefined, state: ChannelState): id is string
 }
 
 /** 요청이 대상에 드는지. 조건 중 하나라도 맞으면 든다. addr는 요청마다 한 번만 계산해 넘긴다 */
-function inSegment(name: string, input: RouteInput, addr: number[] | null, opts: EdgeOptions): boolean {
-  var s = compiled(opts).seg[name]
+function inSegment(name: string, input: RouteInput, addr: Visitor, opts: EdgeOptions): boolean {
+  var cache = compiled(opts).seg
+  if (!(name in cache)) cache[name] = compileSegment(opts, name)
+  var s = cache[name]
   if (!s) return false
-  if (addr) {
-    for (var i = 0; i < s.nets.length; i++) if (inNet(addr, s.nets[i] as Net)) return true
+  if (s.ips.length) {
+    if (addr.v4 >= 0) {
+      if (!s.v4) s.v4 = v4Ranges(s.ips)
+      for (var i = 0; i < s.v4.length; i++) {
+        var r = s.v4[i] as number[]
+        if (addr.v4 >= (r[0] as number) && addr.v4 <= (r[1] as number)) return true
+      }
+    } else if (addr.v6) {
+      if (!s.v6) s.v6 = v6Nets(s.ips)
+      for (var k = 0; k < s.v6.length; k++) if (inNet(addr.v6, s.v6[k] as Net)) return true
+    }
   }
   if (s.ua && s.ua.test(input.userAgent || '')) return true
   if (s.header && input.headers && input.headers[s.header.name] === s.header.value) return true
@@ -427,7 +516,7 @@ export function route(
   var bucket: number | null = null
   var segment: string | null = null
   // IP는 대상이 있을 때만 해석한다
-  var addr: number[] | null | undefined
+  var addr: Visitor | undefined
 
   var pin = input.cookies[opts.cookie + '_pin']
   if (isAllowedPin(pin, state)) {
@@ -441,7 +530,7 @@ export function route(
     var fixedNames = Object.keys(fixedMap)
     for (var i = 0; i < fixedNames.length; i++) {
       var fname = fixedNames[i] as string
-      if (addr === undefined) addr = parseIp(input.ip)
+      if (addr === undefined) addr = visitorOf(input.ip)
       if (inSegment(fname, input, addr, opts)) {
         release = fixedMap[fname] as string
         segment = fname
@@ -450,14 +539,13 @@ export function route(
       }
     }
     if (segment === null && state.canary) {
-      var c = compiled(opts)
       // 3. 항상 stable인 경로·봇은 대상이어도 stable
-      if (!(c.stable && c.stable.test(uri)) && !isStableUserAgent(input.userAgent, opts)) {
+      if (!matchAny(opts.alwaysStable || [], uri) && !isStableUserAgent(input.userAgent, opts)) {
         // 4. 켜진 대상은 비율과 상관없이 canary
         var active = state.segments || []
         for (var s = 0; s < active.length; s++) {
           var sname = active[s] as string
-          if (addr === undefined) addr = parseIp(input.ip)
+          if (addr === undefined) addr = visitorOf(input.ip)
           if (inSegment(sname, input, addr, opts)) {
             release = state.canary
             channel = 'canary'

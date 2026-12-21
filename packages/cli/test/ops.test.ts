@@ -826,8 +826,9 @@ describe('doctor: 배포', () => {
     const f = healthy({ responseFunction: { arn: RES, code: codeOf('viewer-response', { proto: 0 }), stage: 'LIVE' } })
     expect(f.find((x) => x.id === 'function.viewer-response.proto')).toMatchObject({ level: 'fail' })
   })
-  it('함수 크기가 한도의 90%를 넘으면 경고한다', () => {
-    const big = codeOf('viewer-request') + `\n//${'x'.repeat(4000)}`
+  it('함수 크기가 한도까지 200B도 안 남으면 경고한다', () => {
+    const code = codeOf('viewer-request')
+    const big = code + `\n//${'x'.repeat(10240 - Buffer.byteLength(code) - 150)}`
     const f = healthy({ requestFunction: { arn: REQ, code: big, stage: 'LIVE' } })
     expect(level(f, 'function.viewer-request.size')).toBe('warn')
     expect(level(healthy(), 'function.viewer-request.size')).toBeUndefined()

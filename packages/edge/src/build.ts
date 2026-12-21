@@ -48,7 +48,7 @@ export function buildFunctionCode(kind: FunctionKind, options: EdgeOptions): str
   const size = Buffer.byteLength(code)
   if (size > FUNCTION_SIZE_LIMIT) {
     throw new Error(
-      `${kind} 함수가 ${size}B로 한도 ${FUNCTION_SIZE_LIMIT}B를 넘는다. pagePatterns·stableUserAgents를 줄여야 한다`,
+      `${kind} 함수가 ${size}B로 한도 ${FUNCTION_SIZE_LIMIT}B를 넘는다. segments·pagePatterns·stableUserAgents를 줄여야 한다`,
     )
   }
   return code

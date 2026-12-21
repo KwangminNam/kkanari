@@ -7,7 +7,7 @@ import { transform } from 'esbuild'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const LIMIT = 10 * 1024 // CloudFront Functions 코드 크기 한도
-const OPTIONS_ROOM = 1200 // 옵션 JSON이 들어갈 여유
+const OPTIONS_ROOM = 1000 // 옵션 JSON이 들어갈 여유. 기본 옵션 약 400B + 대상·경로 설정. 설정마다 실제 크기는 validateConfig가 다시 잰다
 
 const route = readFileSync(join(root, 'dist/route.js'), 'utf8')
   .replace(/^import .*$/gm, '')

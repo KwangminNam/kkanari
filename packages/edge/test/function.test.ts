@@ -40,6 +40,34 @@ function load(kind: FunctionKind, kvs: KvsBehavior, opts: Partial<EdgeOptions> =
   return { handler, calls, code }
 }
 
+/**
+ * 빌드된 요청 함수를 한 번 실행하며 정규식 실행 횟수를 센다.
+ * CloudFront Functions는 요청 하나의 정규식 실행량에 한도가 있다 (실측: 대역 30개 설정에서
+ * RangeError: Regex execute instruction limit exceeded). 횟수가 설정 크기에 따라 늘면 안 된다
+ */
+async function regexCount(opts: Partial<EdgeOptions>, s: ChannelState, event: unknown): Promise<{ count: number; splits: number; out: any }> {
+  const code = buildFunctionCode('viewer-request', { ...defaultEdgeOptions('test-secret'), ...opts })
+  const counter: { n: number; split?: number } = { n: 0 }
+  const context = vm.createContext({
+    require: createRequire(import.meta.url),
+    __counter: counter,
+    cf: { kvs: () => ({ get: async () => JSON.parse(serializeState(s)) }) },
+  })
+  vm.runInContext(
+    `(function () {
+      var t = RegExp.prototype.test, e = RegExp.prototype.exec
+      RegExp.prototype.test = function (x) { __counter.n++; return t.call(this, x) }
+      RegExp.prototype.exec = function (x) { __counter.n++; return e.call(this, x) }
+      var sp = String.prototype.split
+      String.prototype.split = function (a, b) { __counter.split = (__counter.split || 0) + 1; return sp.call(this, a, b) }
+    })()`,
+    context,
+  )
+  const handler = vm.runInContext(code.replace("import cf from 'cloudfront';", '') + '\n;handler', context) as (e: unknown) => unknown
+  const out = await handler(event)
+  return { count: counter.n, splits: counter.split ?? 0, out }
+}
+
 function stored(s: ChannelState): KvsBehavior {
   return { value: JSON.parse(serializeState(s)) }
 }
@@ -187,6 +215,57 @@ describe('빌드된 viewer-request 함수', () => {
     ;(forged as any).viewer.ip = '198.51.100.1'
     expect(((await handler(forged)) as any).headers['x-canary-segment']).toBeUndefined()
 
+  })
+  it('G-14 정규식 실행 횟수가 IP 대역 수와 상관없다 (CloudFront 정규식 실행량 한도, 실측으로 찾은 결함)', async () => {
+    const names = Array.from({ length: 6 }, (_, i) => `seg-${i}`)
+    const ipOnly = (n: number) =>
+      Object.fromEntries(names.map((name, i) => [name, { ip: Array.from({ length: n }, (_, j) => (j % 2 ? `2001:db8:${i}:${j}::/64` : `10.${i}.${j}.0/24`)) }]))
+    const st = state({ weight: 0, segments: names })
+    // 어느 대상에도 맞지 않는 방문자가 가장 많이 검사한다
+    // 함수가 요청 객체를 고쳐 쓰므로 이벤트는 매번 새로 만든다
+    const few = await regexCount({ segments: ipOnly(1) }, st, requestEvent('/products/1'))
+    const many = await regexCount({ segments: ipOnly(3) }, st, requestEvent('/products/1'))
+    expect(few.out.uri).toBe('/releases/a1b2c3d/index.html')
+    expect(many.out.uri).toBe('/releases/a1b2c3d/index.html')
+    expect(many.count).toBe(few.count)
+    // 전체 예산: 요청 하나에 정규식 몇십 번 이내 (User-Agent 정규식은 켜진 대상마다 한 번)
+    expect(many.count).toBeLessThanOrEqual(60)
+  })
+  it('G-17 경로 glob 개수가 늘어도 정규식 실행 횟수가 늘지 않는다 (glob 52개에서 정규식 한도 초과, 실측)', async () => {
+    const globs = (n: number, p: string) => Array.from({ length: n }, (_, i) => `/${p}-${i}/**`)
+    const st = state({ weight: 10 })
+    const none = await regexCount({ pagePatterns: [], alwaysStable: [] }, st, requestEvent('/products/1'))
+    const many = await regexCount({ pagePatterns: globs(25, 'p'), alwaysStable: globs(25, 's') }, st, requestEvent('/products/1'))
+    expect(many.count).toBe(none.count)
+  })
+  it('G-18 IPv4 방문자에게는 IPv6 대역을 해석하지 않는다 (대역 해석이 실행량 한도를 먹는다, 실측)', async () => {
+    const names = Array.from({ length: 6 }, (_, i) => `seg-${i}`)
+    const v6 = (n: number) => Object.fromEntries(names.map((name, i) => [name, { ip: ['10.0.0.0/8', ...Array.from({ length: n }, (_, j) => `2001:db8:${i}:${j}::/64`)] }]))
+    const st = state({ weight: 0, segments: names })
+    const one = await regexCount({ segments: v6(1) }, st, requestEvent('/products/1'))
+    const three = await regexCount({ segments: v6(3) }, st, requestEvent('/products/1'))
+    expect(three.splits).toBe(one.splits)
+    // IPv6 방문자는 해석한다
+    const ev = (ip: string) => {
+      const e = requestEvent('/products/1') as any
+      e.viewer.ip = ip
+      return e
+    }
+    const v6one = await regexCount({ segments: v6(1) }, st, ev('2001:db8:5:0::9'))
+    expect(v6one.out.headers['x-canary-segment'].value).toBe('seg-5')
+  })
+  it('G-15 KVS에 정의에 없는 대상·고정이 있어도 빌드된 함수가 죽지 않는다', async () => {
+    const { handler } = load('viewer-request', stored(state({ weight: 10, segments: ['ghost'], fixed: { other: '0ldre1ease' } })))
+    const req = (await handler(requestEvent('/'))) as any
+    expect(req.uri).toMatch(/^\/releases\/(a1b2c3d|c3d4e5f)\/index\.html$/)
+    expect(req.headers['x-canary-segment']).toBeUndefined()
+  })
+  it('G-16 대상 정의가 들어간 함수에서도 옵션을 그대로 꺼낼 수 있다 (doctor 비교)', () => {
+    const segments = { internal: { ip: ['203.0.113.0/24', '2001:db8::/32'] }, 'app-old': { userAgent: 'MyApp/[0-5]\\.' }, qa: { header: { name: 'x-qa', value: 'on' } } }
+    for (const kind of ['viewer-request', 'viewer-response'] as const) {
+      const opts = { ...defaultEdgeOptions('s'.repeat(32)), segments }
+      expect(extractOptions(buildFunctionCode(kind, opts))).toEqual(opts)
+    }
   })
   it('S-17 강제 지정 해제', async () => {
     const { handler } = load('viewer-request', stored(state()))

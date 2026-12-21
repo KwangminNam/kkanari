@@ -19,7 +19,8 @@ kkanari는 개발 중이다. 지금까지 된 것과 확인된 것은 [poc-check
 |---|---|---|
 | 블루그린 문서화 | `deploy --preview` → 확인 → `promote`. 이미 되는 것 | `rollout.steps: [{ weight: 100, approval: true }]` 예시 |
 | 트래픽 전 자동 점검 | canary 0%에서 미리 보기 주소로 Playwright 등 핵심 화면 점검, 통과해야 첫 비율 시작 | 첫 단계 승인 자리에 사람 대신 테스트 |
-| 대상 지정 배포: 실제 CloudFront에서 확인 | 2026-12-21 구현(설정·엣지·CLI·UI·패널, [operations.md](operations.md#대상-지정-배포-링-배포)). 로컬 테스트로만 확인했다 | 실제 함수에서 볼 것: 대상 10개·대역 40개일 때 compute utilization, IPv6 `viewer.ip` 모양, 바꾼 번들 구조(즉시 실행 함수로 감싼 코드)가 런타임에 그대로 도는지 |
+| IP 대역 상한 올리기 | 지금 12개. 요청마다 대역 문자열을 해석하는 비용이 실행량 한도를 먹는다 | CLI·Terraform이 대역을 숫자 범위로 미리 바꿔 함수 옵션에 넣으면 해석이 사라진다. Terraform에서 계산하는 방법(IPv6 포함)이 과제 |
+| 실제 IPv6 방문자로 대상 지정 확인 | TestFunction으로만 확인했다. 이 측정 환경에 IPv6가 없었다 | CloudFront가 넘기는 `viewer.ip` 모양 |
 | 예약 전환 | "내일 10시에 100%" | `tick`에 시각 조건. cron 지연 수 분 |
 | 점검 페이지 스위치 | 점검 릴리스로 즉시 전체 전환, 끝나면 복귀 | `kkanari maintenance on/off`로 분리 (`promote`로 흉내 내면 이력이 꼬인다) |
 

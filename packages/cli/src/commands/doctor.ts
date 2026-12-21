@@ -150,6 +150,9 @@ export function matchPathPattern(pattern: string, path: string): boolean {
   return new RegExp(`^${body}$`).test(path)
 }
 
+/** 함수 코드가 한도까지 이만큼도 안 남으면 경고한다 */
+const SIZE_WARN_MARGIN = 200
+
 const OPTION_FIELDS = [
   'key',
   'prefix',
@@ -279,12 +282,13 @@ export function inspectDistribution(input: InspectInput): Finding[] {
       findings.push({ id: `${id}.options`, level: 'ok', message: `${event} 함수의 옵션이 설정 파일과 같다` })
     }
     const size = Buffer.byteLength(fn.code)
-    if (size > FUNCTION_SIZE_LIMIT * 0.9) {
+    // 기본 설정만으로 9.5KB 안팎이라 비율이 아니라 남은 바이트로 본다
+    if (FUNCTION_SIZE_LIMIT - size < SIZE_WARN_MARGIN) {
       findings.push({
         id: `${id}.size`,
         level: 'warn',
-        message: `${event} 함수가 ${size}B로 한도 ${FUNCTION_SIZE_LIMIT}B의 90%를 넘는다`,
-        fix: 'pagePatterns·alwaysStable·stableUserAgents를 줄인다',
+        message: `${event} 함수가 ${size}B로 한도 ${FUNCTION_SIZE_LIMIT}B까지 ${FUNCTION_SIZE_LIMIT - size}B 남았다`,
+        fix: 'segments·pagePatterns·alwaysStable·stableUserAgents를 줄인다',
       })
     }
   }

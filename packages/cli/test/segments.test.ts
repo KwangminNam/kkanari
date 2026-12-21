@@ -3,6 +3,7 @@
  */
 import type { ChannelState } from '@kkanari/edge'
 import { describe, expect, it } from 'vitest'
+import { FUNCTION_SIZE_LIMIT, buildFunctionCode, parseState, serializeState } from '@kkanari/edge'
 import { canonical } from '../src/commands/doctor.js'
 import { prune } from '../src/commands/releases.js'
 import { runAction } from '../src/commands/run.js'
@@ -68,8 +69,67 @@ describe('설정 (G)', () => {
     expect(errorsOf({ segments: { a: {} } })).toEqual(['segments.a'])
     expect(errorsOf({ segments: { a: { header: { name: 'x qa', value: '1' } } } })).toEqual(['segments.a.header.name'])
     expect(errorsOf({ segments: { a: { ip: ['10.0.0.0/8'], country: 'KR' } } })).toEqual(['segments.a.country'])
-    const many = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`s${i}`, { ip: ['10.0.0.1'] }]))
+    const many = Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`s${i}`, { ip: ['10.0.0.1'] }]))
     expect(errorsOf({ segments: many })).toEqual(['segments'])
+  })
+  it('개수 안이어도 엣지 함수 크기(10KB)를 넘으면 거절한다 (실측 준비 중 발견)', () => {
+    const big = Object.fromEntries(
+      Array.from({ length: 6 }, (_, i) => [
+        `seg-${i}`,
+        { ip: [`10.${i}.0.0/16`, `2001:db8:${i}::/48`], userAgent: `Partner${i}App/[0-9]+\\.|${'x'.repeat(160)}`, header: { name: `x-team-${i}`, value: 'v'.repeat(200) } },
+      ]),
+    )
+    const res = validateConfig({ ...baseConfig, segments: big })
+    expect(res.ok).toBe(false)
+    if (!res.ok) expect(res.errors[0]).toMatchObject({ path: 'segments' })
+    if (!res.ok) expect(res.errors[0]!.message).toContain('10240B')
+  })
+  it('검증을 통과한 설정은 어떤 조합이든 두 함수 모두 한도 안에 만들어진다 (무작위 300개)', () => {
+    let seed = 7
+    const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n)
+    let accepted = 0
+    for (let k = 0; k < 300; k++) {
+      const segs: Record<string, object> = {}
+      for (let i = 0; i < 1 + rand(6); i++) {
+        const rule: Record<string, unknown> = {}
+        if (rand(2)) rule.ip = Array.from({ length: 1 + rand(2) }, (_, j) => (rand(2) ? `10.${i}.${j}.0/${8 + rand(25)}` : `2001:db8:${i}:${j}::/${16 + rand(113)}`))
+        if (rand(2) || !rule.ip) rule.userAgent = `App${i}/[0-${rand(10)}]\\.`.repeat(1 + rand(4))
+        if (rand(3) === 0) rule.header = { name: `x-team-${i}`, value: 'on'.repeat(1 + rand(5)) }
+        segs[`s${'x'.repeat(rand(20))}${i}`] = rule
+      }
+      const res = validateConfig({ ...baseConfig, segments: segs, routing: { mode: 'spa', pagePatterns: Array.from({ length: rand(5) }, (_, j) => `/p${j}/*`) } })
+      if (!res.ok) continue
+      accepted++
+      for (const kind of ['viewer-request', 'viewer-response'] as const) {
+        const code = buildFunctionCode(kind, toEdgeOptions(res.config, 'f'.repeat(32)))
+        expect(Buffer.byteLength(code)).toBeLessThanOrEqual(FUNCTION_SIZE_LIMIT)
+      }
+    }
+    // 대부분은 통과해야 의미 있는 시험이다
+    expect(accepted).toBeGreaterThan(100)
+  })
+  it('KVS 값 크기 검사를 통과한 상태는 엣지가 그대로 읽는다', () => {
+    const names = Array.from({ length: 6 }, (_, i) => `segment-name-that-is-lo${i}`)
+    const c = resolveConfig({ segments: Object.fromEntries(names.map((n) => [n, { ip: ['10.0.0.1'] }])) })
+    let ch: ChannelState = { ...idle }
+    for (const [i, n] of names.entries()) {
+      const out = applyAction(ch, emptyRollout(), { type: 'fix', segment: n, release: `fixed-release-number-that-is-lo${i}` }, { ...ctx, config: c })
+      if (!out.ok) break
+      ch = out.channel ?? ch
+      // 쓸 수 있다고 한 값은 엣지가 같은 값으로 읽는다
+      expect(parseState(serializeState(ch))).toEqual(ch)
+    }
+    expect(Object.keys(ch.fixed).length).toBeGreaterThan(3)
+  })
+  it('IP 대역은 모두 합쳐 12개까지다 (엣지 함수 실행량 한도, 실측)', () => {
+    const seg = (n: number) => ({ a: { ip: Array.from({ length: n }, (_, i) => `10.0.${i}.0/24`) } })
+    expect(errorsOf({ segments: seg(12) })).toEqual([])
+    expect(errorsOf({ segments: seg(13) })).toEqual(['segments'])
+  })
+  it('경로 glob은 합쳐 50개까지다 (엣지 함수 실행량 한도)', () => {
+    const globs = (n: number) => Array.from({ length: n }, (_, i) => `/p${i}/*`)
+    expect(errorsOf({ routing: { mode: 'spa', pagePatterns: globs(48) } })).toEqual(['routing'])
+    expect(errorsOf({ routing: { mode: 'spa', pagePatterns: globs(40) } })).toEqual([])
   })
   it('단계: 정의에 없는 대상, 이미 켠 대상, 대상 없는 0%를 거절한다', () => {
     const steps = (s: unknown[]) => errorsOf({ segments, rollout: { steps: s } })
@@ -142,12 +202,12 @@ describe('상태 전이 (G)', () => {
     expect(applyAction(idle, emptyRollout(), { type: 'fix', segment: 'app-old', release: 'canary' }, ctx)).toMatchObject({ ok: false })
   })
   it('G-26 KVS 값이 1KB를 넘을 변경은 거절한다', () => {
-    const names = Array.from({ length: 10 }, (_, i) => `segment-name-that-is-lo${i}`) // 24자
+    const names = Array.from({ length: 6 }, (_, i) => `segment-name-that-is-lo${i}`) // 24자
     const c = resolveConfig({ segments: Object.fromEntries(names.map((n) => [n, { ip: ['10.0.0.1'] }])) })
     const previews = Array.from({ length: 10 }, (_, i) => `preview-release-number-that-is-${i}`) // 32자
-    const fixed = Object.fromEntries(names.slice(0, 9).map((n, i) => [n, `fixed-release-number-that-is-lo${i}`]))
+    const fixed = Object.fromEntries(names.slice(0, 5).map((n, i) => [n, `fixed-release-number-that-is-lo${i}`]))
     const big = { ...idle, stable: 's'.repeat(32), canary: 'c'.repeat(32), salt: 'c'.repeat(32), weight: 5, segments: names, previews, fixed }
-    const out = applyAction(big, emptyRollout(), { type: 'fix', segment: names[9]!, release: 'y'.repeat(32) }, { ...ctx, config: c })
+    const out = applyAction(big, emptyRollout(), { type: 'fix', segment: names[5]!, release: 'y'.repeat(32) }, { ...ctx, config: c })
     expect(out).toMatchObject({ ok: false, code: 'invalid' })
     if (!out.ok) expect(out.message).toContain(`${KVS_VALUE_LIMIT}B`)
   })

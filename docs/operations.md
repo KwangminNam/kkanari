@@ -155,7 +155,7 @@ rollout: {
 - rollback·promote·revert는 켜진 대상을 끈다.
 - 대상만 켠 단계(비율 0)는 표본이 적은 게 정상이라, tick이 "표본 부족"으로 멈추지 않고 대기 시간이 지나면 넘어간다. 오류율이 규칙을 넘으면 그대로 롤백한다. 사람이 보고 넘기려면 다음 단계에 `approval: true`를 둔다.
 - 대상 정의는 엣지 함수 옵션에 들어간다. Terraform 모듈 변수 `segments`(또는 `kkanari attach --prepare`)로 함수에도 같은 값을 넣어야 하고, 다르면 `kkanari doctor`가 알린다.
-- 한도: 대상 10개, IP 대역 모두 합쳐 40개. 함수 코드 10KB 안에 들어가야 하기 때문이다.
+- 한도: 대상 6개, IP 대역 모두 합쳐 12개, 경로 glob(`pagePatterns`+`alwaysStable`) 50개. CloudFront Functions의 요청당 실행량 한도와 코드 10KB 한도 때문이다(실측, [poc-checklist.md](poc-checklist.md#대상-지정-배포-2026-12-22)). 넘으면 설정 검증에서 막는다.
 
 **고정 대상.** `kkanari fix app-old a1b2c3d`는 그 대상을 특정 릴리스에 묶는다. 카나리·전환과 상관없이 유지되고, `prune`은 그 릴리스를 지우지 않는다. 새 프론트가 옛 앱의 네이티브 브리지와 맞지 않을 때 쓴다. `kkanari unfix app-old`로 푼다.
 

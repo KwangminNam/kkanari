@@ -4,6 +4,7 @@ import {
   bucketOf,
   buildQuery,
   deriveVisitorId,
+  globMatch,
   isReleaseId,
   parseCidr,
   parseIp,
@@ -527,7 +528,7 @@ describe('대상 지정 (G)', () => {
   it('G-11 parseIp·parseCidr', () => {
     expect(parseIp('::')).toEqual([0, 0, 0, 0, 0, 0, 0, 0])
     expect(parseIp('1.2.3.4')).toEqual([0, 0, 0, 0, 0, 0xffff, 0x0102, 0x0304])
-    expect(parseIp('fe80::1%en0')).toEqual([0xfe80, 0, 0, 0, 0, 0, 0, 1])
+    expect(parseIp('fe80::1')).toEqual([0xfe80, 0, 0, 0, 0, 0, 0, 1])
     for (const bad of ['1.2.3', '1.2.3.256', '1::2::3', '12345::', '1:2:3:4:5:6:7:8:9']) expect(parseIp(bad), bad).toBeNull()
     expect(parseCidr('10.0.0.0/33')).toBeNull()
     expect(parseCidr('10.0.0.0/8')).toMatchObject({ bits: 104 })
@@ -536,6 +537,30 @@ describe('대상 지정 (G)', () => {
   it('G-12 응답 헤더로 대상 이름을 알려 준다', () => {
     const r = respond({ ...input('/'), uri: '/releases/c3d4e5f/index.html', release: 'c3d4e5f', channel: 'canary', segment: 'internal' }, opts, deps)
     expect(r.segment).toBe('internal')
+  })
+})
+
+describe('glob 비교 (정규식 없이)', () => {
+  it('* 는 / 를 넘지 않고, ** 는 넘는다. 나머지 글자는 그대로', () => {
+    const cases: [string, string, boolean][] = [
+      ['/robots.txt', '/robots.txt', true],
+      ['/robots.txt', '/robotsxtxt', false],
+      ['/sitemap*.xml', '/sitemap-1.xml', true],
+      ['/sitemap*.xml', '/sitemap/1.xml', false],
+      ['/.well-known/**', '/.well-known/a/b/c', true],
+      ['/.well-known/**', '/.well-known/', true],
+      ['/.well-known/**', '/.well-knownx', false],
+      ['/user/*', '/user/12', true],
+      ['/user/*', '/user/12/edit', false],
+      ['/@*', '/@kwangmin', true],
+      ['/a?b', '/a?b', true],
+      ['/a?b', '/axb', false],
+      ['/a(b)', '/a(b)', true],
+      ['/**/x', '/x', false],
+      ['/**/x', '/a/b/x', true],
+      ['*', '', true],
+    ]
+    for (const [p, s, want] of cases) expect(globMatch(p, s), `${p} ~ ${s}`).toBe(want)
   })
 })
 

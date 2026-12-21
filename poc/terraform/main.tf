@@ -41,6 +41,13 @@ module "canary" {
   name         = local.name
   bucket_name  = aws_s3_bucket.web.bucket
   routing_mode = "spa"
+  # 실측용 대상 정의는 segments.auto.tfvars.json(gitignore)에 둔다. 사무실 IP 같은 값이 레포에 올라가지 않게
+  segments = var.segments
+}
+
+variable "segments" {
+  type    = any
+  default = {}
 }
 
 resource "aws_cloudfront_origin_access_control" "web" {
