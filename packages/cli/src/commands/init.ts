@@ -303,8 +303,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
 ${setupSteps(cwd, pm, region, 'KKANARI_DEPLOY_ROLE')}
-      - run: ${execPrefix(pm)} kkanari deploy --json
-`
+      # 다른 canary가 진행 중이면 올리지 않고 성공으로 끝낸다. 롤아웃이 끝난 뒤 다음 머지가 최신 커밋을 내보낸다
+      - run: ${execPrefix(pm)} kkanari deploy --json --if-busy=skip
+${runEnv('        ', [])}`
 }
 
 function controlWorkflow(cwd: string, pm: PackageManager, region: string): string {
@@ -320,7 +321,7 @@ on:
         description: 실행할 명령
         type: choice
         required: true
-        options: [set, approve, promote, rollback, revert, pause, resume]
+        options: [set, approve, promote, rollback, revert, pause, resume, notify-test]
       percent:
         description: set일 때 canary 비율(%)
         type: string
@@ -344,6 +345,7 @@ ${setupSteps(cwd, pm, region, 'KKANARI_CONTROL_ROLE')}
           ACTION: \${{ inputs.action }}
           PERCENT: \${{ inputs.percent }}
           REASON: \${{ inputs.reason }}
+          SLACK_WEBHOOK_URL: \${{ secrets.SLACK_WEBHOOK_URL }}
         run: |
           set -euo pipefail
           args=()
@@ -361,6 +363,9 @@ ${setupSteps(cwd, pm, region, 'KKANARI_CONTROL_ROLE')}
               args=("$ACTION")
               if [ -n "$REASON" ]; then args+=("--reason=$REASON"); fi
               ;;
+            notify-test)
+              args=(notify --test)
+              ;;
             *)
               echo "모르는 명령이다: $ACTION" >&2; exit 2
               ;;
@@ -369,10 +374,21 @@ ${setupSteps(cwd, pm, region, 'KKANARI_CONTROL_ROLE')}
 `
 }
 
+/** kkanari 실행 단계의 env. 알림 웹훅은 항상, 지표 공급자의 키는 있을 때만 넘긴다 */
+function runEnv(indent: string, envVars: EnvVar[]): string {
+  const lines = [
+    `${indent}# 저장소 Secrets에 같은 이름으로 넣어 둔다. 비어 있으면 그 기능만 꺼진다`,
+    `${indent}env:`,
+    `${indent}  # 알림 (설정 파일의 notify.slack을 켰을 때). \`kkanari notify --test\`로 확인한다`,
+    `${indent}  SLACK_WEBHOOK_URL: \${{ secrets.SLACK_WEBHOOK_URL }}`,
+    ...(envVars.length ? [`${indent}  # 지표 공급자 (자동 롤백)`] : []),
+    ...envVars.map((v) => `${indent}  ${v.name}: \${{ secrets.${v.name} }}`),
+  ]
+  return lines.join('\n') + '\n'
+}
+
 function tickWorkflow(cwd: string, pm: PackageManager, region: string, envVars: EnvVar[]): string {
-  const env = envVars.length
-    ? `        # 지표 공급자의 키. 저장소 Secrets에 같은 이름으로 넣어 둔다\n        env:\n${envVars.map((v) => `          ${v.name}: \${{ secrets.${v.name} }}`).join('\n')}\n`
-    : ''
+  const env = runEnv('        ', envVars)
   return `# 5분마다 지표를 보고 한 단계 올리거나 롤백한다. 카나리가 없으면 아무것도 하지 않는다.
 # 자동 롤백이 일어나면 종료 코드 5로 끝나 작업이 실패로 표시된다. 일부러 그렇게 둔다.
 # 저장소 변수 KKANARI_CONTROL_ROLE에 제어 역할 ARN을 넣어 둔다.

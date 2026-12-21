@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { isReleaseId } from '@kkanari/edge'
 import { applyAction, reconcile } from '../core/state.js'
 import { ReleaseExistsError, type ReleaseMeta } from '../ports/index.js'
-import type { CommandResult, Ctx, Status } from './context.js'
+import { buildStatus, type CommandResult, type Ctx, type Status } from './context.js'
 import { collectFiles, verifyOutput } from './files.js'
 import { runAction } from './run.js'
 
@@ -24,13 +24,23 @@ export interface DeployArgs {
   preview?: boolean
   /** 설정 파일이 있는 폴더. outDir와 빌드 명령의 기준 */
   cwd: string
+  /**
+   * 다른 canary가 진행 중일 때. 기본값 'fail'(종료 코드 3).
+   * 'skip'은 올리지 않고 성공으로 끝낸다(머지마다 도는 CI용), 'preview'는 미리 보기로만 올린다, 'replace'는 --replace와 같다
+   */
+  ifBusy?: IfBusy
 }
+
+export type IfBusy = 'skip' | 'preview' | 'replace' | 'fail'
+export const IF_BUSY: IfBusy[] = ['skip', 'preview', 'replace', 'fail']
 
 export interface DeployResult {
   release: string
   uploaded: number
   skipped: number
   status: Status
+  /** 다른 canary가 진행 중이라 --if-busy=skip으로 건너뛰었다 */
+  busySkipped?: string
 }
 
 async function git(cwd: string, ...args: string[]): Promise<string | undefined> {
@@ -112,6 +122,22 @@ export async function deploy(ctx: Ctx, args: DeployArgs): Promise<CommandResult<
   if (!isReleaseId(release)) {
     return { ok: false, exitCode: 2, message: `릴리스 ID '${release}'는 쓸 수 없다. 영문 소문자·숫자·- 32자 이내, 첫 글자는 영문 소문자나 숫자` }
   }
+
+  // 다른 canary가 진행 중이면 --if-busy에 따른다
+  const [{ state: busyCheck }] = await Promise.all([ctx.store.read()])
+  const busyWith = busyCheck?.canary && busyCheck.canary !== release && !args.replace && !args.preview ? busyCheck.canary : null
+  if (busyWith && args.ifBusy === 'skip') {
+    const stored = await ctx.storage.readRollout()
+    const { rollout } = reconcile(busyCheck, stored.rollout, ctx.clock.now())
+    const status = buildStatus(config, busyCheck, rollout, { mirror: await ctx.storage.getMirror(), guard: { status: 'skipped' }, drift: null })
+    return {
+      ok: true,
+      data: { release, uploaded: 0, skipped: 0, status, busySkipped: busyWith },
+      notes: [`canary ${busyWith}가 진행 중이라 ${release}는 올리지 않았다 (--if-busy=skip). 롤아웃이 끝난 뒤 다음 배포가 최신 커밋을 내보낸다`],
+    }
+  }
+  if (busyWith && args.ifBusy === 'preview') args = { ...args, preview: true }
+  if (busyWith && args.ifBusy === 'replace') args = { ...args, replace: true }
 
   // 빌드하기 전에 지금 배포할 수 있는 상태인지 먼저 본다
   const action = args.preview

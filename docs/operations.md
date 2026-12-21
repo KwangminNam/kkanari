@@ -87,6 +87,33 @@ CI에서 역할을 받을 때는 **리전 STS 엔드포인트**를 쓴다. KVS A
 
 CloudFront(OAC)에는 `<prefix>/*`의 `s3:GetObject`만 주고, `<prefix>/_canary/*`와 `<prefix>/*/_release.json`은 거부한다. 진행 상태와 배포 기록이 엣지 함수 연결이 빠졌을 때도 방문자에게 나가지 않게 하기 위해서다. `init` 템플릿에는 들어 있고, 직접 관리하는 버킷은 [infra/terraform/README.md](../infra/terraform/README.md#버킷-정책)의 예시를 따른다. 자세한 내용은 [security.md](security.md)에 있다.
 
+## 알림
+
+`notify.slack`(또는 `notify.webhook`)을 켜면 배포·전환·롤백·승인 요청을 보낸다.
+
+```bash
+SLACK_WEBHOOK_URL=https://hooks.slack.com/… kkanari notify --test
+```
+
+설정된 채널마다 시험 메시지를 하나 보내고 결과를 보여 준다. 하나라도 실패하면 종료 코드 1이다. AWS는 필요 없다. GitHub Actions에서는 수동 제어 워크플로의 `notify-test`로 CI의 Secrets까지 한 번에 확인한다.
+
+알림이 빠지거나 실패해도 **명령은 끝까지 한다.** 알림 때문에 롤백이 막히면 안 되기 때문이다. 대신
+
+- 출력 맨 끝에 "알림 문제"로 따로 보여 주고, `--json`에는 `notifyFailed`로 낸다.
+- CI(`CI` 환경변수가 있을 때)에서는 종료 코드 6으로 끝내 작업을 실패로 표시한다. 롤백(5) 같은 더 중요한 종료 코드는 덮지 않는다.
+- `kkanari doctor`는 kkanari를 실행하는 워크플로가 알림 환경변수를 넘기지 않으면 경고한다.
+
+## 롤아웃 중에 머지하면
+
+`init`이 만든 배포 워크플로는 `kkanari deploy --if-busy=skip`을 쓴다. 다른 canary가 진행 중이면 올리지 않고 성공으로 끝낸다. 롤아웃이 끝난 뒤 다음 머지가 최신 커밋을 내보낸다. 롤아웃이 끝났는데 최신 커밋이 아직 안 나갔으면 tick이 알린다.
+
+| `--if-busy` | 다른 canary가 진행 중일 때 |
+|---|---|
+| `fail` (기본) | 종료 코드 3 |
+| `skip` | 올리지 않고 성공 |
+| `preview` | 미리 보기로만 올린다 (`?__canary=<id>`로 확인) |
+| `replace` | 진행 중인 canary를 버리고 교체 (`--replace`와 같다) |
+
 ## 릴리스 정리
 
 ```bash
@@ -120,5 +147,6 @@ kkanari prune
 | 3 | 상태 충돌 (이미 카나리 진행 중, 없는 릴리스 등) | 실패. 사람이 봐야 한다 |
 | 4 | 동시 수정 충돌이 반복됨 | 다시 실행 |
 | 5 | guard 실패로 롤백됨 | 실패로 두어 눈에 띄게 한다 |
+| 6 | 명령은 끝까지 했지만 알림을 보내지 못했다 (CI에서만) | 알림 설정을 고친다. 롤백·전환 자체는 반영됐다 |
 
 스택 트레이스는 `KKANARI_DEBUG=1`일 때만 나온다.

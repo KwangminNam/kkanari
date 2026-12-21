@@ -22,12 +22,16 @@ export function describeEvent(event: NotifyEvent): string {
       return `${event.release} 진행을 멈췄다${event.auto ? ' (자동)' : ''}. ${event.reason}`
     case 'resumed':
       return `${event.release} 진행을 재개했다`
+    case 'test':
+      return '알림 시험 메시지다. 이 메시지가 보이면 kkanari 알림이 동작한다'
+    case 'undeployed-commit':
+      return `${event.stable}가 stable이 됐지만 최신 커밋 ${event.commit}는 아직 배포되지 않았다. 다음 머지나 kkanari deploy로 내보낸다`
     case 'guard-unavailable':
       return `${event.release} 지표를 ${event.consecutive}회 연속 읽지 못했다. 자동 롤백이 동작하지 않는 상태다. ${event.error}`
   }
 }
 
-const URGENT: NotifyEvent['type'][] = ['rolled-back', 'reverted', 'guard-unavailable', 'awaiting-approval', 'paused']
+const URGENT: NotifyEvent['type'][] = ['rolled-back', 'reverted', 'guard-unavailable', 'awaiting-approval', 'paused', 'undeployed-commit']
 
 function isUrgent(event: NotifyEvent): boolean {
   return URGENT.includes(event.type) || ('unguarded' in event && event.unguarded === true)
@@ -70,6 +74,24 @@ export class WebhookNotifier implements Notifier {
     })
     if (!res.ok) throw new Error(`webhook ${res.status}`)
   }
+}
+
+// ───────────────────────── 알림 문제 모으기 ─────────────────────────
+// 알림이 빠지거나 실패해도 명령(특히 롤백)은 끝까지 한다. 대신 끝에서 눈에 띄게 알리고, CI에서는 종료 코드 6으로 끝낸다
+
+const problems: string[] = []
+
+export function reportNotifyProblem(message: string): void {
+  problems.push(message)
+}
+
+/** 지금까지 모인 알림 문제 */
+export function notifyProblems(): readonly string[] {
+  return problems
+}
+
+export function clearNotifyProblems(): void {
+  problems.length = 0
 }
 
 /** 하나가 실패해도 나머지는 보낸다 */

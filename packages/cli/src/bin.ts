@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { dirname } from 'node:path'
 import { createInterface } from 'node:readline/promises'
-import { createAwsContext } from './aws/context.js'
+import { createAwsContext, notifyChannels } from './aws/context.js'
+import { notifyProblems, reportNotifyProblem } from './providers/notify.js'
 import { attach, detach } from './commands/attach.js'
 import type { CommandResult, Ctx } from './commands/context.js'
-import { deploy } from './commands/deploy.js'
+import { IF_BUSY, deploy, type IfBusy } from './commands/deploy.js'
 import { doctor } from './commands/doctor.js'
 import type { CliEnv, ExtraCommand, Prompt } from './commands/extra.js'
 import { init } from './commands/init.js'
@@ -24,6 +25,7 @@ const HELP = `kkanari — 정적 프론트엔드 카나리 배포
 
 배포
   deploy [--weight <n>] [--release <id>] [--skip-build] [--replace] [--preview] [--watch]
+         [--if-busy skip|preview|replace|fail]   다른 canary가 진행 중일 때 (기본 fail)
                       빌드 → 업로드 → 카나리 시작
   status              현재 상태
   set <percent>       비율 직접 지정 (자동 진행은 멈춘다)
@@ -48,6 +50,7 @@ const HELP = `kkanari — 정적 프론트엔드 카나리 배포
   link                기존 리소스를 찾아 설정 파일의 provider를 채운다
   attach / detach     IaC 없는 기존 배포에 엣지 함수를 연결 / 해제
   doctor              설정·권한·인프라 점검 (--preflight, --live <url>, --fix)
+  notify --test       설정된 알림 채널마다 시험 메시지를 보낸다 (AWS 불필요)
   simulate <경로>     주소 하나가 어느 릴리스로 가는지 계산
 
 공통 옵션
@@ -57,6 +60,7 @@ const HELP = `kkanari — 정적 프론트엔드 카나리 배포
   --dry-run           바꾸지 않고 할 일만 출력
 
 종료 코드  0 성공 · 1 오류 · 2 설정·입력 오류 · 3 상태 충돌 · 4 동시 수정 충돌 · 5 guard 실패로 롤백됨
+           6 완료했지만 알림을 보내지 못했다 (CI에서만. 로컬에서는 경고만 한다)
 `
 
 const EXTRA: Record<string, ExtraCommand> = { init, link, attach, detach, doctor, simulate }
@@ -66,7 +70,7 @@ const NEEDS_METRICS = new Set(['status', 'tick', 'watch'])
 /** 값을 받지 않는 플래그. 여기 없는 `--이름`은 뒤의 인자를 값으로 가져간다 */
 const BOOLEAN_FLAGS = new Set([
   'json', 'yes', 'dry-run', 'help', 'skip-build', 'replace', 'preview', 'watch', 'through-approval',
-  'print', 'with-distribution', 'force', 'prepare', 'preflight', 'fix', 'no-wait',
+  'print', 'with-distribution', 'force', 'prepare', 'preflight', 'fix', 'no-wait', 'test',
 ])
 
 export function parseFlags(argv: string[]): { flags: Record<string, string | boolean | undefined>; positionals: string[] } {
@@ -138,7 +142,8 @@ async function main(argv: string[]): Promise<number> {
   /** 결과를 출력하고 종료 코드를 돌려준다 */
   const finish = <T>(r: CommandResult<T>, render: (data: T) => string, toJson: (data: T) => unknown = (d) => d): number => {
     if (!r.ok) return fail(r.exitCode, r.message)
-    if (json) result({ ok: true, ...(toJson(r.data) as object), notes: r.notes })
+    const notifyFailed = [...notifyProblems()]
+    if (json) result({ ok: true, ...(toJson(r.data) as object), notes: r.notes, ...(notifyFailed.length ? { notifyFailed } : {}) })
     else {
       out(render(r.data))
       for (const note of r.notes) out(`참고: ${note}`)
@@ -206,8 +211,11 @@ async function main(argv: string[]): Promise<number> {
           if (n === null) return 2
           weight = n
         }
+        const ifBusy = flags['if-busy']
+        if (ifBusy !== undefined && !(IF_BUSY as unknown[]).includes(ifBusy)) return fail(2, `--if-busy는 ${IF_BUSY.join(', ')} 중 하나여야 한다`)
         const ctx = await createCtx()
         const r = await deploy(ctx, {
+          ...(ifBusy !== undefined ? { ifBusy: ifBusy as IfBusy } : {}),
           cwd: dirname(configPath()),
           ...(weight !== undefined ? { weight } : {}),
           ...(typeof flags.release === 'string' ? { release: flags.release } : {}),
@@ -217,10 +225,10 @@ async function main(argv: string[]): Promise<number> {
         })
         const code = finish(
           r,
-          (d) => `릴리스 ${d.release}  올림 ${d.uploaded} / 건너뜀 ${d.skipped}\n${formatStatus(d.status)}`,
-          (d) => ({ release: d.release, uploaded: d.uploaded, skipped: d.skipped, ...d.status }),
+          (d) => (d.busySkipped ? `건너뜀: canary ${d.busySkipped}가 진행 중이다\n` : `릴리스 ${d.release}  올림 ${d.uploaded} / 건너뜀 ${d.skipped}\n`) + formatStatus(d.status),
+          (d) => ({ release: d.release, uploaded: d.uploaded, skipped: d.skipped, ...(d.busySkipped ? { busySkipped: d.busySkipped } : {}), ...d.status }),
         )
-        if (code !== 0 || flags.watch !== true || !r.ok || !r.data.status.canary) return code
+        if (code !== 0 || flags.watch !== true || !r.ok || r.data.busySkipped || !r.data.status.canary) return code
         return commands.watch!()
       },
       status: async () => finish(await status(await createCtx()), formatStatus),
@@ -244,12 +252,50 @@ async function main(argv: string[]): Promise<number> {
         if (rest[0] !== 'rm' || !rest[1]) return fail(2, '사용법: kkanari preview rm <id>  (추가는 kkanari deploy --preview)')
         return action({ type: 'preview-remove', release: rest[1] })()
       },
-      tick: async () =>
-        finish(
-          await tick(await createCtx()),
+      tick: async () => {
+        const ctx = await createCtx()
+        const r = await tick(ctx)
+        // --if-busy=skip으로 건너뛴 머지가 있었다면, 롤아웃이 끝난 지금 최신 커밋이 아직 안 나갔을 수 있다
+        if (r.ok && r.data.did === 'promoted' && r.data.status.stable) {
+          const head = await gitShortHead(dirname(configPath()))
+          if (head && head !== r.data.status.stable && !(await ctx.storage.getMeta(head))) {
+            r.notes.push(`최신 커밋 ${head}는 아직 배포되지 않았다. kkanari deploy로 내보낸다`)
+            try {
+              await ctx.notifier.send({ type: 'undeployed-commit', commit: head, stable: r.data.status.stable }, { app: ctx.config.app, actor: ctx.actor })
+            } catch (e) {
+              reportNotifyProblem(`undeployed-commit 알림을 보내지 못했다: ${(e as Error).message}`)
+            }
+          }
+        }
+        return finish(
+          r,
           (d) => `${d.did === 'none' ? '변화 없음' : d.did}: ${d.reason}\n${formatStatus(d.status)}`,
           (d) => ({ did: d.did, reason: d.reason, ...d.status }),
-        ),
+        )
+      },
+      notify: async () => {
+        if (flags.test !== true) return fail(2, '사용법: kkanari notify --test')
+        const channels = notifyChannels(await getConfig())
+        if (!channels.length) return fail(2, '설정 파일에 notify가 없다. notify.slack이나 notify.webhook을 넣은 뒤 다시 실행한다')
+        const app = (await getConfig()).app
+        const results: { channel: string; ok: boolean; message: string }[] = []
+        for (const ch of channels) {
+          if (!ch.notifier) {
+            results.push({ channel: ch.name, ok: false, message: `환경변수 ${ch.envName}가 없다` })
+            continue
+          }
+          try {
+            await ch.notifier.send({ type: 'test' }, { app, actor: 'kkanari notify --test' })
+            results.push({ channel: ch.name, ok: true, message: '보냈다. 채널에 도착했는지 확인한다' })
+          } catch (e) {
+            results.push({ channel: ch.name, ok: false, message: (e as Error).message })
+          }
+        }
+        const allOk = results.every((x) => x.ok)
+        if (json) result({ ok: allOk, results })
+        else for (const x of results) out(`${x.ok ? '✓' : '✗'} ${x.channel}  ${x.message}`)
+        return allOk ? 0 : 1
+      },
       watch: async () => {
         const intervalMs = duration(flags.interval, 60_000, '--interval')
         const timeoutMs = duration(flags.timeout, 5 * 3_600_000, '--timeout')
@@ -281,6 +327,18 @@ async function main(argv: string[]): Promise<number> {
  * 터미널에서 묻는다. 출력은 stderr로 보내 stdout(결과)을 더럽히지 않는다.
  * 입력 리더는 하나만 만들어 끝까지 쓴다. 질문마다 새로 만들면 먼저 들어온 입력(붙여넣기 등)을 첫 리더가 가져가 버린다
  */
+async function gitShortHead(cwd: string): Promise<string | null> {
+  try {
+    const { execFile } = await import('node:child_process')
+    const out = await new Promise<string>((done, reject) =>
+      execFile('git', ['rev-parse', '--short=7', 'HEAD'], { cwd }, (e, stdout) => (e ? reject(e) : done(stdout))),
+    )
+    return out.trim() || null
+  } catch {
+    return null
+  }
+}
+
 function terminalPrompt(): { prompt: Prompt; close: () => void } {
   let rl: ReturnType<typeof createInterface> | null = null
   const lines: string[] = []
@@ -345,6 +403,12 @@ function explain(e: unknown): string {
 
 main(process.argv.slice(2)).then(
   (code) => {
+    const problems = notifyProblems()
+    if (problems.length && process.argv[2] !== 'notify') {
+      process.stderr.write(`\n알림 문제 ${problems.length}건 (명령 자체는 끝까지 실행했다)\n${problems.map((p) => `  - ${p}`).join('\n')}\n`)
+      // CI에서는 작업을 실패로 표시해 알아채게 한다. 더 중요한 종료 코드(오류, 롤백)는 덮지 않는다
+      if (code === 0 && process.env.CI) code = 6
+    }
     process.exitCode = code
   },
   (e) => {

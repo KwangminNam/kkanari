@@ -4,6 +4,7 @@ import { validateConfig } from '../src/core/config.js'
 import { CloudWatchMetricProvider } from '../src/providers/cloudwatch.js'
 import { DatadogRumMetricProvider } from '../src/providers/datadog.js'
 import { HttpMetricProvider } from '../src/providers/http.js'
+import { SlackNotifier, WebhookNotifier, describeEvent } from '../src/providers/notify.js'
 import { baseConfig } from './helpers.js'
 
 const since = new Date('2026-12-20T01:00:00Z')
@@ -180,5 +181,45 @@ describe('HTTP 공급자', () => {
     await expect(bad.getStats(window)).rejects.toThrow('samples')
     const down = new HttpMetricProvider('https://m', {}, (async () => json({}, 502)) as unknown as typeof fetch)
     await expect(down.getStats(window)).rejects.toThrow('502')
+  })
+})
+
+describe('알림기 (외부 검토 7번)', () => {
+  const info = { app: 'shop', actor: 'tick' }
+  function recorder(status = 200) {
+    const calls: { url: string; init: RequestInit }[] = []
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init })
+      return new Response('ok', { status })
+    }) as unknown as typeof fetch
+    return { calls, fetchImpl }
+  }
+
+  it('Slack: Incoming Webhook 형식으로 POST하고, 급한 알림은 경고 표시를 붙인다', async () => {
+    const { calls, fetchImpl } = recorder()
+    const slack = new SlackNotifier('https://hooks.slack.com/services/T/B/x', fetchImpl)
+    await slack.send({ type: 'rolled-back', release: 'c3d4e5f', reason: '오류율 2.1%', auto: true }, info)
+    await slack.send({ type: 'deployed', release: 'c3d4e5f', weight: 5, stable: 'a1b2c3d' }, info)
+    expect(calls[0]!.url).toBe('https://hooks.slack.com/services/T/B/x')
+    expect(calls[0]!.init.method).toBe('POST')
+    expect(calls[0]!.init.headers).toMatchObject({ 'content-type': 'application/json' })
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ text: ':warning: *[shop]* c3d4e5f 자동 롤백. 오류율 2.1% — tick' })
+    expect(JSON.parse(String(calls[1]!.init.body)).text).toMatch(/^:rocket: /)
+  })
+  it('Slack: 실패 응답이면 던진다', async () => {
+    const slack = new SlackNotifier('https://hooks.slack.com/x', recorder(404).fetchImpl)
+    await expect(slack.send({ type: 'test' }, info)).rejects.toThrow('Slack 404')
+  })
+  it('webhook: 이벤트를 JSON 그대로 보낸다', async () => {
+    const { calls, fetchImpl } = recorder()
+    await new WebhookNotifier('https://hooks.internal/kkanari', fetchImpl).send({ type: 'promoted', release: 'c3d4e5f', previous: 'a1b2c3d' }, info)
+    const body = JSON.parse(String(calls[0]!.init.body))
+    expect(body).toMatchObject({ app: 'shop', actor: 'tick', event: { type: 'promoted', release: 'c3d4e5f' }, text: 'c3d4e5f가 stable이 됐다 (이전 a1b2c3d)' })
+    expect(typeof body.at).toBe('string')
+    await expect(new WebhookNotifier('https://x', recorder(500).fetchImpl).send({ type: 'test' }, info)).rejects.toThrow('webhook 500')
+  })
+  it('시험·미배포 커밋 알림 문구', () => {
+    expect(describeEvent({ type: 'test' })).toContain('동작한다')
+    expect(describeEvent({ type: 'undeployed-commit', commit: 'e5f6a7b', stable: 'c3d4e5f' })).toContain('e5f6a7b는 아직 배포되지 않았다')
   })
 })

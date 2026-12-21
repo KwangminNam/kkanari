@@ -5,7 +5,7 @@ import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts'
 import type { Ctx } from '../commands/context.js'
 import type { ResolvedConfig } from '../core/config.js'
 import type { Logger, MetricProvider, Notifier } from '../ports/index.js'
-import { LogNotifier, MultiNotifier, SlackNotifier, WebhookNotifier } from '../providers/notify.js'
+import { LogNotifier, MultiNotifier, SlackNotifier, WebhookNotifier, reportNotifyProblem } from '../providers/notify.js'
 import { createCloudWatchProvider } from '../providers/cloudwatch.js'
 import { DatadogRumMetricProvider } from '../providers/datadog.js'
 import { HttpMetricProvider } from '../providers/http.js'
@@ -88,14 +88,36 @@ async function createMetrics(config: ResolvedConfig, configPath: string): Promis
   return mod.default
 }
 
+export interface NotifyChannel {
+  name: 'slack' | 'webhook'
+  envName: string
+  /** 환경변수가 없으면 null */
+  notifier: Notifier | null
+}
+
+/** 설정된 알림 채널. 환경변수가 없는 채널은 notifier가 null이다 */
+export function notifyChannels(config: ResolvedConfig): NotifyChannel[] {
+  const channels: NotifyChannel[] = []
+  if (config.notify.slack) {
+    const url = process.env[config.notify.slack.webhookEnv]
+    channels.push({ name: 'slack', envName: config.notify.slack.webhookEnv, notifier: url ? new SlackNotifier(url) : null })
+  }
+  if (config.notify.webhook) {
+    const url = process.env[config.notify.webhook.urlEnv]
+    channels.push({ name: 'webhook', envName: config.notify.webhook.urlEnv, notifier: url ? new WebhookNotifier(url) : null })
+  }
+  return channels
+}
+
 function createNotifier(config: ResolvedConfig, log: Logger): Notifier {
   const targets: Notifier[] = [new LogNotifier(log)]
-  const slack = config.notify.slack && process.env[config.notify.slack.webhookEnv]
-  if (slack) targets.push(new SlackNotifier(slack))
-  else if (config.notify.slack) log.warn(`환경변수 ${config.notify.slack.webhookEnv}가 없어 Slack 알림을 건너뛴다`)
-  const hook = config.notify.webhook && process.env[config.notify.webhook.urlEnv]
-  if (hook) targets.push(new WebhookNotifier(hook))
-  else if (config.notify.webhook) log.warn(`환경변수 ${config.notify.webhook.urlEnv}가 없어 webhook 알림을 건너뛴다`)
+  for (const ch of notifyChannels(config)) {
+    if (ch.notifier) targets.push(ch.notifier)
+    else {
+      log.warn(`환경변수 ${ch.envName}가 없어 ${ch.name} 알림을 건너뛴다`)
+      reportNotifyProblem(`환경변수 ${ch.envName}가 없어 ${ch.name} 알림을 보내지 않는다`)
+    }
+  }
   return new MultiNotifier(targets)
 }
 

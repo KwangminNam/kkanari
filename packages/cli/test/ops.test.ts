@@ -21,6 +21,7 @@ import {
   type LiveTally,
   inspectBucketPolicy,
   releaseAssetSamples,
+  checkWorkflowNotifyEnv,
 } from '../src/commands/doctor.js'
 import type { CliEnv } from '../src/commands/extra.js'
 import { applyProviderValues, parseS3Origin, pickTerraformOutputs, runLink } from '../src/commands/link.js'
@@ -672,6 +673,20 @@ describe('doctor: 배포의 오리진과 다른 동작', () => {
     expect(find(inspect(dc), 'dist.behaviors.root')?.message).toContain('/favicon.ico')
     const api = dist({ CacheBehaviors: { Quantity: 1, Items: [{ PathPattern: '/api/*', TargetOriginId: 's3' }] } })
     expect(find(inspect(api), 'dist.behaviors.root')).toBeUndefined()
+  })
+})
+
+describe('doctor: 워크플로의 알림 환경변수', () => {
+  const wf = (env: string) => `jobs:\n  t:\n    steps:\n      - run: npx kkanari tick\n${env}`
+  it('notify를 설정했는데 워크플로가 넘기지 않으면 경고한다', () => {
+    const files = [
+      { path: '.github/workflows/kkanari-tick.yml', content: wf('') },
+      { path: '.github/workflows/kkanari-deploy.yml', content: wf('        env:\n          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}\n') },
+      { path: '.github/workflows/ci.yml', content: 'run: npm test' },
+    ]
+    const found = checkWorkflowNotifyEnv(files, ['SLACK_WEBHOOK_URL'])
+    expect(found.map((f) => f.message)).toEqual([expect.stringContaining('kkanari-tick.yml')])
+    expect(checkWorkflowNotifyEnv(files, [])).toEqual([])
   })
 })
 

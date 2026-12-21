@@ -495,8 +495,30 @@ function logicalLines(content: string): { line: number; text: string }[] {
 }
 
 /** CI 설정과 소스에서 카나리 배포를 깨뜨릴 것을 찾는다. I/O 없음 */
-export function scanRepository(files: RepoFile[], opts: { prefix: string }): Finding[] {
-  const findings: Finding[] = []
+/**
+ * notify를 설정했는데 kkanari를 실행하는 GitHub Actions 워크플로가 그 환경변수를 넘기지 않으면
+ * CI에서 알림이 조용히 빠진다 (외부 검토 7번)
+ */
+export function checkWorkflowNotifyEnv(files: RepoFile[], envNames: string[]): Finding[] {
+  if (!envNames.length) return []
+  const workflows = files.filter((f) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(f.path) && /\bkkanari\s+(deploy|tick|watch|set|approve|promote|rollback|revert|pause|resume)\b/.test(f.content))
+  const out: Finding[] = []
+  for (const wf of workflows) {
+    const missing = envNames.filter((name) => !new RegExp(`^\\s*${name}\\s*:`, 'm').test(wf.content))
+    if (missing.length) {
+      out.push({
+        id: 'repo.notify-env',
+        level: 'warn',
+        message: `${wf.path}이 kkanari를 실행하지만 알림 환경변수 ${missing.join(', ')}를 넘기지 않는다. CI에서는 알림이 오지 않는다`,
+        fix: `kkanari 실행 단계의 env에 ${missing.map((m) => `${m}: \${{ secrets.${m} }}`).join(', ')}를 넣는다. 확인: kkanari notify --test`,
+      })
+    }
+  }
+  return out
+}
+
+export function scanRepository(files: RepoFile[], opts: { prefix: string; notifyEnvs?: string[] }): Finding[] {
+  const findings: Finding[] = [...checkWorkflowNotifyEnv(files, opts.notifyEnvs ?? [])]
   const { prefix } = opts
   const sample = `${prefix}/a1b2c3d/index.html`
   const swFiles = new Set<string>()
@@ -895,7 +917,8 @@ export async function runDoctor(env: CliEnv, deps: DoctorDeps = {}): Promise<num
     findings.push(...inspectBucketPolicy(policy, { bucket: config.provider.bucket, prefix: expected.prefix }))
   }
 
-  findings.push(...scanRepository(collectRepoFiles(env.cwd), { prefix: expected.prefix }))
+  const notifyEnvs = config ? [config.notify.slack?.webhookEnv, config.notify.webhook?.urlEnv].filter((v): v is string => !!v) : []
+  findings.push(...scanRepository(collectRepoFiles(env.cwd), { prefix: expected.prefix, notifyEnvs }))
 
   if (liveUrl) {
     let weight: number | null = null

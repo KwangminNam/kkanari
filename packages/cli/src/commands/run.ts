@@ -1,3 +1,4 @@
+import { reportNotifyProblem } from '../providers/notify.js'
 import type { ChannelState } from '@kkanari/edge'
 import { applyAction, reconcile, type Action, type Outcome, type RolloutState } from '../core/state.js'
 import { ConflictError } from '../ports/index.js'
@@ -107,6 +108,7 @@ export async function runAction(ctx: Ctx, source: ActionSource): Promise<Command
         await ctx.notifier.send(event, { app: ctx.config.app, actor: ctx.actor })
       } catch (e) {
         notes.push(`알림을 보내지 못했다: ${(e as Error).message}`)
+        reportNotifyProblem(`${event.type} 알림을 보내지 못했다: ${(e as Error).message}`)
       }
     }
 

@@ -349,7 +349,9 @@ describe('kkanari init', () => {
       const res = await loadGenerated(t.cwd)
       if (!res.ok) throw new Error(JSON.stringify(res.errors))
       expect(res.config.guard?.provider).toMatchObject({ type: 'cloudwatch', namespace: 'shop/Web', samplesMetric: 'Sessions', errorsMetric: 'ErrorSessions' })
-      expect(t.read('.github/workflows/kkanari-tick.yml')).not.toContain('secrets.')
+      const tick = t.read('.github/workflows/kkanari-tick.yml')
+      expect(tick).not.toContain('SENTRY_AUTH_TOKEN')
+      expect(tick).not.toContain('DD_API_KEY')
     })
     it('--metrics http와 none, 잘못된 값', async () => {
       const http = makeEnv({ app: 'shop', metrics: 'http', 'metrics-url': 'https://m.internal/k' })
@@ -368,6 +370,17 @@ describe('kkanari init', () => {
       expect(await init(bad.env)).toBe(2)
       const badUrl = makeEnv({ app: 'shop', metrics: 'http', 'metrics-url': 'ftp://x' })
       expect(await init(badUrl.env)).toBe(2)
+    })
+    it('세 워크플로 모두 알림 웹훅을 넘기고, 배포는 진행 중이면 건너뛴다 (외부 검토 7·9번)', async () => {
+      const t = makeEnv({ app: 'shop' })
+      await init(t.env)
+      for (const name of ['deploy', 'control', 'tick']) {
+        expect(t.read(`.github/workflows/kkanari-${name}.yml`), name).toContain('SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}')
+      }
+      expect(t.read('.github/workflows/kkanari-deploy.yml')).toContain('kkanari deploy --json --if-busy=skip')
+      const control = t.read('.github/workflows/kkanari-control.yml')
+      expect(control).toContain('notify-test)')
+      expect(control).toContain('args=(notify --test)')
     })
     it('수동 제어 워크플로는 kkanari 명령을 실행한다 (이름을 바꿀 때 남았던 결함)', async () => {
       const t = makeEnv({ app: 'shop' })
@@ -454,7 +467,7 @@ describe('kkanari init', () => {
     expect(deploy).toContain('role-to-assume: ${{ vars.KKANARI_DEPLOY_ROLE }}')
     expect(control).toContain('role-to-assume: ${{ vars.KKANARI_CONTROL_ROLE }}')
     expect(control).toContain('environment: production')
-    expect(control).toContain('options: [set, approve, promote, rollback, revert, pause, resume]')
+    expect(control).toContain('options: [set, approve, promote, rollback, revert, pause, resume, notify-test]')
     expect(tick).toContain("cron: '*/5 * * * *'")
     expect(tick).toContain('workflow_dispatch:')
     expect(tick).toContain('concurrency:\n  group: kkanari-tick')

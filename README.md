@@ -55,7 +55,7 @@ Testing on real AWS found bugs that the local test suite missed, including two s
 
 **Not verified yet**: the Sentry and Datadog metric providers, the GitHub Actions workflows, real browsers (back/forward cache, mobile Safari), frameworks other than plain Vite and Next.js static export.
 
-336 local tests pass.
+344 local tests pass.
 
 ## Quick start (new project)
 

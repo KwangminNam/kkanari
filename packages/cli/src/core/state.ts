@@ -61,6 +61,10 @@ export type NotifyEvent =
   | { type: 'paused'; release: string; reason: string; auto: boolean }
   | { type: 'resumed'; release: string }
   | { type: 'guard-unavailable'; release: string; consecutive: number; error: string }
+  /** `kkanari notify --test` */
+  | { type: 'test' }
+  /** tick이 stable로 올린 뒤에도 저장소의 최신 커밋이 아직 배포되지 않았다 (deploy --if-busy=skip) */
+  | { type: 'undeployed-commit'; commit: string; stable: string }
 
 export type Outcome =
   | {

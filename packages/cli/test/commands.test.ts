@@ -101,6 +101,41 @@ describe('배포 (D)', () => {
     const { cwd } = makeDist('e5f6a7b')
     expect(await deploy(ctx, { cwd, release: 'e5f6a7b' })).toMatchObject({ ok: false, exitCode: 3 })
   })
+  it('--if-busy: skip은 올리지 않고 성공, preview는 미리 보기로, replace는 교체 (외부 검토 9번)', async () => {
+    const skip = makeCtx({ channel: at(25), config: { build: { command: 'exit 9', outDir: 'dist' } } })
+    const { cwd } = makeDist('e5f6a7b')
+    const r = ok(await deploy(skip, { cwd, release: 'e5f6a7b', ifBusy: 'skip' }))
+    expect(r).toMatchObject({ busySkipped: CANARY, uploaded: 0, status: { canary: CANARY, weight: 25 } })
+    expect(skip.store.writes).toBe(0)
+    expect(skip.storage.releases.has('e5f6a7b')).toBe(false) // 빌드도 하지 않았다
+
+    const preview = makeCtx({ channel: at(25) })
+    ok(await deploy(preview, { cwd, skipBuild: true, release: 'e5f6a7b', ifBusy: 'preview' }))
+    expect(preview.store.state).toMatchObject({ canary: CANARY, weight: 25, previews: ['e5f6a7b'] })
+
+    const replace = makeCtx({ channel: at(25) })
+    ok(await deploy(replace, { cwd, skipBuild: true, release: 'e5f6a7b', ifBusy: 'replace' }))
+    expect(replace.store.state).toMatchObject({ canary: 'e5f6a7b', weight: 5 })
+
+    expect(await deploy(makeCtx({ channel: at(25) }), { cwd, skipBuild: true, release: 'e5f6a7b', ifBusy: 'fail' })).toMatchObject({ ok: false, exitCode: 3 })
+    // 진행 중인 canary가 없으면 평소처럼 배포한다
+    const idleCtx = makeCtx({ releases: [STABLE] })
+    ok(await deploy(idleCtx, { cwd, skipBuild: true, release: 'e5f6a7b', ifBusy: 'skip' }))
+    expect(idleCtx.store.state?.canary).toBe('e5f6a7b')
+  })
+  it('알림 전송이 실패해도 명령은 끝까지 하고, 실패를 모아 둔다 (외부 검토 7번)', async () => {
+    const { clearNotifyProblems, notifyProblems } = await import('../src/providers/notify.js')
+    clearNotifyProblems()
+    const ctx = makeCtx({ channel: at(25) })
+    ctx.notifier.send = async () => {
+      throw new Error('Slack 404')
+    }
+    const r = await runAction(ctx, { type: 'rollback', reason: '급함' })
+    expect(r.ok).toBe(true)
+    expect(ctx.store.state?.canary).toBeNull()
+    expect(notifyProblems()).toEqual(['rolled-back 알림을 보내지 못했다: Slack 404'])
+    clearNotifyProblems()
+  })
   it('D-07 --replace는 기존 canary를 버리고 새 릴리스로 시작한다', async () => {
     const ctx = makeCtx({ channel: at(25) })
     const { cwd } = makeDist('e5f6a7b')
