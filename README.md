@@ -6,13 +6,13 @@
 >
 > CLI messages and most documentation are currently in Korean only. English output is planned.
 
-Canary deployments for static frontends on AWS. Ship a new build to 5% of visitors, watch the error rate, then roll forward or back — in seconds, without rebuilding and without cache invalidation.
+Canary deployments for static frontends on AWS. Ship a new build to 5% of visitors, watch the error rate, then roll forward or back — within about a minute, without rebuilding and without cache invalidation.
 
 kkanari uses only S3, CloudFront, CloudFront Functions and CloudFront KeyValueStore. There are no servers or containers to run.
 
 ```bash
 kkanari deploy            # build → upload → serve to 5% first
-kkanari set 25            # change the ratio. Live in ~15s, no rebuild
+kkanari set 25            # change the ratio. All visitors within ~1 min, no rebuild
 kkanari promote           # everyone gets the new build
 kkanari rollback          # stop the canary
 kkanari revert            # go back to the previous stable after a promote
@@ -44,7 +44,8 @@ kkanari works with any frontend that builds to static files and is served from S
 
 **Verified on a real AWS account** (Seoul region, 2026-12-20):
 
-- deploy, ratio changes, promote, rollback and revert reach visitors in about 12–15 seconds
+- deploy, ratio changes, promote, rollback and revert start reaching visitors in about 15 seconds and reach all of them within about a minute (edge nodes pick up the change at slightly different times)
+- a local control screen (`kkanari ui`): changing the ratio there moved the measured split to 49–53% of 400 simulated visitors, and an injected 5% error rate showed up as a failed check and then an automatic rollback
 - a 50% canary measured 47.3% over 400 simulated visitors; the cache did not split per visitor
 - automatic progression 10% → 30% → stable with no human step
 - automatic rollback of a release with a 5% error rate, on the first check (also with CloudWatch metrics as the source)
@@ -55,7 +56,7 @@ Testing on real AWS found bugs that the local test suite missed, including two s
 
 **Not verified yet**: the Sentry and Datadog metric providers, the GitHub Actions workflows, real browsers (back/forward cache, mobile Safari), frameworks other than plain Vite and Next.js static export.
 
-357 local tests pass.
+363 local tests pass.
 
 ## Quick start (new project)
 

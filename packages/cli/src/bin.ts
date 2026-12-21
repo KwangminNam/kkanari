@@ -2,6 +2,7 @@
 import { dirname } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { createAwsContext, notifyChannels } from './aws/context.js'
+import { startUi } from './ui/server.js'
 import { notifyProblems, reportNotifyProblem } from './providers/notify.js'
 import { attach, detach } from './commands/attach.js'
 import type { CommandResult, Ctx } from './commands/context.js'
@@ -51,6 +52,7 @@ const HELP = `kkanari — 정적 프론트엔드 카나리 배포
   attach / detach     IaC 없는 기존 배포에 엣지 함수를 연결 / 해제
   doctor              설정·권한·인프라 점검 (--preflight, --live <url>, --fix)
   notify --test       설정된 알림 채널마다 시험 메시지를 보낸다 (AWS 불필요)
+  ui [--port <n>]     상태를 보고 조작하는 화면을 이 컴퓨터(127.0.0.1)에서만 연다
   simulate <경로>     주소 하나가 어느 릴리스로 가는지 계산
 
 공통 옵션
@@ -65,7 +67,7 @@ const HELP = `kkanari — 정적 프론트엔드 카나리 배포
 
 const EXTRA: Record<string, ExtraCommand> = { init, link, attach, detach, doctor, simulate }
 /** 지표 공급자가 필요한 명령 */
-const NEEDS_METRICS = new Set(['status', 'tick', 'watch'])
+const NEEDS_METRICS = new Set(['status', 'tick', 'watch', 'ui'])
 
 /** 값을 받지 않는 플래그. 여기 없는 `--이름`은 뒤의 인자를 값으로 가져간다 */
 const BOOLEAN_FLAGS = new Set([
@@ -272,6 +274,20 @@ async function main(argv: string[]): Promise<number> {
           (d) => `${d.did === 'none' ? '변화 없음' : d.did}: ${d.reason}\n${formatStatus(d.status)}`,
           (d) => ({ did: d.did, reason: d.reason, ...d.status }),
         )
+      },
+      ui: async () => {
+        // 기본은 비어 있는 임의 포트. 3000 같은 흔한 포트는 다른 개발 서버와 부딪힌다
+        const port = flags.port === undefined ? 0 : Number(flags.port)
+        if (!Number.isInteger(port) || port < 0 || port > 65535) return fail(2, '--port는 0~65535 사이의 정수여야 한다')
+        const ui = await startUi(await createCtx(), { port })
+        out(`kkanari ui  ${ui.url}`)
+        out('이 주소에만 토큰이 들어 있다. 다른 사람에게 보내지 않는다. 끄려면 Ctrl+C')
+        await new Promise<void>((done) => {
+          const stop = () => void ui.close().then(done)
+          process.once('SIGINT', stop)
+          process.once('SIGTERM', stop)
+        })
+        return 0
       },
       notify: async () => {
         if (flags.test !== true) return fail(2, '사용법: kkanari notify --test')

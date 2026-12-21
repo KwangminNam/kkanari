@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kkanari</title>
+<style>
+/* 한 장. 카드 없이 여백과 정렬로 나눈다. 주인공은 방문자 버킷 100칸 하나. 외부 글꼴을 받지 않는다 */
+:root {
+  --paper: #fbfbfa; --ink: #1e2226; --soft: #6a7178; --rule: #e3e5e7; --cell: #e6e8ea;
+  --canary: #f5c400; --canary-line: #a67c00; --stable-line: #46525e; --good: #23824f; --bad: #c2392e;
+  --text: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+  --hash: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #16191c; --ink: #e8eaec; --soft: #969da4; --rule: #2a2f34; --cell: #2a3036;
+    --canary-line: #f5c400; --stable-line: #a9b4bf; --good: #4cc286; --bad: #f06a5f;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.5 var(--text); padding: 28px 20px 64px; }
+main { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 44px; }
+.hash { font-family: var(--hash); font-size: .92em; }
+.n { font-variant-numeric: tabular-nums; }
+.soft { color: var(--soft); }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 4px; }
+h2 { font-size: 15px; font-weight: 700; margin: 0; }
+
+.top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.app { font-size: 22px; font-weight: 800; letter-spacing: -.02em; }
+.live { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--soft); }
+.live i { width: 8px; height: 8px; border-radius: 50%; background: var(--good); }
+.live.off i { background: var(--bad); }
+
+.alerts { display: flex; flex-direction: column; gap: 6px; }
+.alert { color: var(--bad); font-weight: 600; }
+.alert .soft { font-weight: 400; }
+
+.split-head { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; gap: 16px; }
+.side { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.side.right { text-align: right; align-items: flex-end; }
+.side .who { font-size: 13px; color: var(--soft); }
+.side .id { font-size: 20px; overflow-wrap: anywhere; }
+.weight { font-weight: 800; font-size: clamp(56px, 11vw, 104px); line-height: .9; letter-spacing: -.04em; text-align: center; font-variant-numeric: tabular-nums; }
+.weight small { font-size: .42em; letter-spacing: 0; margin-left: 2px; }
+.buckets { display: grid; grid-template-columns: repeat(50, minmax(0, 1fr)); gap: 3px; margin-top: 18px; }
+.buckets b { aspect-ratio: 1 / 1.6; border-radius: 2px; background: var(--cell); transition: background .35s; }
+.buckets b.on { background: var(--canary); }
+@media (max-width: 560px) { .buckets { grid-template-columns: repeat(25, minmax(0, 1fr)); } }
+
+.track { display: flex; align-items: center; margin-top: 22px; }
+.track .node { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: none; }
+.track .dot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--soft); background: var(--paper); }
+.track .node.done .dot { background: var(--ink); border-color: var(--ink); }
+.track .node.now .dot { background: var(--canary); border-color: var(--canary-line); }
+.track .node span { font-size: 13px; }
+.track .node.now span { font-weight: 700; }
+.track .line { flex: 1; height: 2px; background: var(--rule); margin-bottom: 22px; }
+.track .line.done { background: var(--ink); }
+.next { margin-top: 10px; font-size: 13px; color: var(--soft); }
+
+.judge { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 32px; align-items: start; border-top: 1px solid var(--rule); padding-top: 28px; }
+@media (max-width: 760px) { .judge { grid-template-columns: minmax(0, 1fr); } }
+.rates { display: flex; flex-direction: column; gap: 14px; }
+.rate { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.rate .k { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.rate .k i { width: 14px; height: 3px; border-radius: 2px; }
+.rate .v { font-size: 30px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.verdict { display: flex; align-items: center; gap: 8px; font-weight: 700; flex-wrap: wrap; }
+.verdict svg { flex: none; }
+.verdict.good { color: var(--good); }
+.verdict.bad { color: var(--bad); }
+.verdict.wait { color: var(--soft); }
+.verdict .soft { font-weight: 400; }
+.chart-wrap { position: relative; }
+.chart { display: block; width: 100%; height: auto; }
+.tip { position: absolute; top: 0; pointer-events: none; background: var(--ink); color: var(--paper); font-size: 12px; padding: 4px 8px; border-radius: 4px; white-space: nowrap; transform: translateX(-50%); }
+
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; border-top: 1px solid var(--rule); padding-top: 28px; }
+.controls .gap { flex: 1; }
+.btn { border: 1.5px solid var(--ink); background: transparent; border-radius: 6px; padding: 7px 14px; font-weight: 700; font-size: 14px; }
+.btn:hover:not(:disabled) { background: var(--ink); color: var(--paper); }
+.btn.fill { background: var(--ink); color: var(--paper); }
+.btn.fill:hover:not(:disabled) { opacity: .88; }
+.btn.red { border-color: var(--bad); color: var(--bad); }
+.btn.red:hover:not(:disabled) { background: var(--bad); color: var(--paper); }
+.btn:disabled { opacity: .3; cursor: not-allowed; }
+.fader { display: flex; align-items: center; gap: 10px; }
+.fader input { width: 180px; accent-color: var(--canary-line); }
+.fader output { font-weight: 700; min-width: 44px; font-variant-numeric: tabular-nums; }
+.confirm { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding-top: 12px; }
+.confirm .change { font-size: 17px; }
+.confirm input { font-family: var(--hash); width: 140px; padding: 6px 8px; border: 1.5px solid var(--rule); border-radius: 6px; background: var(--paper); color: var(--ink); }
+.error { flex-basis: 100%; color: var(--bad); font-weight: 600; }
+.info { flex-basis: 100%; color: var(--soft); font-size: 14px; }
+.linky { background: none; border: none; padding: 0; color: var(--soft); text-decoration: underline; text-underline-offset: 3px; font-size: 14px; }
+
+.lower { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 40px; border-top: 1px solid var(--rule); padding-top: 28px; }
+@media (max-width: 760px) { .lower { grid-template-columns: minmax(0, 1fr); } }
+.list { list-style: none; margin: 14px 0 0; padding: 0; }
+.list li { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 12px; padding-block: 8px; border-bottom: 1px solid var(--rule); font-size: 14px; }
+.list li:last-child { border-bottom: none; }
+.list .t { color: var(--soft); font-variant-numeric: tabular-nums; }
+.list .bad { color: var(--bad); }
+.list .why { display: block; color: var(--soft); font-size: 13px; overflow-wrap: anywhere; }
+.rel li { grid-template-columns: minmax(0, 1fr) auto; }
+.role { font-size: 13px; color: var(--soft); }
+.role.c { color: var(--canary-line); font-weight: 700; }
+.role.s { font-weight: 700; }
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: var(--paper); padding: 9px 16px; border-radius: 6px; font-size: 14px; font-weight: 600; max-width: calc(100% - 40px); }
+@media (prefers-reduced-motion: reduce) { .buckets b { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <header class="top">
+    <span class="app" id="app">kkanari</span>
+    <span class="live" id="live"><i aria-hidden="true"></i><span id="ago">읽는 중</span></span>
+  </header>
+
+  <div class="alerts" id="alerts"></div>
+
+  <section aria-label="지금 나가는 버전">
+    <div class="split-head">
+      <div class="side"><span class="who">stable</span><span class="id hash" id="sId">—</span></div>
+      <div class="weight" id="weight">0<small>%</small></div>
+      <div class="side right"><span class="who">canary</span><span class="id hash" id="cId">—</span></div>
+    </div>
+    <div class="buckets" id="buckets" role="img" aria-label="방문자 100칸"></div>
+    <div class="track" id="track"></div>
+    <div class="next" id="next"></div>
+  </section>
+
+  <section class="judge" aria-label="오류율">
+    <div class="rates">
+      <div class="rate"><span class="k"><i style="background:var(--canary-line)"></i>canary</span><span class="v" id="cRate">—</span></div>
+      <div class="rate"><span class="k"><i style="background:var(--stable-line)"></i>stable</span><span class="v" id="sRate">—</span></div>
+      <div class="rate"><span class="k soft">표본</span><span class="n" id="samples">—</span></div>
+      <div class="verdict" id="verdict"></div>
+    </div>
+    <div class="chart-wrap">
+      <svg class="chart" id="chart" viewBox="0 0 520 170" role="img" aria-label="오류율 추이"></svg>
+      <div class="tip" id="tip" hidden></div>
+    </div>
+  </section>
+
+  <section class="controls" aria-label="조작">
+    <div class="fader">
+      <label for="w" class="soft">비율</label>
+      <input type="range" id="w" min="0" max="100" value="0">
+      <output id="wOut" for="w">0%</output>
+    </div>
+    <button class="btn" id="setBtn">적용</button>
+    <button class="btn fill" id="approveBtn">승인</button>
+    <button class="btn" id="promoteBtn">전체 전환</button>
+    <button class="btn" id="pauseBtn">멈춤</button>
+    <span class="gap"></span>
+    <button class="btn red" id="rollbackBtn">롤백</button>
+    <button class="btn red" id="revertBtn">되돌리기</button>
+    <div id="confirm" class="confirm" hidden></div>
+    <div id="error" class="error" role="alert" hidden></div>
+    <div id="info" class="info" role="status" hidden></div>
+  </section>
+
+  <div class="lower">
+    <section aria-labelledby="h-log"><h2 id="h-log">기록</h2><ol class="list" id="log"></ol></section>
+    <section aria-labelledby="h-rel"><h2 id="h-rel">릴리스</h2><ul class="list rel" id="rels"></ul></section>
+  </div>
+</main>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+// 토큰은 메모리에만 두고 주소창에서 지운다 (방문 기록·화면 공유로 새지 않게)
+const TOKEN = new URLSearchParams(location.search).get('token') || ''
+history.replaceState(null, '', '/')
+const $ = (id) => document.getElementById(id)
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+const h = (id) => `<span class="hash">${esc(id)}</span>`
+const pct = (r) => `${(r * 100).toFixed(2)}%`
+const rateOf = (s) => (s && s.samples > 0 ? s.errored / s.samples : null)
+let S = null, lastOk = 0, series = [], editing = false
+
+function toast(m) { const t = $('toast'); t.textContent = m; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => (t.hidden = true), 2400) }
+function showError(m) { const e = $('error'); e.textContent = m; e.hidden = !m; if (m) showInfo('') }
+function showInfo(m) { const e = $('info'); e.textContent = m; e.hidden = !m }
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'x-kkanari-token': TOKEN, ...(body ? { 'content-type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const data = await res.json().catch(() => ({ ok: false, message: `응답을 읽지 못했다 (${res.status})` }))
+  if (!res.ok || data.ok === false) throw new Error(data.message || `실패 (${res.status})`)
+  return data
+}
+
+$('buckets').innerHTML = '<b></b>'.repeat(100)
+
+function when(iso) {
+  const d = new Date(iso), now = new Date()
+  const p = (n) => String(n).padStart(2, '0')
+  return d.toDateString() === now.toDateString() ? `${p(d.getHours())}:${p(d.getMinutes())}` : `${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+function threshold() {
+  const rule = S?.guard?.rules?.find((r) => r.metric === 'errorRate')
+  if (!rule) return null
+  if ('max' in rule) return rule.max
+  const sr = rateOf(S.status?.guard?.stable) ?? 0
+  return Math.max(sr * (1 + rule.maxIncrease), rule.minErrorRate ?? 0.005)
+}
+
+function chart() {
+  const W = 520, H = 170, L = 38, R = 64, T = 10, B = 24, svg = $('chart')
+  if (series.length < 2) { svg.innerHTML = `<text x="${L}" y="${H / 2}" font-size="12" fill="var(--soft)">값이 쌓이면 그린다</text>`; return }
+  const limit = threshold()
+  const max = Math.max(limit ?? 0, 0.002, ...series.map((p) => Math.max(p.c ?? 0, p.s ?? 0))) * 1.25
+  const x = (i) => L + (i / (series.length - 1)) * (W - L - R)
+  const y = (v) => T + (1 - v / max) * (H - T - B)
+  const line = (k) => series.map((p, i) => (p[k] == null ? '' : `${i && series[i - 1][k] != null ? 'L' : 'M'}${x(i).toFixed(1)} ${y(p[k]).toFixed(1)}`)).join('')
+  const last = series.length - 1, lc = series[last].c, ls = series[last].s
+  const grid = [0, max / 2].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--rule)"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="var(--soft)">${(v * 100).toFixed(1)}</text>`).join('')
+  // 오른쪽 끝 이름표(canary, stable, 롤백)가 겹치지 않게 위에서부터 14px씩 벌린다
+  const tags = [['c', lc], ['s', ls], ['l', limit]].filter(([, v]) => v != null).map(([k, v]) => ({ k, y: y(v) })).sort((a, b) => a.y - b.y)
+  for (let i = 1; i < tags.length; i++) if (tags[i].y - tags[i - 1].y < 14) tags[i].y = tags[i - 1].y + 14
+  const over = tags.length ? tags[tags.length - 1].y - (H - B) : 0
+  if (over > 0) tags.forEach((t) => (t.y -= over))
+  const tagY = Object.fromEntries(tags.map((t) => [t.k, t.y]))
+  const yc = tagY.c, ys = tagY.s
+  svg.innerHTML = `${grid}
+    ${limit != null ? `<line x1="${L}" x2="${W - R}" y1="${y(limit)}" y2="${y(limit)}" stroke="var(--bad)" stroke-dasharray="3 4" opacity=".7"/><text x="${W - R + 8}" y="${tagY.l + 4}" font-size="11" fill="var(--bad)">롤백 ${(limit * 100).toFixed(2)}</text>` : ''}
+    <path d="${line('s')}" fill="none" stroke="var(--stable-line)" stroke-width="2" stroke-linejoin="round"/>
+    <path d="${line('c')}" fill="none" stroke="var(--canary-line)" stroke-width="2" stroke-linejoin="round"/>
+    ${lc != null ? `<circle cx="${x(last)}" cy="${y(lc)}" r="4" fill="var(--canary-line)" stroke="var(--paper)" stroke-width="2"/><text x="${W - R + 8}" y="${yc + 4}" font-size="11" fill="var(--ink)">canary</text>` : ''}
+    ${ls != null ? `<text x="${W - R + 8}" y="${ys + 4}" font-size="11" fill="var(--soft)">stable</text>` : ''}
+    <line id="cross" y1="${T}" y2="${H - B}" stroke="var(--soft)" opacity="0"/>
+    <rect id="hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/>`
+  const tip = $('tip')
+  $('hit').onmousemove = (e) => {
+    const r = svg.getBoundingClientRect(), px = ((e.clientX - r.left) / r.width) * W
+    const i = Math.max(0, Math.min(last, Math.round(((px - L) / (W - L - R)) * last)))
+    const c = $('cross'); c.setAttribute('x1', x(i)); c.setAttribute('x2', x(i)); c.setAttribute('opacity', '.5')
+    const p = series[i]
+    tip.hidden = false; tip.style.left = `${(x(i) / W) * 100}%`
+    tip.textContent = `${p.t}  canary ${p.c == null ? '—' : pct(p.c)}  stable ${p.s == null ? '—' : pct(p.s)}`
+  }
+  $('hit').onmouseleave = () => { tip.hidden = true; $('cross').setAttribute('opacity', '0') }
+}
+
+const LOG = {
+  deploy: (e) => `${h(e.release)} 배포 ${e.weight}%`,
+  set: (e) => `${e.weight}%`,
+  advance: (e) => `${e.weight}% 자동`,
+  approve: (e) => `${e.weight}% 승인`,
+  promote: (e) => `${h(e.release)} 전환`,
+  rollback: (e) => `${h(e.release)} 롤백`,
+  revert: (e) => `${h(e.release)}로 되돌림`,
+  pause: () => '멈춤', resume: () => '재개',
+  retired: (e) => `${h(e.release)} 물러남`,
+  'preview-add': (e) => `${h(e.release)} 미리 보기`,
+  'preview-remove': (e) => `${h(e.release)} 미리 보기 해제`,
+}
+
+function render() {
+  const st = S.status
+  if (!st) return
+  $('app').textContent = st.app
+  const live = !!st.canary, w = live ? st.weight : 0
+  $('sId').textContent = st.stable ?? '—'
+  $('cId').textContent = st.canary ?? '—'
+  $('weight').innerHTML = `${Number.isInteger(w) ? w : w.toFixed(2)}<small>%</small>`
+  ;[...$('buckets').children].forEach((b, i) => b.classList.toggle('on', i < Math.round(w)))
+  $('buckets').setAttribute('aria-label', `방문자 100칸 중 ${Math.round(w)}칸이 canary`)
+
+  const steps = S.steps
+  $('track').innerHTML = steps.map((s, i) => {
+    const cls = !live || st.step === null ? '' : i < st.step ? 'done' : i === st.step ? 'now' : ''
+    const node = `<div class="node ${cls}"><span class="dot"></span><span class="n">${s.weight}%${s.approval ? ' 승인' : ''}</span></div>`
+    return i ? `<div class="line ${cls === 'done' || cls === 'now' ? 'done' : ''}"></div>${node}` : node
+  }).join('')
+  let next = '진행 중인 canary 없음'
+  if (live) {
+    if (st.phase === 'awaiting-approval') next = `${st.nextWeight ?? ''}% 승인 대기`
+    else if (st.phase === 'paused') next = '멈춤'
+    else if (st.step === null) next = '수동'
+    else {
+      const cur = steps[st.step]
+      const left = cur ? Date.parse(st.stepStartedAt) + cur.pauseMs - Date.parse(S.now) : 0
+      next = st.nextWeight == null ? '마지막 단계' : left > 0 ? `${st.nextWeight}%까지 ${Math.ceil(left / 60000)}분` : `곧 ${st.nextWeight}%`
+    }
+  }
+  $('next').textContent = next
+
+  const v = st.guard, cs = v.canary, ss = v.stable
+  $('cRate').textContent = live && rateOf(cs) != null ? pct(rateOf(cs)) : '—'
+  $('sRate').textContent = rateOf(ss) != null ? pct(rateOf(ss)) : '—'
+  $('samples').textContent = live && cs ? `${cs.samples.toLocaleString()}${S.guard ? ` / ${S.guard.minSamples}` : ''}` : '—'
+  const ok = '<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="m4.8 8.2 2.2 2.2 4.2-4.6" stroke="var(--paper)" stroke-width="1.8" fill="none"/></svg>'
+  const warn = '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 1 15 14H1Z" fill="currentColor"/><rect x="7.2" y="5.5" width="1.6" height="4.5" fill="var(--paper)"/><rect x="7.2" y="11" width="1.6" height="1.6" fill="var(--paper)"/></svg>'
+  const vd = $('verdict')
+  const map = {
+    pass: ['good', `${ok}정상`],
+    fail: ['bad', `${warn}기준 초과 <span class="soft">${esc(v.detail || '')}</span>`],
+    insufficient: ['wait', `표본 부족 <span class="soft">${v.samples}/${v.need}</span>`],
+    unavailable: ['bad', `${warn}지표를 못 읽음 <span class="soft">${esc(v.error || '')}</span>`],
+    disabled: ['wait', 'guard 없음'],
+    skipped: ['wait', ''],
+  }
+  const [cls, html] = live ? map[v.status] || ['wait', ''] : ['wait', '']
+  vd.className = `verdict ${cls}`; vd.innerHTML = html
+  if (live) {
+    series.push({ t: when(S.now) === when(new Date().toISOString()) ? new Date(S.now).toTimeString().slice(0, 8) : when(S.now), c: rateOf(cs), s: rateOf(ss) })
+    if (series.length > 120) series.shift()
+  }
+  chart()
+
+  const alerts = []
+  if (st.drift) alerts.push(['KVS와 진행 기록이 어긋남', st.drift])
+  if (st.stable && st.mirror !== st.stable) alerts.push(['stable 미러가 다름', `${st.mirror ?? '없음'} ≠ ${st.stable}`])
+  $('alerts').innerHTML = alerts.map(([a, b]) => `<div class="alert">${esc(a)} <span class="soft">${esc(b)}</span></div>`).join('')
+
+  $('log').innerHTML = S.history.slice(0, 15).map((e) => {
+    const bad = e.action === 'rollback' || e.action === 'revert'
+    const text = (LOG[e.action] || ((x) => esc(x.action)))(e)
+    return `<li><span class="t">${when(e.at)}</span><span class="${bad ? 'bad' : ''}">${text}${e.reason ? `<span class="why">${esc(e.reason)}</span>` : ''}</span></li>`
+  }).join('') || '<li><span></span><span class="soft">없음</span></li>'
+  $('rels').innerHTML = S.releases.map((r) => {
+    const role = r.role.includes('stable') ? ['s', 'stable'] : r.role.includes('canary') ? ['c', 'canary'] : r.role.includes('previous') ? ['', '직전'] : r.role.includes('preview') ? ['', '미리 보기'] : ['', when(r.createdAt)]
+    return `<li><span class="hash">${esc(r.id)}</span><span class="role ${role[0]}">${role[1]}</span></li>`
+  }).join('')
+
+  if (!editing) { $('w').value = Math.round(w); $('wOut').textContent = `${Math.round(w)}%` }
+  $('approveBtn').disabled = !(live && st.phase === 'awaiting-approval')
+  for (const id of ['setBtn', 'promoteBtn', 'pauseBtn']) $(id).disabled = !live
+  $('rollbackBtn').disabled = !live
+  $('revertBtn').disabled = !st.previousStable
+  $('pauseBtn').textContent = st.phase === 'paused' ? '재개' : '멈춤'
+}
+
+async function refresh() {
+  try {
+    S = await api('/api/state')
+    lastOk = Date.now()
+    $('live').classList.remove('off')
+    render()
+  } catch (e) {
+    $('live').classList.add('off')
+    $('ago').textContent = `못 읽음: ${e.message}`
+  }
+}
+setInterval(() => {
+  if (!lastOk) return
+  const s = Math.round((Date.now() - lastOk) / 1000)
+  if (!$('live').classList.contains('off')) $('ago').textContent = s < 3 ? '방금' : `${s}초 전`
+}, 1000)
+
+function ask(change, action, { red, type } = {}) {
+  const box = $('confirm'); showError(''); showInfo('')
+  box.hidden = false
+  box.innerHTML = `<span class="change">${change}</span>
+    ${type ? `<input id="typed" aria-label="${esc(type)} 입력" placeholder="${esc(type)}" autocomplete="off">` : ''}
+    <button class="btn ${red ? 'red' : 'fill'}" id="go" ${type ? 'disabled' : ''}>실행</button>
+    <button class="linky" id="no">취소</button>`
+  if (type) $('typed').oninput = (e) => ($('go').disabled = e.target.value.trim() !== type)
+  $('no').onclick = () => { box.hidden = true; editing = false }
+  $('go').onclick = async () => {
+    $('go').disabled = true
+    try {
+      const r = await api('/api/action', action)
+      box.hidden = true; editing = false
+      toast(r.noop ? '바뀐 것이 없다' : '반영했다. 모든 방문자에게는 1분 안팎')
+      showInfo((r.notes || []).join(' '))
+      await refresh()
+    } catch (e) {
+      box.hidden = true; editing = false
+      showError(e.message)
+    }
+  }
+  ;(type ? $('typed') : $('go')).focus()
+}
+
+$('w').oninput = (e) => { editing = true; $('wOut').textContent = `${e.target.value}%` }
+$('setBtn').onclick = () => { const to = +$('w').value; ask(`canary <b>${S.status.weight}%</b> → <b>${to}%</b>`, { type: 'set', weight: to }) }
+$('approveBtn').onclick = () => ask(`${h(S.status.canary)} <b>${S.status.nextWeight}%</b>`, { type: 'approve' })
+$('promoteBtn').onclick = () => ask(`stable ${h(S.status.stable)} → ${h(S.status.canary)}`, { type: 'promote' }, { type: S.status.canary })
+$('rollbackBtn').onclick = () => ask(`${h(S.status.canary)} 중단, 모두 ${h(S.status.stable)}`, { type: 'rollback' }, { red: true })
+$('revertBtn').onclick = () => ask(`stable ${h(S.status.stable)} → ${h(S.status.previousStable)}`, { type: 'revert' }, { red: true, type: S.status.previousStable })
+$('pauseBtn').onclick = () => ask(S.status.phase === 'paused' ? '자동 진행 재개' : '자동 진행 멈춤', { type: S.status.phase === 'paused' ? 'resume' : 'pause' })
+
+refresh()
+setInterval(refresh, 5000)
+</script>
+</body>
+</html>
