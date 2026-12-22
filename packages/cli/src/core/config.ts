@@ -120,25 +120,19 @@ export interface GuardConfig {
   confidence?: number
   /** 기본값 'rollback'. 'pause'는 진행만 멈추고 알린다 */
   onFail?: 'rollback' | 'pause'
-  /**
-   * newIssues 규칙에서 "원래 있던 오류"로 볼 stable의 과거 구간. 기본값 '7d'.
-   * 드물게 나는 기존 오류가 마침 canary에서만 나면 새 오류로 세지 않게 한다
-   */
-  issueBaseline?: Duration
   /** canary가 이만큼 계속 "표본 부족"이면 알린다. 기본값 '1h' */
   insufficientAlert?: Duration
 }
 
 export type GuardRule =
   /**
-   * canary 오류율이 stable보다 maxIncrease(0.5 = 50%) 넘게 높으면 실패.
-   * canary 오류율이 minErrorRate(기본 0.005) 미만이면 통과로 본다.
+   * 카나리 오류율이 나머지(전체 − 카나리)보다 maxIncrease(0.5 = 50%) 넘게 높으면 실패.
+   * 카나리 오류율이 minErrorRate(기본 0.005) 미만이면 통과로 본다.
+   * 나머지 표본이 minSamples보다 적으면 판정하지 않는다. 그때도 보호받으려면 max 규칙을 함께 둔다
    */
-  | { metric: 'errorRate'; compare: 'stable'; maxIncrease: number; minErrorRate?: number }
-  /** canary 오류율이 max를 넘으면 실패 */
+  | { metric: 'errorRate'; compare: 'rest'; maxIncrease: number; minErrorRate?: number }
+  /** 카나리 오류율이 max를 넘으면 실패 */
   | { metric: 'errorRate'; max: number }
-  /** canary에만 나타난 오류 종류가 max개를 넘으면 실패 */
-  | { metric: 'newIssues'; max: number }
 
 export type MetricProviderConfig =
   | { type: 'sentry'; org: string; project: string; tokenEnv?: string; host?: string; environment?: string }
@@ -256,7 +250,6 @@ export interface ResolvedGuard {
   windowMs: number | null
   confidence: number
   onFail: 'rollback' | 'pause'
-  issueBaselineMs: number
   insufficientAlertMs: number
 }
 
@@ -538,7 +531,7 @@ export function validateConfig(raw: unknown): ValidateResult {
     if (!isObj(raw.guard)) err('guard', '객체여야 한다')
     else {
       const g = raw.guard
-      known(g, 'guard', ['provider', 'rules', 'minSamples', 'window', 'confidence', 'onFail', 'issueBaseline', 'insufficientAlert'])
+      known(g, 'guard', ['provider', 'rules', 'minSamples', 'window', 'confidence', 'onFail', 'insufficientAlert'])
       let mp: MetricProviderConfig = { type: 'custom', module: '' }
       if (!isObj(g.provider)) err('guard.provider', '필수 항목이다')
       else if (g.provider.type === 'sentry') {
@@ -622,11 +615,14 @@ export function validateConfig(raw: unknown): ValidateResult {
           }
           if (!isObj(rule)) return err(at, '객체여야 한다')
           if (rule.metric === 'errorRate' && rule.compare === 'stable') {
+            err(`${at}.compare`, "'stable'은 없어졌다. 'rest'로 바꾼다 (카나리를 뺀 나머지 전체와 비교한다)")
+          } else if (rule.metric === 'errorRate' && rule.compare !== undefined) {
             known(rule, at, ['metric', 'compare', 'maxIncrease', 'minErrorRate'])
+            if (rule.compare !== 'rest') err(`${at}.compare`, "'rest'여야 한다")
             if (typeof rule.maxIncrease !== 'number' || rule.maxIncrease < 0) err(`${at}.maxIncrease`, '0 이상의 수여야 한다')
             rules.push({
               metric: 'errorRate',
-              compare: 'stable',
+              compare: 'rest',
               maxIncrease: typeof rule.maxIncrease === 'number' ? rule.maxIncrease : 0,
               minErrorRate: rule.minErrorRate === undefined ? 0.005 : rate(rule.minErrorRate, `${at}.minErrorRate`),
             })
@@ -634,15 +630,9 @@ export function validateConfig(raw: unknown): ValidateResult {
             known(rule, at, ['metric', 'max'])
             rules.push({ metric: 'errorRate', max: rate(rule.max, `${at}.max`) })
           } else if (rule.metric === 'newIssues') {
-            known(rule, at, ['metric', 'max'])
-            if (typeof rule.max !== 'number' || !Number.isInteger(rule.max) || rule.max < 0) err(`${at}.max`, '0 이상의 정수여야 한다')
-            rules.push({ metric: 'newIssues', max: typeof rule.max === 'number' ? rule.max : 0 })
-          } else err(`${at}.metric`, "'errorRate' 또는 'newIssues'여야 한다")
+            err(`${at}.metric`, "'newIssues' 규칙은 아직 쓸 수 없다. 나머지를 전체에서 빼서 구하는데 오류 종류는 뺄 수 없다")
+          } else err(`${at}.metric`, "'errorRate'여야 한다")
         })
-      }
-
-      if (mp.type === 'cloudwatch' && rules.some((r) => r.metric === 'newIssues')) {
-        err('guard.rules', "CloudWatch 지표로는 오류 종류를 알 수 없어 'newIssues' 규칙을 쓸 수 없다")
       }
 
       let minSamples = 200
@@ -677,7 +667,6 @@ export function validateConfig(raw: unknown): ValidateResult {
         windowMs,
         confidence,
         onFail: g.onFail === 'pause' ? 'pause' : 'rollback',
-        issueBaselineMs: durationOr(g.issueBaseline, 'guard.issueBaseline', 7 * 86_400_000),
         insufficientAlertMs: durationOr(g.insufficientAlert, 'guard.insufficientAlert', 3_600_000),
       }
     }
