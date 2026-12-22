@@ -1,83 +1,48 @@
-import type { ChannelState } from '@kkanari/edge'
 import type { ResolvedConfig } from '../core/config.js'
-import type { Verdict } from '../core/guard.js'
-import type { Phase, RolloutState } from '../core/state.js'
-import type { ChannelStore, Clock, Logger, MetricProvider, Notifier, ReleaseStorage } from '../ports/index.js'
+import type { ChannelStore, Clock, Logger, ReleaseStorage } from '../ports/index.js'
 
 export interface Ctx {
   config: ResolvedConfig
   store: ChannelStore
   storage: ReleaseStorage
-  /** guard 설정이 없으면 null */
-  metrics: MetricProvider | null
-  notifier: Notifier
   clock: Clock
   actor: string
   log: Logger
   dryRun: boolean
+  /** 공개 주소로 받아 볼 때 쓴다. 테스트에서 바꾼다 */
+  fetch: (url: string) => Promise<{ status: number }>
 }
 
 /**
  * 종료 코드
- * 1 일반 오류 · 2 설정·입력 오류 · 3 상태 충돌 · 4 동시 수정 충돌 · 5 guard 실패로 롤백됨
+ * 1 오류(확인하지 못함 포함) · 2 입력 오류 · 3 지금 상태에서 할 수 없음 · 4 동시 수정 충돌 · 6 했지만 기록 실패
  */
-export type ExitCode = 1 | 2 | 3 | 4 | 5
+export type ExitCode = 1 | 2 | 3 | 4 | 6
 
 export type CommandResult<T> =
-  | { ok: true; data: T; notes: string[] }
+  | { ok: true; data: T; notes: string[]; /** 했지만 기록(이력)을 남기지 못했다 */ recordFailed?: string }
   | { ok: false; exitCode: ExitCode; message: string }
 
+/** 지금 상태. KVS만 읽어 만든다 */
 export interface Status {
   app: string
-  stable: string | null
+  /** 첫 번째 키를 읽은 결과. ok가 아니면 아래 값은 믿을 수 없다 */
+  kvs: 'ok' | 'missing' | 'broken'
+  /** 이 키의 주인이 다른 앱이면 그 이름 */
+  otherApp: string | null
+  /** KVS에 적힌 카나리. 만료됐어도 적혀 있으면 그 ID */
   canary: string | null
+  /** 카나리가 방문자에게 나가는 중인지 (적혀 있고 만료되지 않았다) */
+  live: boolean
   weight: number
+  /** 만료 시각(초). 유효 시간을 껐으면 null */
+  expires: number | null
   previews: string[]
-  /** 켜진 대상 (canary가 있을 때만 의미가 있다) */
   segments: string[]
-  /** 대상 → 고정된 릴리스 */
   fixed: Record<string, string>
-  /** 다음 단계에서 새로 켜질 대상 */
-  nextSegments: string[]
-  phase: Phase
-  step: number | null
-  totalSteps: number
-  /** 다음 단계의 비율. 없으면 null */
-  nextWeight: number | null
-  startedAt: string | null
-  stepStartedAt: string | null
-  previousStable: string | null
-  /** stable 미러가 담고 있는 릴리스. stable과 다르면 KVS 장애 때 옛 버전이 나간다 */
-  mirror: string | null
-  guard: Verdict
-  /** KVS와 진행 상태가 어긋나 있으면 그 내용 */
-  drift: string | null
-}
-
-export function buildStatus(
-  config: ResolvedConfig,
-  channel: ChannelState | null,
-  rollout: RolloutState,
-  extra: { mirror: string | null; guard: Verdict; drift: string | null },
-): Status {
-  const steps = config.rollout.steps
-  const next = rollout.step !== null ? steps[rollout.step + 1] : undefined
-  return {
-    app: config.app,
-    stable: channel?.stable ?? null,
-    canary: channel?.canary ?? null,
-    weight: channel?.weight ?? 0,
-    previews: channel?.previews ?? [],
-    segments: channel?.canary ? (channel.segments ?? []) : [],
-    fixed: channel?.fixed ?? {},
-    nextSegments: channel?.canary && next ? next.segments.filter((s) => !(channel.segments ?? []).includes(s)) : [],
-    phase: rollout.phase,
-    step: rollout.step,
-    totalSteps: steps.length,
-    nextWeight: channel?.canary && next ? next.weight : null,
-    startedAt: rollout.startedAt,
-    stepStartedAt: rollout.stepStartedAt,
-    previousStable: rollout.previousStable,
-    ...extra,
-  }
+  /** 진행 상태를 읽은 결과. other는 다른 카나리의 것이다 */
+  run: 'run' | 'empty' | 'missing' | 'broken' | 'newer' | 'other'
+  startedAt: number | null
+  by: string | null
+  initialWeight: number | null
 }

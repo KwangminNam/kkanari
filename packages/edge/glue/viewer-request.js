@@ -25,13 +25,14 @@ function toInput(event) {
     userAgent: headerValue(req.headers, 'user-agent'),
     acceptLanguage: headerValue(req.headers, 'accept-language'),
     headers: headers,
+    now: Math.floor(Date.now() / 1000),
   };
 }
 
 async function handler(event) {
   var req = event.request;
 
-  // 요청자가 넣은 x-canary-* 헤더는 믿지 않는다
+  // 요청자가 넣은 x-canary-* 헤더는 믿지 않는다. viewer-response가 이 헤더만 보고 응답을 꾸민다
   var names = Object.keys(req.headers);
   for (var i = 0; i < names.length; i++) {
     if (names[i].indexOf('x-canary-') === 0) delete req.headers[names[i]];
@@ -44,31 +45,36 @@ async function handler(event) {
     state = parseState(raw);
   } catch (e) {}
 
-  var input = toInput(event);
   var result;
   try {
-    result = route(input, state, OPTIONS, DEPS);
+    result = route(toInput(event), state, OPTIONS, DEPS);
   } catch (e) {
-    try {
-      result = route(input, null, OPTIONS, DEPS);
-    } catch (e2) {
-      return req;
-    }
+    // 판단하다 실패하면 붙이기 전처럼 그대로 보낸다
+    return req;
   }
 
   if (result.kind === 'pass') {
-    req.uri = result.uri;
+    if (result.active) req.headers['x-canary-active'] = { value: '1' };
+    if (result.root) req.headers['x-canary-root'] = { value: '1' };
+    if (result.pinned) req.headers['x-canary-pinned'] = { value: '1' };
     return req;
   }
   if (result.kind === 'deny') {
     return { statusCode: result.status, statusDescription: result.status === 403 ? 'Forbidden' : result.status === 404 ? 'Not Found' : 'Bad Request' };
+  }
+  if (result.kind === 'status') {
+    return {
+      statusCode: 200,
+      statusDescription: 'OK',
+      headers: { 'content-type': { value: 'application/json' }, 'cache-control': { value: 'no-store' } },
+      body: result.body,
+    };
   }
   if (result.kind === 'redirect') {
     var res = {
       statusCode: 302,
       statusDescription: 'Found',
       headers: {
-        // 정규화된 주소만 쓴다. req.uri가 `//evil.com/`이면 다른 도메인으로 가는 리다이렉트가 된다
         location: { value: result.uri + buildQuery(req.querystring, PIN_QUERY) },
         'cache-control': { value: 'no-store' },
       },
@@ -77,7 +83,10 @@ async function handler(event) {
     res.cookies[OPTIONS.cookie + '_pin'] =
       result.pin === 'clear'
         ? { value: '', attributes: 'Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax' }
-        : { value: result.pin, attributes: 'Path=/; Secure; HttpOnly; SameSite=Lax' };
+        : result.pin === 'missing'
+          ? // 앱 안 패널이 읽고 지워야 하므로 HttpOnly를 붙이지 않는다
+            { value: MISSING_PIN, attributes: 'Path=/; Max-Age=60; Secure; SameSite=Lax' }
+          : { value: result.pin, attributes: 'Path=/; Secure; HttpOnly; SameSite=Lax' };
     return res;
   }
 

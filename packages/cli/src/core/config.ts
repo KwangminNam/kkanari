@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import {
   DEFAULT_ALWAYS_STABLE,
   DEFAULT_STABLE_USER_AGENTS,
@@ -18,7 +19,7 @@ export interface CanaryConfig {
   app: string
   provider: AwsProvider
   build: BuildConfig
-  /** 기본값 { mode: 'spa' } */
+  /** 화면 주소 규칙. 지금은 SPA(확장자 없는 주소 → index.html)만 지원한다 */
   routing?: RoutingConfig
   sticky?: StickyConfig
   /**
@@ -42,8 +43,15 @@ export interface AwsProvider {
   kvsArn: string
   /** doctor·attach가 쓴다. 일상 명령에는 필요 없다 */
   distributionId?: string
-  /** 릴리스 폴더 접두어. 기본값 'releases' */
+  /** 버킷 안의 도구 폴더 이름. 카나리 릴리스가 `<prefix>/<id>/`에 올라간다. 기본값 '_kk' */
   prefix?: string
+  /** 사이트 주소(https://shop.example.com). 시작한 카나리가 방문자에게 나가는지 확인할 때 쓴다 */
+  siteUrl?: string
+  /**
+   * `/<prefix>/_canary/now`로 지금 상태(카나리 ID, 비율, 만료, 대상 이름)를 공개할지. 기본값 true.
+   * 화면과 스케줄러가 비싼 KVS API 대신 이 주소를 읽는다. 엣지 함수 옵션에 들어간다
+   */
+  publicStatus?: boolean
   /** KVS 키 이름. 기본값 'state'. KVS 하나를 여러 앱이 쓰면 앱마다 다르게 준다 */
   key?: string
 }
@@ -58,11 +66,14 @@ export interface BuildConfig {
   exclude?: string[]
 }
 
-export type RoutingConfig =
-  /** 확장자 없는 모든 경로 → index.html */
-  | { mode: 'spa'; pagePatterns?: string[]; alwaysStable?: string[] }
-  /** Next.js static export. /products → /products.html (trailingSlash면 /products/index.html) */
-  | { mode: 'static'; trailingSlash?: boolean; pagePatterns?: string[]; alwaysStable?: string[] }
+export interface RoutingConfig {
+  /** 생략하거나 'spa'. Next.js static export('static')는 아직 지원하지 않는다 */
+  mode?: 'spa'
+  /** 확장자가 있어도 화면으로 볼 주소 glob. 예: '/user/*' */
+  pagePatterns?: string[]
+  /** 항상 버킷 루트에서 주는 주소 glob. 기본값은 robots.txt, sitemap, /.well-known */
+  alwaysStable?: string[]
+}
 
 export interface StickyConfig {
   /** 기본값 '__cv' */
@@ -75,8 +86,13 @@ export interface StickyConfig {
 
 export interface RolloutConfig {
   steps: RolloutStep[]
-  /** steps가 없을 때 deploy의 시작 비율. 기본값 5 */
+  /** steps가 없을 때 카나리의 시작 비율. 기본값 5 */
   initialWeight?: number
+  /**
+   * 카나리의 유효 시간. 지나면 엣지가 카나리를 끄고 모두 버킷 루트를 받는다. 기본값 '24h', false면 끈다.
+   * 비율을 바꾸면(`set`) 다시 이만큼 늘어난다
+   */
+  lease?: Duration | false
 }
 
 export interface RolloutStep {
@@ -209,17 +225,15 @@ export function defineConfig(config: CanaryConfig): CanaryConfig {
 
 export interface ResolvedConfig {
   app: string
-  provider: Required<Omit<AwsProvider, 'distributionId'>> & { distributionId: string | null }
+  provider: Required<Omit<AwsProvider, 'distributionId' | 'siteUrl'>> & { distributionId: string | null; siteUrl: string | null }
   build: { command: string; outDir: string; releaseId: (() => string | Promise<string>) | null; exclude: string[] }
   routing: {
-    mode: 'spa' | 'static'
-    trailingSlash: boolean
     pagePatterns: string[]
     alwaysStable: string[]
   }
   sticky: { cookie: string; maxAgeDays: number; stableUserAgents: string[] }
   segments: Record<string, SegmentRule>
-  rollout: { steps: ResolvedStep[]; initialWeight: number }
+  rollout: { steps: ResolvedStep[]; initialWeight: number; /** 유효 시간(밀리초). 끄면 null */ leaseMs: number | null }
   guard: ResolvedGuard | null
   notify: NotifyConfig
   retention: { keep: number; minAgeDays: number }
@@ -319,9 +333,9 @@ export function validateConfig(raw: unknown): ValidateResult {
 
   // provider
   const p = isObj(raw.provider) ? raw.provider : (err('provider', '필수 항목이다'), {})
-  known(p, 'provider', ['type', 'region', 'bucket', 'kvsArn', 'distributionId', 'prefix', 'key'])
+  known(p, 'provider', ['type', 'region', 'bucket', 'kvsArn', 'distributionId', 'prefix', 'key', 'siteUrl', 'publicStatus'])
   if (isObj(raw.provider) && p.type !== 'aws') err('provider.type', "'aws'만 지원한다")
-  const prefix = p.prefix === undefined ? 'releases' : str(p.prefix, 'provider.prefix')
+  const prefix = p.prefix === undefined ? '_kk' : str(p.prefix, 'provider.prefix')
   if (prefix && !PREFIX_RE.test(prefix)) err('provider.prefix', '앞뒤 슬래시 없이 영문·숫자·-·_ 구간으로 적는다')
   const kvsArn = str(p.kvsArn, 'provider.kvsArn')
   if (kvsArn && !/^arn:aws[a-z-]*:cloudfront::\d{12}:key-value-store\/.+/.test(kvsArn)) {
@@ -335,6 +349,17 @@ export function validateConfig(raw: unknown): ValidateResult {
     distributionId: p.distributionId === undefined ? null : str(p.distributionId, 'provider.distributionId'),
     prefix,
     key: p.key === undefined ? 'state' : str(p.key, 'provider.key'),
+    siteUrl: null,
+    publicStatus: true,
+  }
+  if (p.siteUrl !== undefined) {
+    const u = str(p.siteUrl, 'provider.siteUrl')
+    if (u && !/^https:\/\/[^/\s?#]+$/.test(u)) err('provider.siteUrl', "'https://shop.example.com'처럼 경로 없이 적는다")
+    else provider.siteUrl = u
+  }
+  if (p.publicStatus !== undefined) {
+    if (typeof p.publicStatus !== 'boolean') err('provider.publicStatus', '불리언이어야 한다')
+    else provider.publicStatus = p.publicStatus
   }
 
   // build
@@ -351,12 +376,10 @@ export function validateConfig(raw: unknown): ValidateResult {
   // routing
   const r = raw.routing === undefined ? { mode: 'spa' } : isObj(raw.routing) ? raw.routing : (err('routing', '객체여야 한다'), {})
   known(r, 'routing', ['mode', 'trailingSlash', 'pagePatterns', 'alwaysStable'])
-  if (r.mode !== 'spa' && r.mode !== 'static') err('routing.mode', "'spa' 또는 'static'이어야 한다")
-  if (r.mode === 'spa' && r.trailingSlash !== undefined) err('routing.trailingSlash', "'static' 모드에서만 쓴다")
-  if (r.trailingSlash !== undefined && typeof r.trailingSlash !== 'boolean') err('routing.trailingSlash', '불리언이어야 한다')
+  if (r.mode === 'static' || r.trailingSlash !== undefined) {
+    err('routing.mode', "지금은 SPA만 지원한다. Next.js static export('static')는 아직 지원하지 않는다")
+  } else if (r.mode !== undefined && r.mode !== 'spa') err('routing.mode', "'spa'여야 한다 (생략해도 된다)")
   const routing: ResolvedConfig['routing'] = {
-    mode: r.mode === 'static' ? 'static' : 'spa',
-    trailingSlash: r.trailingSlash === true,
     pagePatterns: strList(r.pagePatterns, 'routing.pagePatterns', []),
     alwaysStable: strList(r.alwaysStable, 'routing.alwaysStable', DEFAULT_ALWAYS_STABLE),
   }
@@ -450,12 +473,19 @@ export function validateConfig(raw: unknown): ValidateResult {
   }
 
   // rollout
-  const rollout: ResolvedConfig['rollout'] = { steps: [], initialWeight: 5 }
+  const rollout: ResolvedConfig['rollout'] = { steps: [], initialWeight: 5, leaseMs: 24 * 3_600_000 }
   if (raw.rollout !== undefined) {
     if (!isObj(raw.rollout)) err('rollout', '객체여야 한다')
     else {
-      known(raw.rollout, 'rollout', ['steps', 'initialWeight'])
+      known(raw.rollout, 'rollout', ['steps', 'initialWeight', 'lease'])
       const ro = raw.rollout
+      if (ro.lease === false) rollout.leaseMs = null
+      else if (ro.lease !== undefined) {
+        const ms = parseDuration(ro.lease)
+        // 엣지에 퍼지는 데 1~2분이 걸린다. 그보다 짧으면 시작하자마자 꺼진다
+        if (ms === null || ms < 5 * 60_000) err('rollout.lease', "'30m'이나 '24h' 같은 형식으로 5분 이상이어야 한다. 끄려면 false")
+        else rollout.leaseMs = ms
+      }
       if (ro.initialWeight !== undefined) {
         if (isValidWeight(ro.initialWeight)) rollout.initialWeight = ro.initialWeight
         else err('rollout.initialWeight', '0~100 사이여야 한다 (소수 둘째 자리까지)')
@@ -711,15 +741,23 @@ export function toEdgeOptions(config: ResolvedConfig, secret: string): EdgeOptio
     proto: PROTO,
     key: config.provider.key,
     prefix: config.provider.prefix,
-    routing: config.routing.mode,
-    trailingSlash: config.routing.trailingSlash,
+    id: configId(config),
+    now: config.provider.publicStatus,
     pagePatterns: config.routing.pagePatterns,
     alwaysStable: config.routing.alwaysStable,
     cookie: config.sticky.cookie,
     maxAgeDays: config.sticky.maxAgeDays,
     secret,
     stableUserAgents: config.sticky.stableUserAgents,
-    // 대상을 쓰지 않으면 옵션 모양이 예전과 같다 (doctor 비교, IaC 모듈 변수 기본값과 맞춘다)
+    // 대상을 쓰지 않으면 칸을 뺀다 (IaC 모듈 변수 기본값과 맞춘다)
     ...(Object.keys(config.segments).length ? { segments: config.segments } : {}),
   }
+}
+
+/**
+ * 설정 확인값. 앱 이름·KVS ARN·키의 SHA-256 앞 8자.
+ * 엣지 함수에 넣어 두고 `_canary/now` 응답으로 돌려받아, 그 사이트의 함수가 이 설정으로 만든 것인지 본다
+ */
+export function configId(config: Pick<ResolvedConfig, 'app' | 'provider'>): string {
+  return createHash('sha256').update(`${config.app}|${config.provider.kvsArn}|${config.provider.key}`).digest('hex').slice(0, 8)
 }

@@ -34,9 +34,9 @@ export function defaultEdgeOptions(secret: string): EdgeOptions {
   return {
     proto: PROTO,
     key: 'state',
-    prefix: 'releases',
-    routing: 'spa',
-    trailingSlash: false,
+    prefix: '_kk',
+    id: '',
+    now: true,
     pagePatterns: [],
     alwaysStable: DEFAULT_ALWAYS_STABLE,
     cookie: '__cv',

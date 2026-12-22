@@ -1,0 +1,270 @@
+import { createInterface } from 'node:readline/promises'
+import { createAwsContext } from './aws/context.js'
+import { finish, history, rollback, set, status } from './commands/basic.js'
+import { canary } from './commands/canary.js'
+import type { CommandResult, Ctx, Status } from './commands/context.js'
+import type { ResolvedConfig } from './core/config.js'
+import { BOOLEAN_FLAGS, checkFlags } from './flags.js'
+import { formatHistory, formatStatus, nextCommands, visitorsLine } from './format.js'
+import { ConfigLoadError, findConfigPath, loadConfig } from './load-config.js'
+
+export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼저 내보낸다 (정적 프론트엔드, S3 + CloudFront)
+
+평소 배포는 지금 쓰는 방식 그대로 버킷 루트에 한다. kkanari는 버킷 루트에 쓰지 않는다.
+
+사용법: kkanari <명령> [옵션]
+
+  canary [--weight <n>] [--id <새 이름>] [--release <올라간 ID>] [--skip-build] [--replace]
+                      빌드 → 올리기 → 일부 방문자에게 내보내기
+                      --release는 이미 올라간 릴리스로 다시 시작한다 (빌드하지 않는다)
+  status              지금 방문자가 무엇을 보는지
+  set <비율> [id]     카나리 비율을 바꾼다. 유효 시간도 다시 늘어난다
+  rollback [id] [--reason <사유>] [--force]
+                      카나리를 끈다. 모두 사내 배포로 돌아간다
+  finish [id] [--force]
+                      사내 배포가 이 기능을 내보낸 뒤 카나리를 끝낸다
+  history [--limit <n>]
+                      언제 누가 무엇을 했는지
+
+공통 옵션
+  --config <path>     설정 파일 (기본 ./kkanari.config.ts)
+  --json              결과를 JSON 한 줄로
+  --yes               확인 질문에 예라고 답한다
+  --dry-run           바꾸지 않고 될 상태만 보여 준다
+
+id를 주면 그 카나리일 때만 한다. CI에서는 set과 finish에 id가 필요하다.
+
+종료 코드  0 성공 · 1 오류(확인하지 못함 포함) · 2 입력 오류 · 3 지금 상태에서 할 수 없음 · 4 동시 수정 충돌
+           6 했지만 이력을 남기지 못했다 (CI에서만. 로컬에서는 경고만 한다)
+`
+
+/** 옛 구조의 명령. 무엇을 대신 쓰는지 알려 준다 */
+const RENAMED: Record<string, string> = {
+  deploy: '카나리는 `kkanari canary`로 시작한다. 평소 배포는 kkanari가 하지 않는다(지금 쓰는 배포 방식 그대로 버킷 루트에 올린다)',
+  promote: '전체 전환은 사내 배포가 한다. 사내 배포가 이 기능을 내보낸 뒤 `kkanari finish`로 카나리를 끝낸다',
+  revert: '평소 배포의 되돌리기는 사내 배포 방식으로 한다. 카나리를 끄는 것은 `kkanari rollback`이다',
+}
+/** 새 구조로 아직 옮기지 않은 명령 */
+const NOT_YET = ['approve', 'pause', 'resume', 'tick', 'watch', 'ui', 'segment', 'fix', 'unfix', 'preview', 'list', 'prune', 'init', 'link', 'attach', 'detach', 'doctor', 'notify', 'simulate']
+
+export function parseFlags(argv: string[]): { flags: Record<string, string | boolean | undefined>; positionals: string[] } {
+  const flags: Record<string, string | boolean | undefined> = {}
+  const positionals: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string
+    if (arg === '--') {
+      positionals.push(...argv.slice(i + 1))
+      break
+    }
+    if (arg === '-y') flags.yes = true
+    else if (arg === '-h') flags.help = true
+    else if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=')
+      const name = eq < 0 ? arg.slice(2) : arg.slice(2, eq)
+      const next = argv[i + 1]
+      if (eq >= 0) flags[name] = arg.slice(eq + 1)
+      else if (BOOLEAN_FLAGS.has(name) || next === undefined || next.startsWith('--')) flags[name] = true
+      else {
+        flags[name] = next
+        i++
+      }
+    } else positionals.push(arg)
+  }
+  return { flags, positionals }
+}
+
+export interface CliIo {
+  stdout(text: string): void
+  stderr(text: string): void
+  cwd: string
+  env: Record<string, string | undefined>
+  /** 사람이 터미널에서 치고 있는지 */
+  interactive: boolean
+  /** 예/아니오를 묻는다. 없으면 터미널에서 직접 묻는다 */
+  confirm?: (question: string) => Promise<boolean>
+}
+
+export interface CliDeps {
+  /** 테스트에서 가짜 AWS를 넣는다 */
+  createCtx?: (opts: { dryRun: boolean; log: Ctx['log'] }) => Promise<Ctx>
+}
+
+async function terminalConfirm(question: string): Promise<boolean> {
+  const rl = createInterface({ input: process.stdin, output: process.stderr })
+  try {
+    const answer = (await rl.question(`${question} (y/N) `)).trim().toLowerCase()
+    return answer === 'y' || answer === 'yes'
+  } finally {
+    rl.close()
+  }
+}
+
+/** 명령 하나를 실행하고 종료 코드를 돌려준다. 프로세스를 끝내지 않는다(테스트가 그대로 부른다) */
+export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Promise<number> {
+  const { flags, positionals } = parseFlags(argv)
+  const [command, ...rest] = positionals
+  const json = flags.json === true
+  const ci = !!io.env.CI
+
+  if (!command || flags.help || command === 'help') {
+    io.stdout(HELP)
+    return command || flags.help ? 0 : 2
+  }
+
+  const fail = (exitCode: number, message: string, visitors?: string): number => {
+    if (json) io.stdout(JSON.stringify({ ok: false, exitCode, message, ...(visitors ? { visitors } : {}) }) + '\n')
+    else io.stderr(`오류: ${message}\n${visitors ? visitors + '\n' : ''}`)
+    return exitCode
+  }
+
+  if (RENAMED[command]) return fail(2, `'${command}' 명령은 없어졌다. ${RENAMED[command]}`)
+  if (NOT_YET.includes(command)) return fail(2, `'${command}' 명령은 새 구조로 아직 옮기지 않았다. \`kkanari --help\`로 지금 되는 명령을 본다`)
+
+  // 옵션 오타는 실행하기 전에 막는다. `--dryrun`을 무시하고 실제로 바꾸면 안 된다
+  const flagProblem = checkFlags(command, flags)
+  if (flagProblem) return fail(2, flagProblem)
+
+  const log = {
+    info: (m: string) => io.stderr(m + '\n'),
+    warn: (m: string) => io.stderr(`경고: ${m}\n`),
+  }
+  const dryRun = flags['dry-run'] === true
+  let config: ResolvedConfig | undefined
+  const createCtx = async (): Promise<Ctx> => {
+    if (deps.createCtx) return deps.createCtx({ dryRun, log })
+    config = await loadConfig(findConfigPath(io.cwd, typeof flags.config === 'string' ? flags.config : undefined))
+    return createAwsContext(config, { log, dryRun })
+  }
+  const number = (value: unknown, name: string): number | null => {
+    const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN
+    if (Number.isFinite(n)) return n
+    fail(2, `${name}에는 숫자가 필요하다`)
+    return null
+  }
+
+  /** 바꾸는 명령의 결과를 출력한다. 마지막 줄은 항상 방문자가 무엇을 보는지다 */
+  const finishMutation = <T extends { status: Status }>(ctx: Ctx, r: CommandResult<T>, head: (data: T) => string | null, changed: (data: T) => boolean): number => {
+    if (!r.ok) return fail(r.exitCode, r.message, `방문자: 이 명령으로 바뀐 것이 없다 (앱 ${ctx.config.app})`)
+    const s = r.data.status
+    const code = r.recordFailed && ci ? 6 : 0
+    if (json) {
+      io.stdout(JSON.stringify({ ok: true, ...s, next: nextCommands(s).map((n) => n.command), notes: r.notes, ...(r.recordFailed ? { recordFailed: r.recordFailed } : {}), visitors: visitorsLine(s) }) + '\n')
+      return code
+    }
+    const lines: string[] = []
+    const h = head(r.data)
+    if (h) lines.push(h)
+    for (const note of r.notes) lines.push(`참고: ${note}`)
+    if (r.recordFailed) lines.push(`경고: ${r.recordFailed}. 방문자에게는 반영됐다`)
+    if (changed(r.data)) lines.push('참고: 엣지 전체에 퍼지는 데 1~2분 걸린다')
+    lines.push(formatStatus(s, Math.floor(ctx.clock.now().getTime() / 1000)))
+    io.stdout(lines.join('\n') + '\n')
+    return code
+  }
+
+  let ctx: Ctx | undefined
+  try {
+    switch (command) {
+      case 'status': {
+        if (rest.length) return fail(2, '사용법: kkanari status')
+        ctx = await createCtx()
+        const r = await status(ctx)
+        if (!r.ok) return fail(r.exitCode, r.message)
+        if (json) io.stdout(JSON.stringify({ ok: true, ...r.data, next: nextCommands(r.data).map((n) => n.command), visitors: visitorsLine(r.data) }) + '\n')
+        else io.stdout(formatStatus(r.data, Math.floor(ctx.clock.now().getTime() / 1000)) + '\n')
+        return 0
+      }
+      case 'history': {
+        if (rest.length) return fail(2, '사용법: kkanari history [--limit <n>]')
+        let limit = 30
+        if (flags.limit !== undefined) {
+          const n = number(flags.limit, '--limit')
+          if (n === null) return 2
+          if (!Number.isInteger(n) || n < 1 || n > 500) return fail(2, '--limit는 1~500 사이의 정수여야 한다')
+          limit = n
+        }
+        ctx = await createCtx()
+        const r = await history(ctx, limit)
+        if (!r.ok) return fail(r.exitCode, r.message)
+        if (json) io.stdout(JSON.stringify({ ok: true, history: r.data }) + '\n')
+        else io.stdout(formatHistory(r.data) + '\n')
+        return 0
+      }
+      case 'canary': {
+        if (rest.length) return fail(2, `canary는 위치 인자를 받지 않는다: ${rest.join(' ')}\n이미 올라간 릴리스로 시작하려면 --release <id>를 쓴다`)
+        let weight: number | undefined
+        if (flags.weight !== undefined) {
+          const n = number(flags.weight, '--weight')
+          if (n === null) return 2
+          weight = n
+        }
+        ctx = await createCtx()
+        const r = await canary(ctx, {
+          cwd: io.cwd,
+          ...(weight !== undefined ? { weight } : {}),
+          ...(typeof flags.release === 'string' ? { release: flags.release } : {}),
+          ...(typeof flags.id === 'string' ? { id: flags.id } : {}),
+          skipBuild: flags['skip-build'] === true,
+          replace: flags.replace === true,
+        })
+        return finishMutation(
+          ctx,
+          r,
+          (d) => `릴리스 ${d.release}  올림 ${d.uploaded} / 건너뜀 ${d.skipped}`,
+          () => !dryRun,
+        )
+      }
+      case 'set': {
+        if (rest.length < 1 || rest.length > 2) return fail(2, '사용법: kkanari set <비율> [id]')
+        const n = number(rest[0], '비율')
+        if (n === null) return 2
+        if (ci && !rest[1]) return fail(2, 'CI에서는 어느 카나리인지 적어야 한다: kkanari set <비율> <id>')
+        ctx = await createCtx()
+        const r = await set(ctx, n, rest[1])
+        return finishMutation(ctx, r, () => null, (d) => !d.noop)
+      }
+      case 'rollback': {
+        if (rest.length > 1) return fail(2, '사용법: kkanari rollback [id] [--reason <사유>]')
+        ctx = await createCtx()
+        const r = await rollback(ctx, {
+          ...(typeof flags.reason === 'string' ? { reason: flags.reason } : {}),
+          ...(rest[0] ? { id: rest[0] } : {}),
+          force: flags.force === true,
+        })
+        return finishMutation(ctx, r, () => null, (d) => !d.noop)
+      }
+      case 'finish': {
+        if (rest.length > 1) return fail(2, '사용법: kkanari finish [id] [--force]')
+        if (ci && !rest[0]) return fail(2, 'CI에서는 어느 카나리인지 적어야 한다: kkanari finish <id>')
+        ctx = await createCtx()
+        // 끝내면 이 기능은 사내 배포에 들어 있는 만큼만 방문자에게 남는다. 사람이 확인해야 하는 것은 그것 하나다
+        if (flags.force !== true && flags.yes !== true && !dryRun) {
+          const question = '방금 사내 배포에 이 카나리의 기능이 들어 있는가? 들어 있지 않으면 끝낸 순간 방문자에게서 사라진다.'
+          if (!io.interactive) {
+            return fail(2, `${question}\n확인했으면 --yes를 붙인다: kkanari finish${rest[0] ? ` ${rest[0]}` : ''} --yes`, `방문자: 이 명령으로 바뀐 것이 없다 (앱 ${ctx.config.app})`)
+          }
+          const yes = await (io.confirm ?? terminalConfirm)(question)
+          if (!yes) return fail(3, '끝내지 않았다', `방문자: 이 명령으로 바뀐 것이 없다 (앱 ${ctx.config.app})`)
+        }
+        const r = await finish(ctx, {
+          ...(rest[0] ? { id: rest[0] } : {}),
+          force: flags.force === true,
+          ...(typeof flags.reason === 'string' ? { reason: flags.reason } : {}),
+        })
+        return finishMutation(ctx, r, () => null, (d) => !d.noop)
+      }
+      default:
+        return fail(2, `모르는 명령이다: ${command}\n\`kkanari --help\`로 목록을 본다`)
+    }
+  } catch (e) {
+    if (e instanceof ConfigLoadError) return fail(2, e.message)
+    const app = ctx ? ctx.config.app : config ? config.app : null
+    const mutating = command !== 'status' && command !== 'history'
+    // 도중에 실패했다. 썼는지 알 수 없으므로 "바뀌지 않았다"고 말하지 않는다
+    return fail(
+      1,
+      `${(e as Error).message || String(e)}`,
+      mutating ? `방문자: 확인하지 못했다. kkanari status로 다시 본다${app ? ` (앱 ${app})` : ''}` : undefined,
+    )
+  }
+}

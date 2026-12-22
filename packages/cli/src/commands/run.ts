@@ -1,137 +1,134 @@
-import { reportNotifyProblem } from '../providers/notify.js'
 import type { ChannelState } from '@kkanari/edge'
-import { applyAction, reconcile, type Action, type Outcome, type RolloutState } from '../core/state.js'
-import { ConflictError } from '../ports/index.js'
-import { buildStatus, type CommandResult, type Ctx, type Status } from './context.js'
+import { applyAction, liveCanary, type Action } from '../core/actions.js'
+import type { RunRead } from '../core/run.js'
+import { ConflictError, type KvsView } from '../ports/index.js'
+import type { CommandResult, Ctx, Status } from './context.js'
 
 const MAX_ATTEMPTS = 4
 
+export function buildStatus(ctx: Pick<Ctx, 'config' | 'clock'>, view: Pick<KvsView, 'channel' | 'channelState'> & { run?: RunRead }): Status {
+  const ch = view.channel
+  const run = view.run
+  const mine = ch && run && run.kind === 'run' && run.run.canary === ch.canary && run.run.salt === ch.salt ? run.run : null
+  return {
+    app: ctx.config.app,
+    kvs: view.channelState,
+    otherApp: ch && ch.app !== ctx.config.app ? ch.app : null,
+    canary: ch ? ch.canary : null,
+    live: liveCanary(ch, ctx.clock.now()) !== null,
+    weight: ch ? ch.weight : 0,
+    expires: ch ? ch.expires : null,
+    previews: ch ? ch.previews : [],
+    segments: ch ? ch.segments : [],
+    fixed: ch ? ch.fixed : {},
+    run: !run ? 'missing' : run.kind === 'run' && !mine && ch?.canary ? 'other' : run.kind,
+    startedAt: mine ? mine.startedAt : null,
+    by: mine ? mine.by : null,
+    initialWeight: mine ? mine.initialWeight : null,
+  }
+}
+
+/** 사람이 보고 판단한 것. 다시 읽었을 때 이것이 달라졌으면 그 사람의 판단은 낡은 것이다 */
+interface Seen {
+  canary: string | null
+  weight: number
+  segments: string
+}
+
+function seenOf(channel: ChannelState | null): Seen {
+  return { canary: channel ? channel.canary : null, weight: channel ? channel.weight : 0, segments: channel ? channel.segments.join(',') : '' }
+}
+
+function describe(s: Seen): string {
+  return s.canary ? `카나리 ${s.canary} ${s.weight}%${s.segments ? ` + 대상 ${s.segments}` : ''}` : '카나리 없음'
+}
+
 export interface ActionResult {
   status: Status
-  /** 실제로 실행한 액션. 할 일이 없었으면 null */
-  action: Action | null
   noop: boolean
 }
 
-/** 최신 상태를 보고 액션을 정한다. null이면 아무것도 하지 않는다 */
-export type ActionSource = Action | ((channel: ChannelState | null, rollout: RolloutState) => Action | null)
-
-/**
- * 읽기 → 판단(순수) → 릴리스 존재 확인 → KVS 쓰기 → stable 미러 → 진행 상태 쓰기 → 알림.
- *
- * KVS를 먼저 쓴다. 실제 사용자에게 영향을 주는 쪽이 진실의 원본이어야 한다.
- * KVS를 쓴 뒤 죽어도 다음 명령의 reconcile이 진행 상태를 KVS에 맞춘다.
- */
-/**
- * stable 미러를 맞춘다. 복사가 끝난 뒤 KVS를 다시 읽어, 그사이 다른 명령이 stable을 바꿨으면 그것으로 다시 맞춘다.
- * 복사에는 잠금이 없어서, 늦게 끝난 복사가 새 stable의 미러를 옛 릴리스로 덮을 수 있다 (외부 검토 12번)
- */
-export async function syncMirror(ctx: Ctx, release: string): Promise<string> {
-  let target = release
-  for (let i = 0; i < 3; i++) {
-    await ctx.storage.mirrorStable(target)
-    const { state } = await ctx.store.read()
-    if (!state || state.stable === target) return target
-    target = state.stable
-  }
-  return target
+export interface RunOptions {
+  /** 이 카나리일 때만 한다. 명령에 ID를 주었거나, 명령을 치기 전에 본 카나리다 */
+  expect?: string
 }
 
-export async function runAction(ctx: Ctx, source: ActionSource): Promise<CommandResult<ActionResult>> {
+/**
+ * 바꾸는 명령이 모두 지나는 길.
+ *
+ * ETag를 먼저 얻고(Describe) → 두 키를 읽고 → 계산하고 → 두 키를 한 번에 쓴다(UpdateKeys, IfMatch).
+ * 그새 누가 썼으면 쓰기가 거절되고 처음부터 다시 한다. **다시 읽은 것이 처음 본 것과 다르면 하지 않는다.**
+ * 자동 진행이 그새 올렸거나, 같은 명령을 두 번 쳤거나, 다른 사람이 교체한 경우를 한곳에서 막는다.
+ * 롤백만 다르다. 롤백은 막히면 안 되므로 지금 나가는 것을 끄고, 처음 본 것과 달랐다고 말한다.
+ */
+export async function runAction(ctx: Ctx, action: Action, opts: RunOptions = {}): Promise<CommandResult<ActionResult>> {
+  const rollback = action.type === 'rollback'
+  let first: Seen | null = null
+  const notes: string[] = []
+
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    const now = ctx.clock.now()
-    const [{ state: channel, version }, stored] = await Promise.all([ctx.store.read(), ctx.storage.readRollout()])
-    const { rollout, drift } = reconcile(channel, stored.rollout, now)
+    // 롤백은 진행 상태를 읽지 않는다. 그것이 깨져 있어도 꺼야 한다
+    const opened = rollback ? await ctx.store.openChannel() : await ctx.store.open()
+    const view: Pick<KvsView, 'channel' | 'channelState'> & { run?: RunRead } = opened.view
+    const seen = seenOf(view.channel)
 
-    const action = typeof source === 'function' ? source(channel, rollout) : source
-    const statusOf = async (c: ChannelState | null, r: RolloutState, d: string | null): Promise<Status> =>
-      buildStatus(ctx.config, c, r, {
-        mirror: await ctx.storage.getMirror(),
-        guard: ctx.config.guard ? { status: 'skipped' } : { status: 'disabled' },
-        drift: d,
-      })
-
-    if (!action) {
-      // 할 일은 없어도 낡은 진행 상태는 고쳐 둔다
-      if (drift && !ctx.dryRun) {
-        try {
-          await ctx.storage.writeRollout(rollout, stored.version)
-        } catch (e) {
-          if (!(e instanceof ConflictError)) throw e
-        }
-      }
-      return { ok: true, data: { status: await statusOf(channel, rollout, drift), action: null, noop: true }, notes: [] }
-    }
-
-    const outcome: Outcome = applyAction(channel, rollout, action, { config: ctx.config, now, actor: ctx.actor })
-    if (!outcome.ok) {
-      return { ok: false, exitCode: outcome.code === 'invalid' ? 2 : 3, message: outcome.message }
-    }
-
-    for (const id of outcome.requiresReleases) {
-      if (!(await ctx.storage.getMeta(id))) {
+    if (first === null) first = seen
+    else if (first.canary !== seen.canary || first.weight !== seen.weight || first.segments !== seen.segments) {
+      if (!rollback || opts.expect !== undefined) {
         return {
           ok: false,
           exitCode: 3,
-          message: `릴리스 ${id}가 없거나 업로드가 끝나지 않았다. 그대로 진행하면 방문자가 404를 받는다`,
+          message: `명령을 실행하는 사이에 상태가 바뀌었다 (${describe(first)} → ${describe(seen)}). 아무것도 바꾸지 않았다.\nkkanari status로 지금 상태를 본 뒤 다시 실행한다`,
         }
       }
+      notes.push(`명령을 실행하는 사이에 상태가 바뀌었다 (${describe(first)} → ${describe(seen)}). 지금 나가는 것을 껐다`)
     }
 
-    const nextChannel = outcome.channel ?? channel
-    const notes = [...outcome.notes]
+    if (opts.expect !== undefined && view.channelState === 'ok' && seen.canary !== opts.expect) {
+      if (rollback && seen.canary === null) {
+        return { ok: true, data: { status: buildStatus(ctx, view), noop: true }, notes: [`카나리 ${opts.expect}는 이미 꺼져 있다. 바꾼 것이 없다`] }
+      }
+      return {
+        ok: false,
+        exitCode: 3,
+        message: `지금 ${describe(seen)}이다. ${opts.expect}가 아니다. 아무것도 바꾸지 않았다`,
+      }
+    }
 
+    const outcome = applyAction(view, action, { config: ctx.config, now: ctx.clock.now(), actor: ctx.actor })
+    if (!outcome.ok) {
+      return { ok: false, exitCode: outcome.code === 'invalid' ? 2 : outcome.code === 'conflict' ? 3 : 1, message: outcome.message }
+    }
+    notes.push(...outcome.notes)
+    if (!outcome.channel) return { ok: true, data: { status: buildStatus(ctx, view), noop: true }, notes }
+
+    const after = { channel: outcome.channel, channelState: 'ok' as const, run: outcome.run ? ({ kind: 'run', rev: outcome.channel.rev, run: outcome.run } as const) : ({ kind: 'empty', rev: outcome.channel.rev } as const) }
     if (ctx.dryRun) {
-      notes.push('--dry-run: 아무것도 바꾸지 않았다')
-      return { ok: true, data: { status: await statusOf(nextChannel, outcome.rollout, null), action, noop: true }, notes }
+      notes.push('--dry-run: 아무것도 바꾸지 않았다. 아래는 실행하면 될 상태다')
+      return { ok: true, data: { status: buildStatus(ctx, after), noop: true }, notes }
     }
 
-    if (outcome.channel) {
+    try {
+      await ctx.store.write(outcome.channel, outcome.run, opened.etag)
+    } catch (e) {
+      if (e instanceof ConflictError) {
+        // 같은 이유로 넣은 참고가 다음 시도에서 겹치지 않게 한다
+        notes.length = 0
+        continue
+      }
+      throw e
+    }
+
+    // 방문자에게는 이미 반영됐다. 이력은 판단에 쓰지 않으므로 실패해도 명령은 성공이다
+    let recordFailed: string | undefined
+    if (outcome.history) {
       try {
-        await ctx.store.write(outcome.channel, version)
+        await ctx.storage.appendHistory(outcome.history)
       } catch (e) {
-        if (e instanceof ConflictError) continue
-        throw e
+        recordFailed = `이력을 남기지 못했다: ${(e as Error).message}`
       }
     }
-
-    if (outcome.stableChangedTo) {
-      try {
-        await syncMirror(ctx, outcome.stableChangedTo)
-      } catch (e) {
-        notes.push(
-          `stable 미러를 갱신하지 못했다 (${(e as Error).message}). 전환은 반영됐지만 KVS 장애 때 옛 버전이 나간다. \`kkanari doctor --fix\`로 다시 맞춘다`,
-        )
-      }
-    }
-
-    if (!outcome.noop || drift) {
-      try {
-        await ctx.storage.writeRollout(outcome.rollout, stored.version)
-      } catch (e) {
-        if (!(e instanceof ConflictError)) throw e
-        // KVS를 건드리지 않았으면 처음부터 다시 판단한다
-        if (!outcome.channel) continue
-        // KVS는 이미 바뀌었다. 방금 쓴 KVS에 맞는 진행 상태로 덮는다
-        const latest = await ctx.storage.readRollout()
-        await ctx.storage.writeRollout(outcome.rollout, latest.version)
-      }
-    }
-
-    for (const event of outcome.events) {
-      try {
-        await ctx.notifier.send(event, { app: ctx.config.app, actor: ctx.actor })
-      } catch (e) {
-        notes.push(`알림을 보내지 못했다: ${(e as Error).message}`)
-        reportNotifyProblem(`${event.type} 알림을 보내지 못했다: ${(e as Error).message}`)
-      }
-    }
-
-    return {
-      ok: true,
-      data: { status: await statusOf(nextChannel, outcome.rollout, null), action, noop: outcome.noop },
-      notes,
-    }
+    return { ok: true, data: { status: buildStatus(ctx, after), noop: false }, notes, ...(recordFailed ? { recordFailed } : {}) }
   }
-  return { ok: false, exitCode: 4, message: '다른 변경과 계속 겹쳐 반영하지 못했다. 잠시 뒤 다시 시도한다' }
+  return { ok: false, exitCode: 4, message: '다른 변경과 계속 겹쳐 반영하지 못했다. 아무것도 바꾸지 않았다. 잠시 뒤 다시 시도한다' }
 }

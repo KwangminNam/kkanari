@@ -1,11 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_URI_PARTS,
-  parseState,
-  normalizeUri,
-  STABLE_MIRROR,
-  bucketOf,
   buildQuery,
+  bucketOf,
   deriveVisitorId,
   globMatch,
   isReleaseId,
@@ -14,600 +11,396 @@ import {
   respond,
   route,
   serializeState,
+  statusBody,
+  toolPath,
 } from '../src/route.js'
 import type { ChannelState, RouteInput, RouteResult } from '../src/types.js'
-import { deps, input, options, state } from './helpers.js'
+import { NOW, deps, input, options, state } from './helpers.js'
 
-/** 항상 stable이 나오는 상태 */
-const idle = state({ canary: null, weight: 0 })
+const opts = options()
+const CANARY = 'c3d4e5f'
+const PASS = { kind: 'pass', active: false, root: false, pinned: false }
 
+function go(st: ChannelState | null, uri: string, patch: Partial<RouteInput> = {}, o = opts): RouteResult {
+  return route(input(uri, patch), st, o, deps)
+}
 function rewritten(r: RouteResult) {
   if (r.kind !== 'rewrite') throw new Error(`rewrite가 아니다: ${JSON.stringify(r)}`)
   return r
 }
+/** 비율 100%: 화면 요청은 모두 canary */
+const all = state({ weight: 100 })
+const none = state({ canary: null, weight: 0, salt: '' })
 
-describe('주소 변환 (R)', () => {
-  const spa = options()
-  const R = 'a1b2c3d'
-  const go = (uri: string, opts = spa) => route(input(uri), idle, opts, deps)
-
-  it('R-01 spa: / → index.html', () => {
-    expect(rewritten(go('/')).uri).toBe(`/releases/${R}/index.html`)
+describe('카나리가 없으면 붙이기 전과 같다 (N)', () => {
+  const uris = [
+    '/', '/products', '/products/1?x', '/assets/app-111.js', '/favicon.ico', '/robots.txt', '/.well-known/apple-app-site-association',
+    '/product/AB%2F12', '/callback/https%3A%2F%2Fx.com', '/a/../b', '/a//b', '/%E0%A4%A', '/a%00b', '/user/john.doe', '//evil.com/',
+    '/' + Array.from({ length: 500 }, () => 'a').join('/'), '/' + 'a'.repeat(6000), '/releases/abc/index.html', '/releases',
+  ]
+  it('N-01 KVS를 못 읽으면(null) 어떤 주소든 그대로 통과한다', () => {
+    for (const uri of uris) expect(go(null, uri), uri).toEqual(PASS)
   })
-  it('R-02 spa: 깊은 경로 → index.html', () => {
-    expect(rewritten(go('/products/12')).uri).toBe(`/releases/${R}/index.html`)
+  it('N-02 카나리가 없으면 어떤 주소든 그대로 통과한다. 쿠키·헤더도 심지 않는다', () => {
+    for (const uri of uris) expect(go(none, uri), uri).toEqual(PASS)
+    for (const uri of uris) expect(go(none, uri, { cookies: { __cv: 'visitor-00000001', __cv_pin: 'root' } }), uri).toEqual(PASS)
   })
-  it('R-03 spa: 확장자 있는 파일은 릴리스 폴더의 같은 경로', () => {
-    expect(rewritten(go('/favicon.ico')).uri).toBe(`/releases/${R}/favicon.ico`)
+  it('N-03 봇, 사내 IP, 어떤 헤더가 와도 같다', () => {
+    const o = options({ segments: { internal: { ip: ['203.0.113.0/24'] } } })
+    expect(go(none, '/', { userAgent: 'Googlebot/2.1' }, o)).toEqual(PASS)
+    expect(go(none, '/', { ip: '203.0.113.7' }, o)).toEqual(PASS)
+    // 켜진 대상이 값에 남아 있어도 카나리가 없으면 무시한다
+    expect(go(state({ canary: null, weight: 0, segments: ['internal'] }), '/', { ip: '203.0.113.7' }, o)).toEqual(PASS)
   })
-  it('R-04 릴리스 폴더의 자산은 그대로 통과', () => {
-    expect(go(`/releases/${R}/assets/main.x7.js`)).toEqual({
-      kind: 'pass',
-      uri: `/releases/${R}/assets/main.x7.js`,
-    })
-  })
-  it('R-05 다른 릴리스의 자산도 통과 (열려 있던 탭의 옛 조각)', () => {
-    expect(go('/releases/0ldre1ease/assets/a.js').kind).toBe('pass')
-  })
-  it('R-06 진행 상태 파일은 403', () => {
-    expect(go('/releases/_canary/state.json')).toEqual({ kind: 'deny', status: 403 })
-    expect(go('/releases/_canary')).toEqual({ kind: 'deny', status: 403 })
-  })
-  it('R-08 점이 든 페이지 경로: 기본은 파일, pagePatterns에 맞으면 페이지', () => {
-    expect(rewritten(go('/user/john.doe')).uri).toBe(`/releases/${R}/user/john.doe`)
-    const opts = options({ pagePatterns: ['/user/*'] })
-    expect(rewritten(go('/user/john.doe', opts)).uri).toBe(`/releases/${R}/index.html`)
-    // 한 구간만 맞춘다
-    expect(rewritten(go('/user/a/b.png', opts)).uri).toBe(`/releases/${R}/user/a/b.png`)
-  })
-  it('R-09 끝 슬래시', () => {
-    expect(rewritten(go('/products/')).uri).toBe(`/releases/${R}/index.html`)
-  })
-  it('R-10 겹친 슬래시는 정리하고, 상위 폴더로 나가는 주소는 거절', () => {
-    expect(rewritten(go('//products')).uri).toBe(`/releases/${R}/index.html`)
-    expect(rewritten(go('//a//logo.png')).uri).toBe(`/releases/${R}/a/logo.png`)
-    for (const bad of ['/a/../b', '/%2e%2e/x', '/a/%2E%2e/b.js', '/./x', '/a%2f..%2fb', '/a\\..\\b', '/x%00.js']) {
-      expect(go(bad), bad).toEqual({ kind: 'deny', status: 400 })
-    }
-    // 릴리스 폴더를 거쳐 다른 곳으로 나가는 것도 막는다
-    expect(go(`/releases/${R}/../_canary/state.json`)).toEqual({ kind: 'deny', status: 400 })
-  })
-  it('퍼센트 인코딩으로 차단을 우회하지 못한다 (실측: S3는 디코딩한 키로 찾는다)', () => {
-    for (const bad of [
-      '/releases/0ldre1ease/index%2Ehtml',
-      '/releases/0ldre1ease/index.%68tml',
-      '/releases/0ldre1ease/index.%48TML',
-      '/releases/0ldre1ease/%69ndex.html',
-      `/releases/${R}/_release%2ejson`,
-      '/releases/%5Fstable/index.html',
-      '/%72eleases/0ldre1ease/index.html',
-    ]) {
-      expect(go(bad), bad).toEqual({ kind: 'deny', status: 404 })
-    }
-    for (const bad of ['/releases/_canar%79/state.json', '/releases/%5fcanary/state.json', '/releases/%5Fcanary']) {
-      expect(go(bad), bad).toEqual({ kind: 'deny', status: 403 })
-    }
-    // 풀 수 없는 인코딩은 거절
-    expect(go('/releases/x/%E0%A4%A')).toEqual({ kind: 'deny', status: 400 })
-    expect(go('/%ZZ')).toEqual({ kind: 'deny', status: 400 })
-    // 인코딩된 정상 자산(한글 파일명)은 원래 주소 그대로 통과
-    expect(go(`/releases/${R}/img/%ED%95%9C%EA%B8%80.png`)).toEqual({ kind: 'pass', uri: `/releases/${R}/img/%ED%95%9C%EA%B8%80.png` })
-  })
-  it('R-11 /releases 자체와 비슷한 이름', () => {
-    expect(rewritten(go('/releasesX')).uri).toBe(`/releases/${R}/index.html`)
-    expect(go('/releases').kind).toBe('deny')
-    expect(go('/releases/').kind).toBe('deny')
-  })
-  it('R-12~14 static 모드', () => {
-    const st = options({ routing: 'static' })
-    expect(rewritten(go('/', st)).uri).toBe(`/releases/${R}/index.html`)
-    expect(rewritten(go('/products', st)).uri).toBe(`/releases/${R}/products.html`)
-    expect(rewritten(go('/products/', st)).uri).toBe(`/releases/${R}/products.html`)
-    expect(rewritten(go('/_next/static/a.js', st)).uri).toBe(`/releases/${R}/_next/static/a.js`)
-
-    const ts = options({ routing: 'static', trailingSlash: true })
-    expect(rewritten(go('/products/', ts)).uri).toBe(`/releases/${R}/products/index.html`)
-    expect(rewritten(go('/products', ts)).uri).toBe(`/releases/${R}/products/index.html`)
-    expect(rewritten(go('/', ts)).uri).toBe(`/releases/${R}/index.html`)
-  })
-  it('R-15 static: 없는 페이지도 릴리스 폴더 안의 주소가 된다 (404는 오리진이 낸다)', () => {
-    const st = options({ routing: 'static' })
-    expect(rewritten(go('/nope', st)).uri).toBe(`/releases/${R}/nope.html`)
-  })
-  it('R-16 인코딩된 한글·공백 경로는 인코딩을 유지', () => {
-    expect(rewritten(go('/img/%ED%95%9C%EA%B8%80%20a.png')).uri).toBe(
-      `/releases/${R}/img/%ED%95%9C%EA%B8%80%20a.png`,
-    )
-  })
-  it('R-18 prefix 변경', () => {
-    const opts = options({ prefix: 'web/releases' })
-    expect(rewritten(go('/x', opts)).uri).toBe(`/web/releases/${R}/index.html`)
-    expect(go(`/web/releases/${R}/assets/a.js`, opts).kind).toBe('pass')
-    expect(go('/web/releases/_canary/state.json', opts)).toEqual({ kind: 'deny', status: 403 })
-    // 기본 접두어는 이제 평범한 페이지 경로다
-    expect(rewritten(go('/releases/x', opts)).uri).toBe(`/web/releases/${R}/index.html`)
-  })
-  it('릴리스 폴더의 HTML·메타데이터는 직접 열 수 없다 (옛 버전 강제 로드 방지)', () => {
-    expect(go('/releases/0ldre1ease/index.html')).toEqual({ kind: 'deny', status: 404 })
-    expect(go('/releases/0ldre1ease/about.HTM')).toEqual({ kind: 'deny', status: 404 })
-    expect(go(`/releases/${R}/_release.json`)).toEqual({ kind: 'deny', status: 404 })
-    expect(go(`/releases/${STABLE_MIRROR}/index.html`)).toEqual({ kind: 'deny', status: 404 })
+  it('N-04 응답 함수도 내부 헤더가 없으면 손대지 않는다', () => {
+    const r = respond({ cookies: {}, ip: '1.2.3.4', userAgent: 'x', acceptLanguage: 'ko', release: undefined, channel: undefined }, opts, deps)
+    expect(r).toMatchObject({ touched: false, cookie: null, cacheControl: null, release: null, channel: null })
   })
 })
 
-describe('버전 선택과 사용자 고정 (S)', () => {
-  const opts = options()
-  const pick = (st: ReturnType<typeof state>, patch = {}) =>
-    rewritten(route(input('/', patch), st, opts, deps))
+describe('화면만 카나리로, 파일은 주소 그대로 (R)', () => {
+  it('R-01 canary 방문자의 화면 요청은 릴리스의 index.html로 간다', () => {
+    for (const uri of ['/', '/products', '/products/123', '/a/b/c/', '/product/AB%2F12']) {
+      expect(rewritten(go(all, uri)), uri).toMatchObject({ uri: `/_kk/${CANARY}/index.html`, release: CANARY, channel: 'canary', pinned: false })
+    }
+  })
+  it('R-02 파일 요청은 canary 방문자여도 주소를 바꾸지 않는다 (카나리 전에 연 탭의 /assets/cart-111.js가 깨지지 않게)', () => {
+    for (const uri of ['/assets/cart-111.js', '/favicon.ico', '/logo.png', '/fonts/a.woff2', '/manifest.webmanifest']) {
+      expect(go(all, uri), uri).toEqual({ kind: 'pass', active: true, root: false, pinned: false })
+    }
+  })
+  it('R-03 카나리 빌드의 자산(/_kk/<id>/assets/…)은 그대로 통과한다', () => {
+    expect(go(all, `/_kk/${CANARY}/assets/app-222.js`)).toEqual(PASS)
+    expect(go(null, `/_kk/${CANARY}/assets/app-222.js`)).toEqual(PASS)
+    // 롤백된 뒤에도 열린 탭이 조각을 받는다
+    expect(go(none, `/_kk/${CANARY}/assets/lazy-333.js`)).toEqual(PASS)
+  })
+  it('R-04 canary가 아닌 방문자의 화면은 루트 그대로. 카나리 중이라는 표시만 붙는다', () => {
+    const st = state({ weight: 0 })
+    expect(go(st, '/products')).toEqual({ kind: 'pass', active: true, root: true, pinned: false })
+  })
+  it('R-05 pagePatterns에 맞으면 점이 있어도 화면이다', () => {
+    const o = options({ pagePatterns: ['/user/*'] })
+    expect(rewritten(go(all, '/user/john.doe', {}, o)).uri).toBe(`/_kk/${CANARY}/index.html`)
+    expect(go(all, '/user/john.doe').kind).toBe('pass')
+  })
+  it('R-06 항상 루트인 경로는 100%여도 루트', () => {
+    for (const uri of ['/robots.txt', '/sitemap.xml', '/sitemap-1.xml', '/.well-known/apple-app-site-association', '/.well-known/assetlinks.json']) {
+      expect(go(all, uri), uri).toEqual({ kind: 'pass', active: true, root: false, pinned: false })
+    }
+  })
+  it('R-07 검색 봇은 100%여도 루트. 다음 앱 안 브라우저는 봇이 아니다', () => {
+    for (const ua of ['Mozilla/5.0 (compatible; Googlebot/2.1)', 'Mozilla/5.0 (compatible; Yeti/1.1)', 'Mozilla/5.0 (compatible; Daumoa/4.0)', 'TelegramBot (like TwitterBot)']) {
+      expect(go(all, '/', { userAgent: ua }), ua).toMatchObject({ kind: 'pass', root: true })
+    }
+    expect(go(all, '/', { userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/124 Mobile Safari/537.36 DaumApps/7.30.0' }).kind).toBe('rewrite')
+    expect(go(all, '/', { userAgent: 'Googlebot/2.1' }, options({ stableUserAgents: [] })).kind).toBe('rewrite')
+  })
+})
 
-  /** 버킷이 정확히 n 미만/이상인 방문자 ID를 찾는다 */
-  function vidWithBucket(pred: (b: number) => boolean, salt = 'c3d4e5f'): string {
-    for (let i = 0; i < 100000; i++) {
-      const vid = `visitor-${i}`
-      if (pred(bucketOf(vid, salt))) return vid
-    }
-    throw new Error('못 찾음')
-  }
-
-  it('S-01 canary 없음 → 모두 stable', () => {
+describe('비율과 방문자 (W)', () => {
+  it('W-01 0%면 아무도, 100%면 모두', () => {
     for (let i = 0; i < 200; i++) {
-      expect(pick(idle, { cookies: { __cv: `visitor-${i}` } }).release).toBe('a1b2c3d')
+      const cookies = { __cv: `visitor-${String(i).padStart(8, '0')}` }
+      expect(go(state({ weight: 0 }), '/', { cookies }).kind).toBe('pass')
+      expect(go(all, '/', { cookies }).kind).toBe('rewrite')
     }
   })
-  it('S-02 weight 0 → 모두 stable', () => {
-    for (let i = 0; i < 200; i++) {
-      expect(pick(state({ weight: 0 }), { cookies: { __cv: `visitor-${i}` } }).channel).toBe('stable')
-    }
-  })
-  it('S-03 weight 100 → 모두 canary', () => {
-    for (let i = 0; i < 200; i++) {
-      expect(pick(state({ weight: 100 }), { cookies: { __cv: `visitor-${i}` } }).release).toBe('c3d4e5f')
-    }
-  })
-  it('S-04 같은 쿠키는 매번 같은 릴리스', () => {
-    const first = pick(state(), { cookies: { __cv: 'k3f9x2aaaa' } }).release
-    for (let i = 0; i < 100; i++) {
-      expect(pick(state(), { cookies: { __cv: 'k3f9x2aaaa' }, ip: `10.0.0.${i}` }).release).toBe(first)
-    }
-  })
-  it('S-05 weight를 올리면 canary 집합이 늘기만 한다', () => {
-    const vids = Array.from({ length: 3000 }, (_, i) => `visitor-${i}`)
-    let prev = new Set<string>()
-    for (const weight of [5, 25, 50]) {
-      const now = new Set(
-        vids.filter((v) => pick(state({ weight }), { cookies: { __cv: v } }).channel === 'canary'),
-      )
-      for (const v of prev) expect(now.has(v)).toBe(true)
-      expect(now.size).toBeGreaterThan(prev.size)
-      prev = now
-    }
-  })
-  it('S-06 weight를 내리면 낮은 버킷만 canary로 남는다', () => {
-    const low = vidWithBucket((b) => b < 1000)
-    const mid = vidWithBucket((b) => b >= 1000 && b < 5000)
-    expect(pick(state({ weight: 50 }), { cookies: { __cv: mid } }).channel).toBe('canary')
-    expect(pick(state({ weight: 10 }), { cookies: { __cv: mid } }).channel).toBe('stable')
-    expect(pick(state({ weight: 10 }), { cookies: { __cv: low } }).channel).toBe('canary')
-  })
-  it('S-07 salt가 바뀌면 canary 집합이 새로 뽑힌다', () => {
-    const vids = Array.from({ length: 20000 }, (_, i) => `visitor-${i}`)
-    const a = new Set(vids.filter((v) => bucketOf(v, 'c3d4e5f') < 1000))
-    const b = vids.filter((v) => bucketOf(v, 'e5f6a7b') < 1000)
-    const overlap = b.filter((v) => a.has(v)).length / b.length
-    // 독립이면 겹침은 약 10%
-    expect(overlap).toBeGreaterThan(0.07)
-    expect(overlap).toBeLessThan(0.13)
-  })
-  it('S-08 쿠키가 없으면 IP·UA에서 만든 ID로 정하고, 그 ID를 쿠키로 심는다', () => {
-    const st = state({ weight: 50 })
+  it('W-02 같은 쿠키는 같은 결과, 비율을 올려도 이미 canary인 사람은 유지된다', () => {
     for (let i = 0; i < 300; i++) {
-      const who = { ip: `198.51.100.${i % 250}`, userAgent: `UA-${i}` }
-      const first = pick(st, who)
-      expect(pick(st, who).release).toBe(first.release)
-
-      const res = respond(
-        { uri: '/', cookies: {}, acceptLanguage: 'ko-KR,ko;q=0.9', release: undefined, channel: undefined, ...who },
-        opts,
-        deps,
-      )
-      expect(res.cookie?.name).toBe('__cv')
-      // 심어진 쿠키로 다시 와도 첫 요청과 같은 릴리스 (첫 방문 직후 버전이 뒤집히지 않는다)
-      const second = pick(st, { ...who, cookies: { __cv: res.cookie!.value } })
-      expect(second.release).toBe(first.release)
-      expect(second.bucket).toBe(first.bucket)
+      const cookies = { __cv: `visitor-${String(i).padStart(8, '0')}` }
+      const at5 = go(state({ weight: 5 }), '/', { cookies }).kind
+      expect(go(state({ weight: 5 }), '/x', { cookies }).kind).toBe(at5)
+      if (at5 === 'rewrite') expect(go(state({ weight: 25 }), '/', { cookies }).kind).toBe('rewrite')
     }
   })
-  it('S-10 쿠키가 있으면 IP가 바뀌어도 유지', () => {
+  it('W-03 쿠키가 없으면 IP·UA·언어로 만든 ID를 쓰고, 응답 함수가 심는 쿠키와 같은 버킷이다', () => {
     const st = state({ weight: 50 })
-    const a = pick(st, { cookies: { __cv: 'stickyvisitor1' }, ip: '1.1.1.1' })
-    const b = pick(st, { cookies: { __cv: 'stickyvisitor1' }, ip: '2001:db8::1', userAgent: 'other' })
-    expect(b.release).toBe(a.release)
-  })
-  it('S-11 비정상 쿠키 값은 무시하고 새로 만든다', () => {
-    const st = state({ weight: 50 })
-    const clean = pick(st)
-    for (const bad of ['', 'short', 'x'.repeat(4096), 'a b c d e f g h', '<script>alert(1)</script>', '../../../etc']) {
-      const r = pick(st, { cookies: { __cv: bad } })
-      expect(r.bucket, bad).toBe(clean.bucket)
-      const res = respond(
-        { ...input('/'), cookies: { __cv: bad }, release: undefined, channel: undefined },
-        opts,
-        deps,
-      )
-      expect(res.cookie?.value).toMatch(/^[A-Za-z0-9_-]{8,64}$/)
+    for (let i = 0; i < 200; i++) {
+      const who = { ip: `198.51.100.${i}`, userAgent: `UA/${i}`, acceptLanguage: 'ko' }
+      const first = go(st, '/', who)
+      const planted = respond({ cookies: {}, ...who, active: '1', root: '1', release: undefined, channel: undefined }, opts, deps).cookie!
+      expect(planted.value).toBe(deriveVisitorId(who.ip, who.userAgent, who.acceptLanguage, opts, deps))
+      expect(go(st, '/', { ...who, cookies: { __cv: planted.value } }).kind, String(i)).toBe(first.kind)
     }
   })
-  it('S-12 IPv6', () => {
-    const st = state({ weight: 50 })
-    const a = pick(st, { ip: '2001:db8:85a3::8a2e:370:7334' })
-    expect(pick(st, { ip: '2001:db8:85a3::8a2e:370:7334' }).release).toBe(a.release)
-  })
-  it('S-13 ?__canary=<canary> → 쿠키를 심고 돌려보낸다. 이후 고정', () => {
-    expect(route(input('/', { pinQuery: 'c3d4e5f' }), state({ weight: 0 }), opts, deps)).toEqual({
-      kind: 'redirect',
-      pin: 'c3d4e5f',
-      uri: '/',
-    })
-    const r = pick(state({ weight: 0 }), { cookies: { __cv_pin: 'c3d4e5f' } })
-    expect(r).toMatchObject({ release: 'c3d4e5f', channel: 'canary', pinned: true })
-  })
-  it('S-14 ?__canary=<stable> → stable 고정', () => {
-    expect(route(input('/', { pinQuery: 'a1b2c3d' }), state(), opts, deps)).toEqual({
-      kind: 'redirect',
-      pin: 'a1b2c3d',
-      uri: '/',
-    })
-    const r = pick(state({ weight: 100 }), { cookies: { __cv_pin: 'a1b2c3d' } })
-    expect(r).toMatchObject({ release: 'a1b2c3d', channel: 'stable', pinned: true })
-  })
-  it('S-15 허용 목록 밖의 옛 릴리스는 무시', () => {
-    expect(route(input('/', { pinQuery: '0ldre1ease' }), idle, opts, deps).kind).toBe('rewrite')
-    expect(pick(idle, { cookies: { __cv_pin: '0ldre1ease' } })).toMatchObject({
-      release: 'a1b2c3d',
-      pinned: false,
-    })
-  })
-  it('S-16 이상한 강제 지정 값은 무시', () => {
-    for (const bad of ['../../etc', '<script>', 'A1B2C3D', 'x'.repeat(100), '_stable', '']) {
-      const r = route(input('/', { pinQuery: bad }), state({ weight: 0 }), opts, deps)
-      expect(r, bad).toMatchObject({ kind: 'rewrite', release: 'a1b2c3d' })
+  it('W-04 salt가 바뀌면 다른 사람들이 뽑힌다', () => {
+    let moved = 0
+    for (let i = 0; i < 400; i++) {
+      const id = `visitor-${String(i).padStart(8, '0')}`
+      if (bucketOf(id, 'salt-a') < 2500 !== bucketOf(id, 'salt-b') < 2500) moved++
     }
+    expect(moved).toBeGreaterThan(80)
   })
-  it('S-17 ?__canary=off → 고정 해제', () => {
-    expect(route(input('/x', { pinQuery: 'off' }), state(), opts, deps)).toEqual({
-      kind: 'redirect',
-      pin: 'clear',
-      uri: '/x',
-    })
-  })
-  it('P-01 ?__canary=canary·stable → 그 순간의 릴리스 ID로 고정한다 (앱 안 패널용)', () => {
-    expect(route(input('/a', { pinQuery: 'canary' }), state({ weight: 5 }), opts, deps)).toEqual({
-      kind: 'redirect',
-      pin: 'c3d4e5f',
-      uri: '/a',
-    })
-    expect(route(input('/a', { pinQuery: 'stable' }), state({ weight: 5 }), opts, deps)).toEqual({
-      kind: 'redirect',
-      pin: 'a1b2c3d',
-      uri: '/a',
-    })
-  })
-  it('P-02 canary가 없을 때 ?__canary=canary는 고정을 푼다', () => {
-    expect(route(input('/', { pinQuery: 'canary' }), idle, opts, deps)).toEqual({ kind: 'redirect', pin: 'clear', uri: '/' })
-  })
-  it('P-03 canary·stable·off는 릴리스 ID가 될 수 없다', () => {
-    for (const word of ['canary', 'stable', 'off']) expect(isReleaseId(word), word).toBe(false)
-    expect(isReleaseId('canary-2')).toBe(true)
-    // 쿠키에 역할 이름이 들어 있어도 고정으로 보지 않는다
-    expect(pick(state({ weight: 0 }), { cookies: { __cv_pin: 'canary' } })).toMatchObject({ pinned: false })
-  })
-  it('S-18 고정해 둔 canary가 롤백되면 고정이 풀린다', () => {
-    expect(pick(idle, { cookies: { __cv_pin: 'c3d4e5f' } })).toMatchObject({
-      release: 'a1b2c3d',
-      pinned: false,
-    })
-  })
-  it('S-19 검색 봇은 항상 stable', () => {
-    const st = state({ weight: 100 })
-    expect(
-      pick(st, { userAgent: 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)' }).channel,
-    ).toBe('stable')
-    expect(pick(st, { userAgent: 'Mozilla/5.0 (compatible; Yeti/1.1; +https://naver.me/spd)' }).channel).toBe('stable')
-    for (const ua of [
-      'Mozilla/5.0 (compatible; Daumoa/4.0; +https://tistory.com)',
-      'Mozilla/5.0 (compatible; Google-InspectionTool/1.0;)',
-      'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15 (Applebot/0.1; +http://www.apple.com/go/applebot)',
-      'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)',
-      'TelegramBot (like TwitterBot)',
-    ]) expect(pick(st, { userAgent: ua }).channel, ua).toBe('stable')
-  })
-  it('S-19b 다음 앱 안 브라우저(DaumApps)는 봇이 아니다 (목록의 daum에 걸려 카나리를 못 받았다)', () => {
-    const st = state({ weight: 100 })
-    const ua = 'Mozilla/5.0 (Linux; Android 14; SM-S921N) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/124.0.0.0 Mobile Safari/537.36 DaumApps/7.30.0 DaumDevice/mobile'
-    expect(pick(st, { userAgent: ua }).channel).toBe('canary')
-  })
-  it('S-20 stableUserAgents를 비우면 봇도 분배 대상', () => {
-    const r = rewritten(
-      route(input('/', { userAgent: 'Googlebot/2.1' }), state({ weight: 100 }), options({ stableUserAgents: [] }), deps),
-    )
-    expect(r.channel).toBe('canary')
-  })
-  it('미리 보기 목록에 있는 릴리스는 강제 지정할 수 있다', () => {
-    const st = state({ canary: null, weight: 0, previews: ['pr-123'] })
-    expect(route(input('/', { pinQuery: 'pr-123' }), st, opts, deps)).toEqual({ kind: 'redirect', pin: 'pr-123', uri: '/' })
-    expect(pick(st, { cookies: { __cv_pin: 'pr-123' } })).toMatchObject({
-      release: 'pr-123',
-      channel: 'preview',
-      pinned: true,
-    })
-  })
-  it('alwaysStable 경로는 weight 100이어도 stable에서 준다', () => {
-    const st = state({ weight: 100 })
-    const at = (uri: string) => rewritten(route(input(uri), st, opts, deps))
-    expect(at('/robots.txt')).toMatchObject({ channel: 'stable', uri: '/releases/a1b2c3d/robots.txt' })
-    expect(at('/sitemap-1.xml').channel).toBe('stable')
-    expect(at('/.well-known/apple-app-site-association').channel).toBe('stable')
-    expect(at('/logo.png').channel).toBe('canary')
-  })
-  it('소수 비율: 0.5%는 버킷 50칸', () => {
-    const inside = vidWithBucket((b) => b < 50)
-    const outside = vidWithBucket((b) => b >= 50 && b < 100)
-    expect(pick(state({ weight: 0.5 }), { cookies: { __cv: inside } }).channel).toBe('canary')
-    expect(pick(state({ weight: 0.5 }), { cookies: { __cv: outside } }).channel).toBe('stable')
-  })
-})
-
-describe('실패 시 stable (F)', () => {
-  const opts = options()
-  it('F-01·F-02 상태를 못 읽으면 stable 미러 폴더', () => {
-    expect(route(input('/products'), null, opts, deps)).toMatchObject({
-      kind: 'rewrite',
-      uri: `/releases/${STABLE_MIRROR}/index.html`,
-      channel: 'fallback',
-    })
-    // 이때도 자산 통과와 차단 규칙은 같다
-    expect(route(input('/releases/a1b2c3d/a.js'), null, opts, deps).kind).toBe('pass')
-    expect(route(input('/releases/_canary/state.json'), null, opts, deps).kind).toBe('deny')
-    // 강제 지정은 무시
-    expect(route(input('/', { pinQuery: 'c3d4e5f' }), null, opts, deps).kind).toBe('rewrite')
-  })
-  it('F-02 KVS 값 형식이 틀리면 null', () => {
-    for (const bad of [null, undefined, '', 'abc', '{', 42, [], {}, { s: '' }, { s: 'BAD ID' }, { s: '_stable' }]) {
-      expect(parseState(bad), JSON.stringify(bad)).toBeNull()
-    }
-  })
-  it('F-03 weight가 이상하면 0으로 본다', () => {
-    for (const w of ['abc', '', null, -1, 10001, NaN, {}]) {
-      expect(parseState({ s: 'a1b2c3d', c: 'c3d4e5f', w, x: 'c3d4e5f' })?.weight, String(w)).toBe(0)
-    }
-  })
-  it('canary가 stable과 같거나 형식이 틀리면 없는 것으로 본다', () => {
-    expect(parseState({ s: 'a1b2c3d', c: 'a1b2c3d', w: 5000 })).toMatchObject({ canary: null, weight: 0 })
-    expect(parseState({ s: 'a1b2c3d', c: 'none', w: 5000 })?.canary).toBe('none') // 형식상 유효한 ID
-    expect(parseState({ s: 'a1b2c3d', c: '../x', w: 5000 })).toMatchObject({ canary: null, weight: 0 })
-  })
-  it('직렬화와 파싱은 서로 되돌린다', () => {
-    const st = state({ weight: 12.5, previews: ['pr-1', 'pr-2'] })
-    expect(parseState(serializeState(st))).toEqual(st)
-    expect(parseState(JSON.parse(serializeState(st)))).toEqual(st)
-    expect(parseState(serializeState(idle))).toEqual(idle)
-  })
-})
-
-describe('viewer-response', () => {
-  const opts = options()
-  const base = { ...input('/'), release: undefined, channel: undefined }
-
-  it('엣지가 주소를 바꾼 응답은 브라우저가 매번 확인하게 한다 (원본 요청이 보이는 경우)', () => {
-    for (const uri of ['/', '/products/12', '/favicon.ico', '/logo.png']) {
-      expect(respond({ ...base, uri }, opts, deps).cacheControl, uri).toBe('no-cache')
-    }
-  })
-  it('같은 판단이 바뀐 요청이 보이는 경우에도 성립한다', () => {
-    const r = respond(
-      { ...base, uri: '/releases/c3d4e5f/index.html', release: 'c3d4e5f', channel: 'canary' },
-      opts,
-      deps,
-    )
-    expect(r).toMatchObject({ rewritten: true, cacheControl: 'no-cache', release: 'c3d4e5f', channel: 'canary' })
-    expect(r.cookie).not.toBeNull()
-  })
-  it('릴리스 폴더의 자산을 직접 요청한 응답은 건드리지 않는다', () => {
-    const r = respond({ ...base, uri: '/releases/c3d4e5f/assets/main.js' }, opts, deps)
-    expect(r).toEqual({ rewritten: false, cookie: null, cacheControl: null, release: null, channel: null, pinned: false, segment: null })
-  })
-  it('P-04 강제 지정으로 나간 응답인지 알려 준다', () => {
-    const hit = { ...base, uri: '/releases/c3d4e5f/index.html', release: 'c3d4e5f', channel: 'canary' }
-    expect(respond({ ...hit, pinned: '1' }, opts, deps).pinned).toBe(true)
-    expect(respond(hit, opts, deps).pinned).toBe(false)
-  })
-  it('Sec-11 쿠키 속성', () => {
-    const r = respond(base, opts, deps)
+  it('W-05 형식이 틀린 방문자 쿠키는 믿지 않고 다시 만든다', () => {
+    const r = respond({ cookies: { __cv: '<script>' }, ip: '1.2.3.4', userAgent: 'x', acceptLanguage: 'ko', active: '1', release: undefined, channel: undefined }, opts, deps)
+    expect(r.cookie?.value).toMatch(/^d[0-9a-f]{21}$/)
     expect(r.cookie?.attributes).toBe('Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax')
   })
-  it('쿠키가 이미 있으면 다시 심지 않는다', () => {
-    expect(respond({ ...base, cookies: { __cv: 'existing-visitor' } }, opts, deps).cookie).toBeNull()
+})
+
+describe('유효 시간 (E)', () => {
+  it('E-01 만료 전에는 카나리가 나간다', () => {
+    expect(go(state({ weight: 100, expires: NOW + 1 }), '/').kind).toBe('rewrite')
   })
-  it('Sec-04 쿠키 값에 요청 값이 그대로 실리지 않고, 비밀값 없이는 재현되지 않는다', () => {
-    const who = ['203.0.113.7', 'UA<script>', 'ko'] as const
-    const a = deriveVisitorId(...who, opts, deps)
-    const b = deriveVisitorId(...who, options({ secret: 'another' }), deps)
-    expect(a).toMatch(/^d[0-9a-f]{21}$/)
-    expect(a).not.toBe(b)
-    expect(a).not.toContain('203')
+  it('E-02 만료 시각이 되면 카나리가 없는 것과 같다 (자동 진행이 죽어도 저절로 꺼진다)', () => {
+    for (const expires of [NOW, NOW - 1, NOW - 86400]) {
+      const st = state({ weight: 100, expires, segments: ['internal'] })
+      const o = options({ segments: { internal: { ip: ['203.0.113.0/24'] } } })
+      expect(go(st, '/', {}, o), String(expires)).toEqual(PASS)
+      expect(go(st, '/assets/a.js', {}, o)).toEqual(PASS)
+      expect(go(st, '/', { cookies: { __cv_pin: 'root' } }, o)).toEqual(PASS)
+    }
+  })
+  it('E-03 만료된 카나리는 링크로도 열 수 없고, 고정해 둔 사람에게는 끝났다는 표시가 간다', () => {
+    const st = state({ weight: 100, expires: NOW - 1 })
+    expect(go(st, '/', { pinQuery: CANARY })).toEqual({ kind: 'redirect', pin: 'missing', uri: '/' })
+    expect(go(st, '/', { pinQuery: 'canary' })).toEqual({ kind: 'redirect', pin: 'missing', uri: '/' })
+    expect(go(st, '/p', { cookies: { __cv_pin: CANARY } })).toEqual({ kind: 'redirect', pin: 'missing', uri: '/p' })
+  })
+  it('E-04 미리 보기와 고정 대상은 만료와 상관없다', () => {
+    const o = options({ segments: { 'app-old': { userAgent: 'MyApp/[0-5]\\.' } } })
+    const st = state({ weight: 100, expires: NOW - 1, previews: ['f0f0f0f'], fixed: { 'app-old': '9f8e7d6' } })
+    expect(rewritten(go(st, '/', { cookies: { __cv_pin: 'f0f0f0f' } }, o))).toMatchObject({ release: 'f0f0f0f', channel: 'preview', pinned: true })
+    expect(rewritten(go(st, '/', { userAgent: 'MyApp/5.1' }, o))).toMatchObject({ release: '9f8e7d6', channel: 'fixed', segment: 'app-old' })
+  })
+  it('E-05 유효 시간을 끈 값(e: null)은 만료되지 않는다', () => {
+    expect(go(state({ weight: 100, expires: null }), '/', { now: NOW + 10 * 365 * 86400 }).kind).toBe('rewrite')
   })
 })
 
-describe('buildQuery', () => {
-  it('R-07 __canary만 빼고 나머지 쿼리는 보존', () => {
-    expect(
-      buildQuery(
-        { sort: { value: 'price' }, __canary: { value: 'c3d4e5f' }, page: { value: '2' } },
-        '__canary',
-      ),
-    ).toBe('?sort=price&page=2')
+describe('강제 지정 (P)', () => {
+  const st = state({ weight: 0, previews: ['f0f0f0f'] })
+  it('P-01 ?__canary=canary·<id>는 그 버전에, stable은 루트에 고정한다', () => {
+    expect(go(st, '/p', { pinQuery: 'canary' })).toEqual({ kind: 'redirect', pin: CANARY, uri: '/p' })
+    expect(go(st, '/p', { pinQuery: CANARY })).toEqual({ kind: 'redirect', pin: CANARY, uri: '/p' })
+    expect(go(st, '/p', { pinQuery: 'f0f0f0f' })).toEqual({ kind: 'redirect', pin: 'f0f0f0f', uri: '/p' })
+    expect(go(st, '/p', { pinQuery: 'stable' })).toEqual({ kind: 'redirect', pin: 'root', uri: '/p' })
+    expect(go(st, '/p', { pinQuery: 'off' })).toEqual({ kind: 'redirect', pin: 'clear', uri: '/p' })
   })
-  it('값 없는 키, 여러 값, 빈 쿼리', () => {
-    expect(buildQuery({ flag: { value: '' } }, '__canary')).toBe('?flag')
-    expect(buildQuery({ a: { value: '1', multiValue: [{ value: '1' }, { value: '2' }] } }, 'x')).toBe('?a=1&a=2')
+  it('P-02 없는 버전이면 "없음" 표시를 심는다. 값은 응답에 반사하지 않는다', () => {
+    for (const q of ['zzz9999', '../../etc', '<script>', '', 'root', 'ROOT', CANARY.toUpperCase()]) {
+      expect(go(st, '/p', { pinQuery: q }), q).toEqual({ kind: 'redirect', pin: 'missing', uri: '/p' })
+    }
+    expect(go(none, '/p', { pinQuery: 'canary' })).toEqual({ kind: 'redirect', pin: 'missing', uri: '/p' })
+  })
+  it('P-03 돌려보내는 주소는 다른 도메인이 될 수 없다', () => {
+    for (const uri of ['//evil.com/', '///evil.com', '//evil.com/%2F..']) {
+      const r = go(st, uri, { pinQuery: 'off' })
+      expect(r.kind).toBe('redirect')
+      if (r.kind === 'redirect') expect(r.uri.startsWith('//'), uri).toBe(false)
+    }
+  })
+  it('P-04 고정 쿠키: 카나리·미리 보기는 그 버전, root는 루트', () => {
+    expect(rewritten(go(st, '/x', { cookies: { __cv_pin: CANARY } }))).toMatchObject({ release: CANARY, channel: 'canary', pinned: true })
+    expect(rewritten(go(st, '/x', { cookies: { __cv_pin: 'f0f0f0f' } }))).toMatchObject({ release: 'f0f0f0f', channel: 'preview', pinned: true })
+    // 100%여도 루트에 고정한 사람은 루트를 본다
+    expect(go(all, '/x', { cookies: { __cv_pin: 'root' } })).toEqual({ kind: 'pass', active: true, root: true, pinned: true })
+  })
+  it('P-05 고정한 버전이 끝났으면 말없이 루트를 주지 않고 표시를 남긴다. 고정 쿠키가 있는 사람에게만', () => {
+    expect(go(st, '/x', { cookies: { __cv_pin: 'gone123' } })).toEqual({ kind: 'redirect', pin: 'missing', uri: '/x' })
+    expect(go(none, '/x', { cookies: { __cv_pin: CANARY } })).toEqual({ kind: 'redirect', pin: 'missing', uri: '/x' })
+    // 표시 쿠키(-)와 이상한 값은 무시한다. 다시 돌려보내지 않는다
+    for (const pin of ['-', '', '<x>', '../a']) expect(go(st, '/x', { cookies: { __cv_pin: pin } }).kind, pin).toBe('pass')
+    // 파일 요청에는 하지 않는다
+    expect(go(none, '/assets/a.js', { cookies: { __cv_pin: CANARY } })).toEqual(PASS)
+  })
+  it('P-06 추첨으로 정해진 사람에게는 고정 표시를 붙이지 않는다 (붙이면 일반 방문자에게 패널이 뜬다)', () => {
+    expect(rewritten(go(all, '/')).pinned).toBe(false)
+    expect(go(state({ weight: 0 }), '/')).toMatchObject({ pinned: false })
+  })
+  it('P-07 예약어는 릴리스 ID가 될 수 없다', () => {
+    for (const id of ['off', 'canary', 'stable', 'root']) expect(isReleaseId(id), id).toBe(false)
+    expect(isReleaseId('a1b2c3d')).toBe(true)
+  })
+  it('P-08 buildQuery는 __canary만 빼고 나머지를 순서대로 남긴다', () => {
+    expect(buildQuery({ a: { value: '1' }, __canary: { value: 'off' }, b: { value: '' }, c: { value: 'x', multiValue: [{ value: 'x' }, { value: 'y' }] } }, '__canary')).toBe('?a=1&b&c=x&c=y')
     expect(buildQuery({ __canary: { value: 'off' } }, '__canary')).toBe('')
     expect(buildQuery(undefined, '__canary')).toBe('')
   })
 })
 
 describe('대상 지정 (G)', () => {
-  const opts = options({
+  const o = options({
     segments: {
-      internal: { ip: ['203.0.113.0/24', '2001:db8:aa::/48'] },
-      'app-old': { userAgent: 'MyApp/[0-5]\\.' },
+      internal: { ip: ['203.0.113.0/24'] },
       qa: { header: { name: 'X-QA', value: 'yes' }, cookie: { name: 'qa', value: '1' } },
+      'app-old': { userAgent: 'MyApp/[0-5]\\.' },
     },
   })
-  const office = { ip: '203.0.113.50' }
-  const outside = { ip: '198.51.100.9', cookies: { __cv: 'visitor-0001' } }
-  const go = (st: ChannelState, patch: Partial<RouteInput>) => rewritten(route(input('/', patch), st, opts, deps))
-
-  it('G-01 켜진 대상은 비율 0이어도 canary', () => {
+  const outside = { ip: '198.51.100.9' }
+  it('G-01 켜진 대상은 비율 0에서도 canary, 꺼진 대상은 아니다', () => {
     const st = state({ weight: 0, segments: ['internal'] })
-    expect(go(st, office)).toMatchObject({ release: 'c3d4e5f', channel: 'canary', segment: 'internal', bucket: null })
-    expect(go(st, outside)).toMatchObject({ release: 'a1b2c3d', channel: 'stable', segment: null })
+    expect(rewritten(go(st, '/', { ip: '203.0.113.7' }, o))).toMatchObject({ release: CANARY, channel: 'canary', segment: 'internal', bucket: null })
+    expect(go(st, '/', outside, o).kind).toBe('pass')
+    expect(go(st, '/', { ...outside, headers: { 'x-qa': 'yes' } }, o).kind).toBe('pass')
   })
-  it('G-02 켜진 대상 밖은 지금처럼 버킷으로 나눈다', () => {
-    const st = state({ weight: 100, segments: ['internal'] })
-    expect(go(st, outside)).toMatchObject({ channel: 'canary', segment: null })
-    expect(go(st, outside).bucket).not.toBeNull()
-  })
-  it('G-03 canary가 없으면 켜진 대상은 의미가 없다', () => {
-    expect(go(state({ canary: null, weight: 0, segments: ['internal'] }), office)).toMatchObject({ channel: 'stable', segment: null })
-  })
-  it('G-04 IPv4 CIDR 경계. IPv6 방문자는 IP 조건에 들지 않는다', () => {
+  it('G-02 IPv4 CIDR 경계. IPv6 방문자는 IP 조건에 들지 않는다', () => {
     const st = state({ weight: 0, segments: ['internal'] })
     for (const [ip, hit] of [
-      ['203.0.113.0', true],
-      ['203.0.113.255', true],
-      ['203.0.114.0', false],
-      ['203.0.112.255', false],
-      ['::ffff:203.0.113.7', true],
-      ['::FFFF:203.0.113.7', true],
-      ['::ffff:203.0.114.7', false],
-      ['2001:db8:aa:1::5', false],
-      ['::1', false],
-      ['::ffff:cb00:7107', false],
-      ['not-an-ip', false],
-      ['', false],
+      ['203.0.113.0', true], ['203.0.113.255', true], ['203.0.114.0', false], ['203.0.112.255', false],
+      ['::ffff:203.0.113.7', true], ['::FFFF:203.0.113.7', true], ['2001:db8:aa:1::5', false], ['::1', false], ['not-an-ip', false], ['', false],
     ] as const) {
-      expect(go(st, { ip }).segment, ip).toBe(hit ? 'internal' : null)
+      expect(go(st, '/', { ip }, o).kind, ip).toBe(hit ? 'rewrite' : 'pass')
     }
   })
-  it('G-05 User-Agent 정규식, 헤더, 쿠키 조건 (하나만 맞아도 된다)', () => {
+  it('G-03 User-Agent 정규식, 헤더, 쿠키 조건 (하나만 맞아도 된다)', () => {
     const st = state({ weight: 0, segments: ['app-old', 'qa'] })
-    expect(go(st, { ...outside, userAgent: 'MyApp/5.2 (iOS)' }).segment).toBe('app-old')
-    expect(go(st, { ...outside, userAgent: 'MyApp/6.0 (iOS)' }).segment).toBeNull()
-    expect(go(st, { ...outside, headers: { 'x-qa': 'yes' } }).segment).toBe('qa')
-    expect(go(st, { ...outside, headers: { 'x-qa': 'no' } }).segment).toBeNull()
-    expect(go(st, { ...outside, cookies: { qa: '1' } }).segment).toBe('qa')
+    expect(rewritten(go(st, '/', { ...outside, userAgent: 'MyApp/5.2 (iOS)' }, o)).segment).toBe('app-old')
+    expect(go(st, '/', { ...outside, userAgent: 'MyApp/6.0 (iOS)' }, o).kind).toBe('pass')
+    expect(rewritten(go(st, '/', { ...outside, headers: { 'x-qa': 'yes' } }, o)).segment).toBe('qa')
+    expect(go(st, '/', { ...outside, headers: { 'x-qa': 'no' } }, o).kind).toBe('pass')
+    expect(rewritten(go(st, '/', { ...outside, cookies: { qa: '1' } }, o)).segment).toBe('qa')
   })
-  it('G-06 고정 대상은 카나리와 상관없이 그 릴리스. 켜진 대상보다 먼저', () => {
-    const st = state({ weight: 50, segments: ['app-old'], fixed: { 'app-old': '0ldre1ease' } })
-    expect(go(st, { ...outside, userAgent: 'MyApp/5.2' })).toMatchObject({
-      release: '0ldre1ease',
-      channel: 'fixed',
-      segment: 'app-old',
-      uri: '/releases/0ldre1ease/index.html',
-    })
-    expect(go(state({ canary: null, weight: 0, fixed: { 'app-old': 'a1b2c3d' } }), { userAgent: 'MyApp/5.2' })).toMatchObject({
-      channel: 'stable',
-      segment: 'app-old',
-    })
+  it('G-04 순서: 개인 고정 > 고정 대상 > 봇 > 켜진 대상', () => {
+    const st = state({ weight: 0, segments: ['internal'], fixed: { 'app-old': '9f8e7d6' } })
+    const me = { ip: '203.0.113.7', userAgent: 'MyApp/5.1' }
+    expect(go(st, '/', { ...me, cookies: { __cv_pin: 'root' } }, o)).toMatchObject({ kind: 'pass', root: true, pinned: true })
+    expect(rewritten(go(st, '/', me, o))).toMatchObject({ release: '9f8e7d6', channel: 'fixed', segment: 'app-old' })
+    expect(go(st, '/', { ip: '203.0.113.7', userAgent: 'Googlebot/2.1' }, o)).toMatchObject({ kind: 'pass', root: true })
   })
-  it('G-07 개인 고정이 가장 먼저다', () => {
-    const st = state({ weight: 0, segments: ['internal'], fixed: { internal: '0ldre1ease' } })
-    expect(go(st, { ...office, cookies: { __cv_pin: 'a1b2c3d' } })).toMatchObject({ release: 'a1b2c3d', pinned: true, segment: null })
+  it('G-05 고정 대상은 카나리가 없어도 그 릴리스를 받는다. 다른 방문자는 건드리지 않는다', () => {
+    const st = state({ canary: null, weight: 0, fixed: { 'app-old': '9f8e7d6' } })
+    expect(rewritten(go(st, '/', { userAgent: 'MyApp/5.1' }, o))).toMatchObject({ uri: '/_kk/9f8e7d6/index.html', channel: 'fixed' })
+    expect(go(st, '/', { userAgent: 'MyApp/6.0' }, o)).toEqual(PASS)
+    expect(go(st, '/assets/a.js', { userAgent: 'MyApp/5.1' }, o)).toEqual(PASS)
   })
-  it('G-08 항상 stable인 경로·봇은 켜진 대상이어도 stable', () => {
-    const st = state({ weight: 0, segments: ['internal'] })
-    expect(rewritten(route(input('/robots.txt', office), st, opts, deps)).channel).toBe('stable')
-    expect(go(st, { ...office, userAgent: 'Googlebot/2.1' }).channel).toBe('stable')
+  it('G-06 정의에 없는 대상 이름이 값에 있어도 죽지 않는다', () => {
+    const st = state({ weight: 0, segments: ['ghost'], fixed: { ghost2: '9f8e7d6' } })
+    expect(go(st, '/', {}, o)).toMatchObject({ kind: 'pass', root: true })
   })
-  it('G-09 정의에 없는 대상 이름이 KVS에 있으면 무시한다', () => {
-    expect(go(state({ weight: 0, segments: ['ghost'], fixed: { ghost: '0ldre1ease' } }), office)).toMatchObject({ channel: 'stable' })
+  it('G-07 틀린 정규식은 맞지 않는 것으로 본다', () => {
+    const bad = options({ segments: { x: { userAgent: '([' } } })
+    expect(go(state({ weight: 0, segments: ['x'] }), '/', {}, bad).kind).toBe('pass')
   })
-  it('G-10 KVS 값: 대상이 없으면 예전 모양 그대로, 있으면 g·f', () => {
-    expect(JSON.parse(serializeState(state()))).not.toHaveProperty('g')
-    const st = state({ segments: ['internal'], fixed: { 'app-old': '0ldre1ease' } })
-    const raw = JSON.parse(serializeState(st))
-    expect(raw).toMatchObject({ g: ['internal'], f: { 'app-old': '0ldre1ease' } })
-    expect(parseState(raw)).toEqual(st)
-    // 이상한 값은 버린다
-    expect(parseState({ ...raw, g: ['../x', 'ok', 'ok'], f: { 'Bad Name': 'a1b2c3d', good: '<x>' } })).toMatchObject({ segments: ['ok'], fixed: {} })
-  })
-  it('G-11 parseCidr는 IPv4 대역을 [시작, 끝]으로 읽고, IPv6와 틀린 형식은 거절한다', () => {
+  it('G-08 parseCidr는 IPv4 대역을 [시작, 끝]으로 읽고, IPv6와 틀린 형식은 거절한다', () => {
     expect(parseCidr('10.0.0.0/8')).toEqual([10 * 2 ** 24, 11 * 2 ** 24 - 1])
     expect(parseCidr('203.0.113.77/24')).toEqual(parseCidr('203.0.113.0/24'))
-    expect(parseCidr('1.2.3.4')).toEqual([0x01020304, 0x01020304])
     expect(parseCidr('0.0.0.0/0')).toEqual([0, 2 ** 32 - 1])
-    expect(parseCidr('255.255.255.255/32')).toEqual([2 ** 32 - 1, 2 ** 32 - 1])
-    for (const bad of ['10.0.0.0/33', '10.0.0.0/', '10.0.0.0/8/8', '1.2.3', '1.2.3.256', '1.2.3.4.5', ' 1.2.3.4', '1.2.3.x/8', '', '2001:db8::/32', '::1', '::ffff:1.2.3.4']) {
-      expect(parseCidr(bad), bad).toBeNull()
+    for (const bad of ['10.0.0.0/33', '10.0.0.0/', '1.2.3', '1.2.3.256', ' 1.2.3.4', '', '2001:db8::/32', '::ffff:1.2.3.4']) expect(parseCidr(bad), bad).toBeNull()
+  })
+})
+
+describe('도구 폴더 (T)', () => {
+  it('T-01 진행 기록은 403, 폴더·HTML·릴리스 정보는 404, 자산은 통과', () => {
+    for (const uri of ['/_kk/_canary/owner.json', '/_kk/_canary/history/x.json', '/_kk/_canary', '/_kk/_canary/']) expect(go(all, uri), uri).toEqual({ kind: 'deny', status: 403 })
+    for (const uri of ['/_kk', '/_kk/', `/_kk/${CANARY}/`, `/_kk/${CANARY}/index.html`, `/_kk/${CANARY}/INDEX.HTML`, `/_kk/${CANARY}/a/b.htm`, `/_kk/${CANARY}/_release.json`]) {
+      expect(go(all, uri), uri).toEqual({ kind: 'deny', status: 404 })
+      expect(go(null, uri), uri).toEqual({ kind: 'deny', status: 404 })
+    }
+    expect(go(all, `/_kk/${CANARY}/assets/a.js`)).toEqual(PASS)
+  })
+  it('T-02 인코딩·점·겹친 슬래시로 돌아 들어오는 주소는 400', () => {
+    const tricks = [
+      '/_kk/%5Fcanary/owner.json', '/%5Fkk/_canary/owner.json', '/_kk%2F_canary%2Fowner.json', `/_kk/${CANARY}/index%2Ehtml`, `/_kk/${CANARY}/index.%68tml`,
+      '/a/../_kk/_canary/owner.json', '/_kk/./_canary/owner.json', '/_kk//_canary/owner.json', '//_kk/_canary/owner.json', '/a/%2e%2e/_kk/_canary/owner.json',
+      `/_kk/x/../${CANARY}/index.html`, '/_kk/%255Fcanary/owner.json', `/_kk/${CANARY}/%5Frelease.json`,
+    ]
+    for (const uri of tricks) {
+      expect(go(all, uri), uri).toEqual({ kind: 'deny', status: 400 })
+      expect(go(null, uri), uri).toEqual({ kind: 'deny', status: 400 })
     }
   })
-  it('G-12 응답 헤더로 대상 이름을 알려 준다', () => {
-    const r = respond({ ...input('/'), uri: '/releases/c3d4e5f/index.html', release: 'c3d4e5f', channel: 'canary', segment: 'internal' }, opts, deps)
-    expect(r.segment).toBe('internal')
+  it('T-03 폴더 이름이 주소 중간이나 다른 이름의 일부면 폴더 밖이다', () => {
+    for (const uri of ['/a/_kk/x', '/_kkx/y', '/x_kk', '/blog/_kk/_canary/owner.json']) expect(toolPath(uri, '_kk'), uri).toBe(false)
+    expect(toolPath('/_kk/a/b.js', '_kk')).toBe('/_kk/a/b.js')
+    expect(toolPath('/_kk/../a', '_kk')).toBe(false)
+  })
+  it('T-04 폴더로 들어오는 깊은 주소는 거절한다. 폴더 밖의 깊은 주소는 그대로 둔다 (실측: 400단계에서 503)', () => {
+    const deep = (n: number) => Array.from({ length: n }, () => 'a').join('/')
+    expect(toolPath('/_kk/' + deep(MAX_URI_PARTS), '_kk')).toBeNull()
+    expect(toolPath('/' + deep(3000), '_kk')).toBe(false)
+    expect(toolPath('/' + '/'.repeat(4000) + 'x', '_kk')).toBe(false)
+  })
+  it('T-05 폴더 이름을 바꾸면 그 이름만 지킨다', () => {
+    const o = options({ prefix: 'releases' })
+    expect(go(all, '/releases/_canary/owner.json', {}, o)).toEqual({ kind: 'deny', status: 403 })
+    expect(rewritten(go(all, '/', {}, o)).uri).toBe(`/releases/${CANARY}/index.html`)
+    // 기본 이름(_kk)이라서 /releases 화면이 있는 앱이 붙이기만 해도 깨지는 일이 없다
+    expect(rewritten(go(all, '/releases')).uri).toBe(`/_kk/${CANARY}/index.html`)
+    expect(go(none, '/releases')).toEqual(PASS)
+  })
+  it('T-06 _canary/now는 여섯 칸만 돌려준다. salt·미리 보기·앱 이름은 없다', () => {
+    const o = options({ id: 'ab12cd34' })
+    const st = state({ weight: 5, expires: NOW + 600, segments: ['qa'], fixed: { old: '9f8e7d6' }, previews: ['f0f0f0f'], salt: 'secret-salt', app: 'shop' })
+    const r = go(st, '/_kk/_canary/now', {}, o)
+    expect(r.kind).toBe('status')
+    if (r.kind === 'status') {
+      expect(JSON.parse(r.body)).toEqual({ c: CANARY, w: 500, e: NOW + 600, g: ['qa'], f: { old: '9f8e7d6' }, h: 'ab12cd34' })
+      expect(r.body).not.toContain('secret-salt')
+      expect(r.body).not.toContain('f0f0f0f')
+      expect(r.body).not.toContain('shop')
+    }
+    expect(statusBody(none, o)).toBe('{"c":null,"w":0,"e":null,"g":[],"f":{},"h":"ab12cd34"}')
+    // 만료된 카나리도 그대로 적는다. 그래야 자동 진행이 보고 정리한다
+    expect(JSON.parse(statusBody(state({ expires: NOW - 1 }), o)).c).toBe(CANARY)
+    // KVS를 못 읽었으면 null
+    expect(go(null, '/_kk/_canary/now', {}, o)).toEqual({ kind: 'status', body: 'null' })
+    // 끄면 다른 진행 기록처럼 403
+    expect(go(st, '/_kk/_canary/now', {}, options({ now: false }))).toEqual({ kind: 'deny', status: 403 })
+  })
+})
+
+describe('KVS 값 (V)', () => {
+  it('V-01 쓰고 읽으면 같다', () => {
+    for (const st of [
+      state(),
+      none,
+      state({ weight: 0.5, expires: NOW + 1800, segments: ['qa'], fixed: { old: '9f8e7d6' }, previews: ['f0f0f0f'], rev: 42 }),
+    ]) expect(parseState(serializeState(st))).toEqual(st)
+    expect(JSON.parse(serializeState(state({ weight: 5 })))).toEqual({ v: 2, c: CANARY, w: 500, x: CANARY, p: [], e: null, a: 'shop', r: 1 })
+  })
+  it('V-02 읽을 수 없는 값은 통째로 버린다 (반쯤 읽고 카나리를 내보내지 않는다)', () => {
+    const good = { v: 2, c: CANARY, w: 500, x: 's', p: [], e: null, a: 'shop', r: 1 }
+    expect(parseState(good)).not.toBeNull()
+    const bad: unknown[] = [
+      null, 'not json {{{', 42, [], {},
+      { ...good, v: 1 }, { ...good, v: 3 }, { ...good, v: '2' },
+      (({ e, ...rest }) => rest)(good), { ...good, e: 'soon' }, { ...good, e: 0 }, { ...good, e: -5 },
+      { ...good, c: 'UPPER' }, { ...good, c: 'root' }, { ...good, c: '' }, { ...good, c: 5 },
+      // 옛 형식
+      { v: 1, s: 'a1b2c3d', c: CANARY, w: 10000, x: 's', p: [] },
+    ]
+    for (const b of bad) expect(parseState(b), JSON.stringify(b)).toBeNull()
+  })
+  it('V-03 비율·목록의 타입이 틀리면 그 칸만 안전한 값으로 본다', () => {
+    const st = parseState({ v: 2, c: CANARY, w: '50', x: 5, p: 'x', e: null, g: 'oops', f: [1, 2] })!
+    expect(st).toMatchObject({ canary: CANARY, weight: 0, salt: '', previews: [], segments: [], fixed: {}, app: '', rev: 0 })
+    expect(parseState({ v: 2, c: CANARY, w: 10001, x: 's', p: [], e: null })!.weight).toBe(0)
+    expect(parseState({ v: 2, c: null, w: 5000, x: 's', p: [], e: null })!.weight).toBe(0)
+  })
+})
+
+describe('응답 (S)', () => {
+  const who = { cookies: {}, ip: '1.2.3.4', userAgent: 'x', acceptLanguage: 'ko' }
+  it('S-01 카나리 화면: 헤더, 쿠키, no-cache', () => {
+    const r = respond({ ...who, release: CANARY, channel: 'canary', segment: 'internal' }, opts, deps)
+    expect(r).toMatchObject({ touched: true, release: CANARY, channel: 'canary', cacheControl: 'no-cache', segment: 'internal', pinned: false })
+    expect(r.cookie?.name).toBe('__cv')
+  })
+  it('S-02 카나리 중의 루트 화면: release는 root, 캐시 헤더는 그대로', () => {
+    const r = respond({ ...who, active: '1', root: '1', release: undefined, channel: undefined }, opts, deps)
+    expect(r).toMatchObject({ touched: true, release: 'root', channel: 'stable', cacheControl: null, pinned: false })
+    expect(respond({ ...who, active: '1', root: '1', pinned: '1', release: undefined, channel: undefined }, opts, deps).pinned).toBe(true)
+  })
+  it('S-03 카나리 중의 파일 요청: 쿠키만 심는다 (깊은 주소로 들어온 방문자도 쿠키를 받는다)', () => {
+    const r = respond({ ...who, active: '1', release: undefined, channel: undefined }, opts, deps)
+    expect(r).toMatchObject({ touched: true, release: null, channel: null, cacheControl: null })
+    expect(r.cookie).not.toBeNull()
+    expect(respond({ ...who, cookies: { __cv: 'visitor-00000001' }, active: '1', release: undefined, channel: undefined }, opts, deps).cookie).toBeNull()
+  })
+  it('S-04 이상한 대상 이름은 응답에 넣지 않는다', () => {
+    expect(respond({ ...who, release: CANARY, channel: 'canary', segment: '"><script>' }, opts, deps).segment).toBeNull()
   })
 })
 
 describe('glob 비교 (정규식 없이)', () => {
   it('* 는 / 를 넘지 않고, ** 는 넘는다. 나머지 글자는 그대로', () => {
     const cases: [string, string, boolean][] = [
-      ['/robots.txt', '/robots.txt', true],
-      ['/robots.txt', '/robotsxtxt', false],
-      ['/sitemap*.xml', '/sitemap-1.xml', true],
-      ['/sitemap*.xml', '/sitemap/1.xml', false],
-      ['/.well-known/**', '/.well-known/a/b/c', true],
-      ['/.well-known/**', '/.well-known/', true],
-      ['/.well-known/**', '/.well-knownx', false],
-      ['/user/*', '/user/12', true],
-      ['/user/*', '/user/12/edit', false],
-      ['/@*', '/@kwangmin', true],
-      ['/a?b', '/a?b', true],
-      ['/a?b', '/axb', false],
-      ['/a(b)', '/a(b)', true],
-      ['/**/x', '/x', false],
-      ['/**/x', '/a/b/x', true],
-      ['*', '', true],
+      ['/robots.txt', '/robots.txt', true], ['/robots.txt', '/robotsxtxt', false], ['/sitemap*.xml', '/sitemap-1.xml', true], ['/sitemap*.xml', '/a/sitemap.xml', false],
+      ['/.well-known/**', '/.well-known/a/b', true], ['/.well-known/**', '/.well-known', false], ['/user/*', '/user/a.b', true], ['/user/*', '/user/a/b', false],
+      ['/**/x.js', '/a/b/x.js', true], ['/a/*/c', '/a/b/c', true], ['/a/*/c', '/a/b/d/c', false], ['/a(b)+', '/a(b)+', true], ['*', '', true],
     ]
     for (const [p, s, want] of cases) expect(globMatch(p, s), `${p} ~ ${s}`).toBe(want)
-  })
-})
-
-
-describe('깊은 주소와 상태 버전 (실제 CloudFront에서 찾은 것)', () => {
-  it('U-01 조각이 상한을 넘는 주소는 거절한다 (깊은 주소가 실행량 한도를 넘어 503이 났다, 실측)', () => {
-    const deep = (n: number) => '/' + Array.from({ length: n }, () => 'a').join('/')
-    expect(normalizeUri(deep(MAX_URI_PARTS - 1))).not.toBeNull()
-    expect(normalizeUri(deep(MAX_URI_PARTS))).toBeNull()
-    expect(normalizeUri(deep(3000))).toBeNull()
-    expect(normalizeUri('/' + '/'.repeat(4000) + 'x')).toBeNull()
-    expect(route(input({ uri: deep(500) }), state(), options(), deps).kind).toBe('deny')
-    // 길기만 하고 얕은 주소는 통과한다
-    expect(normalizeUri('/' + 'a'.repeat(6000))).toBe('/' + 'a'.repeat(6000))
-  })
-  it('U-02 인코딩된 점 구간은 모든 조합을 막는다 (정규식 없이)', () => {
-    const dots = ['.', '..', '%2e', '%2E', '%2e%2e', '%2E%2e', '.%2e', '%2e.', '.%2E', '%2E.']
-    for (const d of dots) {
-      expect(normalizeUri(`/a/${d}/b`), d).toBeNull()
-      expect(normalizeUri(`/${d}`), d).toBeNull()
-    }
-    // 점 구간이 아닌 것은 그대로
-    for (const ok of ['...', '.a', 'a.', '%2e%2e%2e', '%2ea', '.well-known', '%20']) {
-      expect(normalizeUri(`/a/${ok}/b`), ok).toBe(`/a/${ok}/b`)
-    }
-  })
-  it('U-03 형식 버전이 더 높은 상태는 읽지 않는다 (stable 미러로 간다)', () => {
-    expect(parseState({ v: 1, s: 'aaa1111' })).not.toBeNull()
-    expect(parseState({ s: 'aaa1111' })).not.toBeNull()
-    expect(parseState({ v: 2, s: 'aaa1111', c: 'bbb2222', w: 10000 })).toBeNull()
-    expect(parseState('{"v":99,"s":"aaa1111","c":"bbb2222","w":10000}')).toBeNull()
   })
 })

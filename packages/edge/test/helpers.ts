@@ -6,12 +6,15 @@ export const deps: EdgeDeps = {
   sha256: (s) => createHash('sha256').update(s).digest('hex'),
 }
 
+/** 테스트의 지금 시각(초) */
+export const NOW = 1_800_000_000
+
 export function options(patch: Partial<EdgeOptions> = {}): EdgeOptions {
   return { ...defaultEdgeOptions('test-secret'), ...patch }
 }
 
 export function state(patch: Partial<ChannelState> = {}): ChannelState {
-  return { stable: 'a1b2c3d', canary: 'c3d4e5f', weight: 25, salt: 'c3d4e5f', previews: [], segments: [], fixed: {}, ...patch }
+  return { canary: 'c3d4e5f', weight: 25, salt: 'c3d4e5f', previews: [], segments: [], fixed: {}, expires: null, app: 'shop', rev: 1, ...patch }
 }
 
 export function input(uri: string, patch: Partial<RouteInput> = {}): RouteInput {
@@ -22,6 +25,7 @@ export function input(uri: string, patch: Partial<RouteInput> = {}): RouteInput 
     ip: '203.0.113.7',
     userAgent: 'Mozilla/5.0 (Macintosh) Chrome/131.0',
     acceptLanguage: 'ko-KR,ko;q=0.9',
+    now: NOW,
     ...patch,
   }
 }

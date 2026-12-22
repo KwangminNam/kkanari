@@ -1,5 +1,6 @@
 // CloudFront Function (viewer-response) 접착 코드.
-// KVS를 읽지 않는다. 방문자 쿠키는 viewer-request와 같은 식으로 다시 계산한다.
+// KVS를 읽지 않는다. viewer-request가 요청에 붙인 내부 헤더만 본다.
+// 내부 헤더가 없으면(카나리가 없으면) 응답을 그대로 돌려준다.
 
 // OPTIONS·DEPS는 scripts/bundle.mjs가 파일 맨 위에 선언한다 (doctor가 OPTIONS를 꺼내 읽는다)
 
@@ -17,11 +18,12 @@ function handler(event) {
 
     var out = respond(
       {
-        uri: req.uri,
         cookies: cookies,
         ip: (event.viewer && event.viewer.ip) || '',
         userAgent: headerValue(req.headers, 'user-agent'),
         acceptLanguage: headerValue(req.headers, 'accept-language'),
+        active: headerValue(req.headers, 'x-canary-active') || undefined,
+        root: headerValue(req.headers, 'x-canary-root') || undefined,
         release: headerValue(req.headers, 'x-canary-release') || undefined,
         channel: headerValue(req.headers, 'x-canary-channel') || undefined,
         pinned: headerValue(req.headers, 'x-canary-pinned') || undefined,
@@ -30,14 +32,13 @@ function handler(event) {
       OPTIONS,
       DEPS
     );
+    if (!out.touched) return res;
 
-    res.headers['x-canary-proto'] = { value: String(PROTO) };
     if (out.cacheControl) res.headers['cache-control'] = { value: out.cacheControl };
     if (out.cookie) {
       if (!res.cookies) res.cookies = {};
       res.cookies[out.cookie.name] = { value: out.cookie.value, attributes: out.cookie.attributes };
     }
-    // viewer-request가 붙인 헤더가 보일 때만 (런타임 패키지와 디버깅용)
     if (out.release && out.channel) {
       res.headers['x-canary-release'] = { value: out.release };
       res.headers['x-canary-channel'] = { value: out.channel };

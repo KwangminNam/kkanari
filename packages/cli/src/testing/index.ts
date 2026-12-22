@@ -1,87 +1,145 @@
-import type { ChannelState } from '@kkanari/edge'
-import { parseState, serializeState } from '@kkanari/edge'
-import type { ReleaseStats } from '../core/guard.js'
-import type { NotifyEvent, RolloutState } from '../core/state.js'
+/**
+ * 테스트용 가짜 KVS·S3. 실제 구현과 같은 규칙을 지킨다:
+ * 값은 직렬화된 문자열로 두고, 쓰기는 ETag가 같을 때만 되고, 호출 수를 센다.
+ */
+import { parseState, serializeState, type ChannelState } from '@kkanari/edge'
+import { parseRun, serializeRun, type RunRead, type RunState } from '../core/run.js'
 import {
   ConflictError,
   ReleaseExistsError,
   type ChannelStore,
   type Clock,
+  type HistoryEntry,
+  type KvsView,
   type LocalFile,
-  type Logger,
-  type MetricProvider,
-  type Notifier,
-  type ReleaseEntry,
   type ReleaseMeta,
   type ReleaseStorage,
+  type RootInfo,
 } from '../ports/index.js'
 
-/** 메모리 KVS. 실제와 같이 직렬화된 문자열로 보관하고 버전으로 동시 수정을 막는다 */
 export class MemoryChannelStore implements ChannelStore {
-  raw: string | null = null
+  /** 키 → 값. 실제 KVS처럼 문자열로 둔다 */
+  values = new Map<string, string>()
   private counter = 0
-  writes = 0
-  /** 다음 write 직전에 한 번 실행된다. 동시 실행을 흉내 낼 때 쓴다 */
+  /** KVS API 호출 수 (Describe, GetKey, UpdateKeys 각각 한 번) */
+  calls = 0
+  log: string[] = []
+  /** 다음 쓰기 직전에 한 번 실행된다. 그새 다른 사람이 쓴 상황을 흉내 낸다 */
   beforeWrite: (() => Promise<void> | void) | null = null
+  /** 켜면 모든 호출이 실패한다 */
+  down: Error | null = null
 
-  constructor(initial?: ChannelState) {
-    if (initial) this.raw = serializeState(initial)
+  constructor(private readonly key = 'state', initial?: ChannelState | null, run?: RunState | null) {
+    if (initial) this.put(initial, run ?? null)
   }
 
-  get state(): ChannelState | null {
-    return this.raw === null ? null : parseState(this.raw)
+  /** 테스트가 상태를 직접 넣을 때 (ETag가 바뀐다) */
+  put(channel: ChannelState, run: RunState | null): void {
+    this.values.set(this.key, serializeState(channel))
+    this.values.set(`${this.key}.run`, serializeRun(run, channel.rev))
+    this.counter++
   }
 
-  async read() {
-    const state = this.state
-    return state === null && this.raw !== null ? { state, version: String(this.counter), corrupt: true } : { state, version: String(this.counter) }
+  get channel(): ChannelState | null {
+    const raw = this.values.get(this.key)
+    return raw === undefined ? null : parseState(raw)
   }
 
-  async write(state: ChannelState, expectedVersion: string) {
+  get run(): RunRead {
+    return parseRun(this.values.get(`${this.key}.run`) ?? null)
+  }
+
+  private call(name: string): void {
+    if (this.down) throw this.down
+    this.calls++
+    this.log.push(name)
+  }
+
+  private view(): Omit<KvsView, 'run'> {
+    this.call('GetKey')
+    const raw = this.values.get(this.key)
+    if (raw === undefined) return { channel: null, channelState: 'missing' }
+    const channel = parseState(raw)
+    return { channel, channelState: channel ? 'ok' : 'broken' }
+  }
+
+  private readRun(): RunRead {
+    this.call('GetKey')
+    return parseRun(this.values.get(`${this.key}.run`) ?? null)
+  }
+
+  async read(): Promise<KvsView> {
+    return { ...this.view(), run: this.readRun() }
+  }
+
+  async open(): Promise<{ etag: string; view: KvsView }> {
+    this.call('Describe')
+    const etag = String(this.counter)
+    return { etag, view: { ...this.view(), run: this.readRun() } }
+  }
+
+  async openChannel(): Promise<{ etag: string; view: Omit<KvsView, 'run'> }> {
+    this.call('Describe')
+    const etag = String(this.counter)
+    return { etag, view: this.view() }
+  }
+
+  async write(channel: ChannelState, run: RunState | null, etag: string): Promise<void> {
     const hook = this.beforeWrite
     if (hook) {
       this.beforeWrite = null
       await hook()
     }
-    if (expectedVersion !== String(this.counter)) throw new ConflictError()
-    this.raw = serializeState(state)
-    this.counter++
-    this.writes++
-    return { version: String(this.counter) }
+    this.call('UpdateKeys')
+    if (etag !== String(this.counter)) throw new ConflictError()
+    this.put(channel, run)
   }
 }
 
 export class MemoryReleaseStorage implements ReleaseStorage {
-  /** 릴리스 ID → 파일 경로 → MD5 */
+  /** 릴리스 ID → (경로 → md5) */
   releases = new Map<string, Map<string, string>>()
   metas = new Map<string, ReleaseMeta>()
-  modified = new Map<string, string>()
-  mirror: string | null = null
-  rollout: RolloutState | null = null
-  private rolloutVersion = 0
-  /** 올릴 때 이 개수만큼 올린 뒤 끊긴다 */
-  failUploadAfter: number | null = null
-  failMirror = false
-  /** 다음 writeRollout에서 한 번 실패한다 (KVS만 쓰고 죽는 경우) */
-  crashOnWriteRollout = false
-  now: () => Date = () => new Date()
+  /** 버킷 루트의 index.html. 사내 배포를 흉내 낼 때 바꾼다 */
+  root: RootInfo | null = { etag: '"root-1"', modified: 1_799_000_000 }
+  owner: string | null = null
+  history: HistoryEntry[] = []
+  /** 켜면 이력 쓰기가 실패한다 */
+  failHistory: Error | null = null
+  /** 켜면 모든 호출이 실패한다 (S3 장애) */
+  down: Error | null = null
+  /** 올리는 도중 이 개수에서 멈춘다 (중단된 업로드) */
+  crashAfter: number | null = null
 
-  async upload(releaseId: string, files: LocalFile[], meta: ReleaseMeta, opts?: { onProgress?: (d: number, t: number) => void }) {
+  private check(): void {
+    if (this.down) throw this.down
+  }
+
+  /** 사내 배포가 한 번 있었다 */
+  deployRoot(): void {
+    const n = Number(/\d+/.exec(this.root?.etag ?? '0')?.[0] ?? 0) + 1
+    this.root = { etag: `"root-${n}"`, modified: (this.root?.modified ?? 1_799_000_000) + 60 }
+  }
+
+  async upload(releaseId: string, files: LocalFile[], meta: ReleaseMeta, opts?: { onProgress?: (done: number, total: number) => void }) {
+    this.check()
+    const done = this.metas.get(releaseId)
     const existing = this.releases.get(releaseId) ?? new Map<string, string>()
-    if (this.metas.has(releaseId)) {
+    if (done) {
       const differing = files.filter((f) => existing.get(f.path) !== f.md5).map((f) => f.path)
-      if (differing.length || existing.size !== files.length) throw new ReleaseExistsError(releaseId, differing)
+      const missing = [...existing.keys()].filter((p) => !files.some((f) => f.path === p))
+      if (differing.length || missing.length) throw new ReleaseExistsError(releaseId, [...differing, ...missing])
       return { uploaded: 0, skipped: files.length }
     }
     this.releases.set(releaseId, existing)
-    this.modified.set(releaseId, this.now().toISOString())
     let uploaded = 0
     let skipped = 0
     for (const f of files) {
-      if (existing.get(f.path) === f.md5) {
-        skipped++
-      } else {
-        if (this.failUploadAfter !== null && uploaded >= this.failUploadAfter) throw new Error('네트워크가 끊겼다')
+      if (this.crashAfter !== null && uploaded >= this.crashAfter) throw new Error('업로드가 중단됐다')
+      const had = existing.get(f.path)
+      if (had === f.md5) skipped++
+      else if (had !== undefined) throw new ReleaseExistsError(releaseId, [f.path])
+      else {
         existing.set(f.path, f.md5)
         uploaded++
       }
@@ -91,130 +149,48 @@ export class MemoryReleaseStorage implements ReleaseStorage {
     return { uploaded, skipped }
   }
 
-  /** 테스트 준비용: 완성된 릴리스를 바로 만든다 */
-  seed(releaseId: string, createdAt = this.now().toISOString(), files: Record<string, string> = { 'index.html': 'x' }) {
-    this.releases.set(releaseId, new Map(Object.entries(files)))
-    this.metas.set(releaseId, { id: releaseId, createdAt, actor: 'seed', files: Object.keys(files).length, bytes: 0 })
-    this.modified.set(releaseId, createdAt)
-    return this
-  }
-
   async getMeta(releaseId: string) {
+    this.check()
     return this.metas.get(releaseId) ?? null
   }
 
-  async list(): Promise<ReleaseEntry[]> {
-    return [...this.releases.keys()].map((id) => ({
-      id,
-      meta: this.metas.get(id) ?? null,
-      lastModified: this.modified.get(id) ?? this.now().toISOString(),
-    }))
+  async getRoot() {
+    this.check()
+    return this.root
   }
 
-  async remove(releaseId: string) {
-    this.releases.delete(releaseId)
-    this.metas.delete(releaseId)
-    this.modified.delete(releaseId)
+  async getOwner() {
+    this.check()
+    return this.owner
   }
 
-  /** 다음 mirrorStable이 끝나기 직전에 한 번 실행된다 (동시 전환 흉내) */
-  beforeMirrorDone: (() => Promise<void> | void) | null = null
-  mirrorCalls: string[] = []
-
-  async mirrorStable(releaseId: string) {
-    if (this.failMirror) throw new Error('미러 복사 실패')
-    if (!this.metas.has(releaseId)) throw new Error(`릴리스 ${releaseId}가 없다`)
-    this.mirrorCalls.push(releaseId)
-    const hook = this.beforeMirrorDone
-    if (hook) {
-      this.beforeMirrorDone = null
-      await hook()
-    }
-    this.mirror = releaseId
+  async claimOwner(app: string) {
+    this.check()
+    if (this.owner !== null && this.owner !== app) throw new ConflictError(`이미 앱 '${this.owner}'이 쓰는 폴더다`)
+    this.owner = app
   }
 
-  async getMirror() {
-    return this.mirror
+  async appendHistory(entry: HistoryEntry) {
+    this.check()
+    if (this.failHistory) throw this.failHistory
+    this.history.push(entry)
   }
 
-  async readRollout() {
-    return {
-      rollout: this.rollout ? (JSON.parse(JSON.stringify(this.rollout)) as RolloutState) : null,
-      version: this.rollout ? String(this.rolloutVersion) : null,
-    }
-  }
-
-  async writeRollout(rollout: RolloutState, expectedVersion: string | null) {
-    if (this.crashOnWriteRollout) {
-      this.crashOnWriteRollout = false
-      throw new Error('프로세스가 죽었다')
-    }
-    const current = this.rollout ? String(this.rolloutVersion) : null
-    if (expectedVersion !== current) throw new ConflictError()
-    this.rollout = JSON.parse(JSON.stringify(rollout)) as RolloutState
-    this.rolloutVersion++
-    return { version: String(this.rolloutVersion) }
+  async listHistory(limit: number) {
+    this.check()
+    return [...this.history].reverse().slice(0, limit)
   }
 }
 
 export class FakeClock implements Clock {
-  private ms: number
-  slept: number[] = []
-  constructor(start: string | Date = '2026-12-20T01:00:00.000Z') {
-    this.ms = new Date(start).getTime()
-  }
+  constructor(private current: Date) {}
   now() {
-    return new Date(this.ms)
-  }
-  advance(ms: number) {
-    this.ms += ms
+    return new Date(this.current)
   }
   async sleep(ms: number) {
-    this.slept.push(ms)
-    this.ms += ms
+    this.advance(ms)
   }
-}
-
-export class RecordingNotifier implements Notifier {
-  events: NotifyEvent[] = []
-  async send(event: NotifyEvent) {
-    this.events.push(event)
-  }
-  types() {
-    return this.events.map((e) => e.type)
-  }
-}
-
-/** 릴리스별로 정해 둔 지표를 돌려준다 */
-export class FakeMetrics implements MetricProvider {
-  stats = new Map<string, ReleaseStats | Error>()
-  calls: { release: string; since: Date; until: Date }[] = []
-  /** 있으면 구간까지 보고 돌려준다 (기준 구간 테스트용) */
-  custom: ((input: { release: string; since: Date; until: Date }) => ReleaseStats | undefined) | null = null
-  set(release: string, samples: number, errored: number, issueIds: string[] = []) {
-    this.stats.set(release, { samples, errored, issueIds })
-    return this
-  }
-  fail(release: string, message = '시간 초과') {
-    this.stats.set(release, new Error(message))
-    return this
-  }
-  async getStats(input: { release: string; since: Date; until: Date }) {
-    this.calls.push(input)
-    const own = this.custom?.(input)
-    if (own) return own
-    const s = this.stats.get(input.release) ?? { samples: 0, errored: 0, issueIds: [] }
-    if (s instanceof Error) throw s
-    return s
-  }
-}
-
-export class MemoryLogger implements Logger {
-  lines: string[] = []
-  info(m: string) {
-    this.lines.push(m)
-  }
-  warn(m: string) {
-    this.lines.push(`경고: ${m}`)
+  advance(ms: number) {
+    this.current = new Date(this.current.getTime() + ms)
   }
 }

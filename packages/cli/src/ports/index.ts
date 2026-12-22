@@ -1,13 +1,30 @@
 import type { ChannelState } from '@kkanari/edge'
-import type { ReleaseStats } from '../core/guard.js'
-import type { NotifyEvent, RolloutState } from '../core/state.js'
+import type { RunRead, RunState } from '../core/run.js'
 
-/** KVS. 엣지가 읽는 값 하나를 통째로 읽고 쓴다 */
+/**
+ * KVS에서 읽은 것.
+ * channelState: 첫 번째 키가 정상('ok')인지, 아예 없는지('missing'), 값이 있는데 읽을 수 없는지('broken').
+ * 없는 것과 카나리가 끝난 것은 다르다. 없으면 설정(kvsArn, key)이 틀렸을 수 있다.
+ */
+export interface KvsView {
+  channel: ChannelState | null
+  channelState: 'ok' | 'missing' | 'broken'
+  run: RunRead
+}
+
+/**
+ * CloudFront KeyValueStore. 함수 밖에서 부르는 API는 1,000번에 $1라서(엣지 안에서 읽는 것의 약 3만 배)
+ * 메서드마다 호출 수가 정해져 있고 테스트가 센다.
+ */
 export interface ChannelStore {
-  /** 값이 없거나 형식이 틀리면 state는 null. 값은 있는데 읽을 수 없으면 corrupt가 true */
-  read(): Promise<{ state: ChannelState | null; version: string; corrupt?: boolean }>
-  /** expectedVersion이 그새 바뀌었으면 ConflictError */
-  write(state: ChannelState, expectedVersion: string): Promise<{ version: string }>
+  /** 읽기만 할 때. GetKey 두 번. ETag를 얻는 Describe는 부르지 않는다 */
+  read(): Promise<KvsView>
+  /** 쓰려고 읽을 때. Describe(ETag) → GetKey 두 번. ETag를 먼저 얻으므로 그 뒤에 누가 쓰면 쓰기가 거절된다 */
+  open(): Promise<{ etag: string; view: KvsView }>
+  /** 롤백용. Describe → 첫 번째 키만. 진행 상태가 깨져 있어도 롤백은 된다 */
+  openChannel(): Promise<{ etag: string; view: Omit<KvsView, 'run'> }>
+  /** 두 키를 한 번에 쓴다(UpdateKeys). run이 null이면 진행 상태를 비운다. 그새 바뀌었으면 ConflictError */
+  write(channel: ChannelState, run: RunState | null, etag: string): Promise<void>
 }
 
 export class ConflictError extends Error {
@@ -27,6 +44,8 @@ export class ReleaseExistsError extends Error {
 
 export interface ReleaseMeta {
   id: string
+  /** 올린 앱. 다른 앱의 릴리스를 내보내거나 지우지 않는 근거다 */
+  app: string
   createdAt: string
   commit?: string
   branch?: string
@@ -47,15 +66,25 @@ export interface LocalFile {
   md5: string
 }
 
-export interface ReleaseEntry {
-  id: string
-  /** 업로드가 끝나지 않은 릴리스는 null */
-  meta: ReleaseMeta | null
-  /** 폴더에서 가장 최근에 바뀐 객체의 시각 */
-  lastModified: string
+/** 이력 한 건. S3에 파일 하나씩 둔다(서로 덮어쓰지 않는다). 판단에는 쓰지 않는다 */
+export interface HistoryEntry {
+  at: string
+  action: string
+  release: string
+  /** 그 동작 뒤의 비율(%) */
+  weight: number
+  actor: string
+  reason?: string
 }
 
-/** S3 */
+/** 버킷 루트의 index.html. 사내 배포가 바꾸는 파일이다 */
+export interface RootInfo {
+  etag: string
+  /** 마지막 수정 시각(초) */
+  modified: number
+}
+
+/** S3. kkanari는 버킷 루트에 쓰지 않는다. 도구 폴더(`<prefix>/`) 안에만 쓴다 */
 export interface ReleaseStorage {
   /**
    * 릴리스 폴더에 올린다. `_release.json`을 맨 마지막에 올려 완료를 표시한다.
@@ -70,24 +99,15 @@ export interface ReleaseStorage {
   ): Promise<{ uploaded: number; skipped: number }>
   /** 완성된 릴리스의 메타데이터. 없거나 미완성이면 null */
   getMeta(releaseId: string): Promise<ReleaseMeta | null>
-  list(): Promise<ReleaseEntry[]>
-  remove(releaseId: string): Promise<void>
-  /** stable 미러 폴더를 이 릴리스와 같게 만든다 (KVS를 못 읽을 때 엣지가 가는 곳) */
-  mirrorStable(releaseId: string): Promise<void>
-  /** stable 미러가 지금 담고 있는 릴리스 ID */
-  getMirror(): Promise<string | null>
-  readRollout(): Promise<{ rollout: RolloutState | null; version: string | null }>
-  /** expectedVersion이 그새 바뀌었으면 ConflictError. null은 "아직 없어야 한다" */
-  writeRollout(rollout: RolloutState, expectedVersion: string | null): Promise<{ version: string }>
-}
-
-export interface MetricProvider {
-  /** 구간 안에서 해당 release 태그가 붙은 표본 수와 오류 수 */
-  getStats(input: { release: string; since: Date; until: Date }): Promise<ReleaseStats>
-}
-
-export interface Notifier {
-  send(event: NotifyEvent, info: { app: string; actor: string }): Promise<void>
+  /** 버킷 루트의 index.html. 없으면 null (사내 배포가 아직 없다) */
+  getRoot(): Promise<RootInfo | null>
+  /** 이 도구 폴더를 쓰는 앱. 아직 아무도 쓰지 않았으면 null */
+  getOwner(): Promise<string | null>
+  /** 주인이 없을 때만 이 앱으로 적는다. 그새 다른 앱이 적었으면 ConflictError */
+  claimOwner(app: string): Promise<void>
+  appendHistory(entry: HistoryEntry): Promise<void>
+  /** 최근 것부터 */
+  listHistory(limit: number): Promise<HistoryEntry[]>
 }
 
 export interface Clock {

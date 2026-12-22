@@ -1,23 +1,15 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { extname } from 'node:path'
-import {
-  CopyObjectCommand,
-  DeleteObjectsCommand,
-  GetObjectCommand,
-  ListObjectsV2Command,
-  PutObjectCommand,
-  S3Client,
-} from '@aws-sdk/client-s3'
-import { STABLE_MIRROR } from '@kkanari/edge'
-import type { RolloutState } from '../core/state.js'
+import { GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import {
   ConflictError,
   ReleaseExistsError,
+  type HistoryEntry,
   type LocalFile,
-  type ReleaseEntry,
   type ReleaseMeta,
   type ReleaseStorage,
+  type RootInfo,
 } from '../ports/index.js'
 
 const META_FILE = '_release.json'
@@ -32,7 +24,6 @@ const IMMUTABLE = 'public, max-age=31536000, immutable'
  */
 const HTML = 'public, max-age=0, s-maxage=31536000'
 /** stable 미러는 promote 때마다 덮어쓰는 폴더다. 짧게만 둔다 */
-const MIRROR = 'public, max-age=0, s-maxage=60'
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -95,6 +86,10 @@ async function pool<T>(items: T[], limit: number, work: (item: T) => Promise<voi
   await Promise.all(runners)
 }
 
+/**
+ * S3. 버킷 루트는 사내 배포의 것이라 **읽기만** 한다. 쓰는 곳은 도구 폴더(`<prefix>/`) 안뿐이다.
+ * 지우는 호출은 없다. 이력은 한 건에 파일 하나라서 서로 덮어쓰지 않는다.
+ */
 export class S3ReleaseStorage implements ReleaseStorage {
   private readonly client: S3Client
 
@@ -104,7 +99,8 @@ export class S3ReleaseStorage implements ReleaseStorage {
     region: string,
     client?: S3Client,
   ) {
-    this.client = client ?? new S3Client({ region })
+    // 응답이 없을 때 오래 붙잡지 않는다. 롤백은 S3 없이도 끝나야 한다
+    this.client = client ?? new S3Client({ region, maxAttempts: 2, requestHandler: { requestTimeout: 10_000, connectionTimeout: 5_000 } })
   }
 
   private key(...parts: string[]): string {
@@ -231,120 +227,74 @@ export class S3ReleaseStorage implements ReleaseStorage {
     return (await this.getJson<ReleaseMeta>(this.key(releaseId, META_FILE)))?.value ?? null
   }
 
-  async list(): Promise<ReleaseEntry[]> {
-    const ids: string[] = []
-    let token: string | undefined
-    do {
-      const res = await this.client.send(
-        new ListObjectsV2Command({
-          Bucket: this.bucket,
-          Prefix: this.prefix + '/',
-          Delimiter: '/',
-          ContinuationToken: token,
-        }),
-      )
-      for (const p of res.CommonPrefixes ?? []) {
-        const id = (p.Prefix ?? '').slice(this.prefix.length + 1).replace(/\/$/, '')
-        if (id && !id.startsWith('_')) ids.push(id)
-      }
-      token = res.IsTruncated ? res.NextContinuationToken : undefined
-    } while (token)
-
-    const entries: ReleaseEntry[] = []
-    await pool(ids, CONCURRENCY, async (id) => {
-      const meta = await this.getMeta(id)
-      let lastModified = meta?.createdAt
-      if (!lastModified) {
-        const objects = await this.listKeys(this.key(id) + '/')
-        const newest = Math.max(0, ...objects.map((o) => o.lastModified?.getTime() ?? 0))
-        lastModified = new Date(newest).toISOString()
-      }
-      entries.push({ id, meta, lastModified })
-    })
-    return entries
-  }
-
-  private async deleteKeys(keys: string[]): Promise<void> {
-    for (let i = 0; i < keys.length; i += 1000) {
-      await this.client.send(
-        new DeleteObjectsCommand({
-          Bucket: this.bucket,
-          Delete: { Objects: keys.slice(i, i + 1000).map((Key) => ({ Key })), Quiet: true },
-        }),
-      )
-    }
-  }
-
-  async remove(releaseId: string): Promise<void> {
-    if (!releaseId || releaseId.startsWith('_')) throw new Error(`지울 수 없는 폴더다: ${releaseId}`)
-    const base = this.key(releaseId) + '/'
-    const keys = (await this.listKeys(base)).map((o) => o.key)
-    // 메타데이터를 먼저 지워 "미완성"으로 만든 뒤 나머지를 지운다
-    const meta = base + META_FILE
-    if (keys.includes(meta)) await this.deleteKeys([meta])
-    await this.deleteKeys(keys.filter((k) => k !== meta))
-  }
-
-  async mirrorStable(releaseId: string): Promise<void> {
-    const src = this.key(releaseId) + '/'
-    const dst = this.key(STABLE_MIRROR) + '/'
-    const sources = (await this.listKeys(src)).map((o) => o.key.slice(src.length))
-    if (!sources.includes(META_FILE)) throw new Error(`릴리스 ${releaseId}가 없거나 업로드가 끝나지 않았다`)
-
-    const copy = (path: string) =>
-      this.client.send(
-        new CopyObjectCommand({
-          Bucket: this.bucket,
-          Key: dst + path,
-          CopySource: `${this.bucket}/${(src + path).split('/').map(encodeURIComponent).join('/')}`,
-          MetadataDirective: 'REPLACE',
-          ContentType: contentTypeOf(path),
-          CacheControl: path === META_FILE ? 'no-store' : MIRROR,
-        }),
-      )
-    await pool(
-      sources.filter((p) => p !== META_FILE),
-      CONCURRENCY,
-      async (path) => void (await copy(path)),
-    )
-    await copy(META_FILE)
-
-    // 새 stable에 없는 옛 파일을 치운다
-    const wanted = new Set(sources)
-    const stale = (await this.listKeys(dst)).map((o) => o.key).filter((k) => !wanted.has(k.slice(dst.length)))
-    if (stale.length) await this.deleteKeys(stale)
-  }
-
-  async getMirror(): Promise<string | null> {
-    return (await this.getJson<ReleaseMeta>(this.key(STABLE_MIRROR, META_FILE)))?.value.id ?? null
-  }
-
-  private get stateKey(): string {
-    return this.key(STATE_DIR, 'state.json')
-  }
-
-  async readRollout(): Promise<{ rollout: RolloutState | null; version: string | null }> {
-    const res = await this.getJson<RolloutState>(this.stateKey)
-    if (!res || res.value?.version !== 1) return { rollout: null, version: res?.etag ?? null }
-    return { rollout: res.value, version: res.etag }
-  }
-
-  async writeRollout(rollout: RolloutState, expectedVersion: string | null): Promise<{ version: string }> {
+  async getRoot(): Promise<RootInfo | null> {
     try {
-      const res = await this.client.send(
-        new PutObjectCommand({
-          Bucket: this.bucket,
-          Key: this.stateKey,
-          Body: JSON.stringify(rollout, null, 2),
-          ContentType: 'application/json; charset=utf-8',
-          CacheControl: 'no-store',
-          ...(expectedVersion === null ? { IfNoneMatch: '*' } : { IfMatch: expectedVersion }),
-        }),
-      )
-      return { version: res.ETag ?? '' }
+      const res = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: 'index.html' }))
+      return { etag: res.ETag ?? '', modified: Math.floor((res.LastModified ?? new Date(0)).getTime() / 1000) }
     } catch (e) {
-      if (isPreconditionFailure(e)) throw new ConflictError()
+      if (isMissing(e)) return null
       throw e
     }
+  }
+
+  private get ownerKey(): string {
+    return this.key(STATE_DIR, 'owner.json')
+  }
+
+  async getOwner(): Promise<string | null> {
+    const res = await this.getJson<{ app?: unknown }>(this.ownerKey)
+    return res && typeof res.value?.app === 'string' ? res.value.app : null
+  }
+
+  async claimOwner(app: string): Promise<void> {
+    try {
+      await this.client.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: this.ownerKey,
+          Body: JSON.stringify({ app, at: new Date().toISOString() }, null, 2),
+          ContentType: 'application/json; charset=utf-8',
+          CacheControl: 'no-store',
+          IfNoneMatch: '*',
+        }),
+      )
+    } catch (e) {
+      if (!isPreconditionFailure(e)) throw e
+      const owner = await this.getOwner()
+      if (owner !== app) throw new ConflictError(`이미 앱 '${owner ?? '(알 수 없음)'}'이 쓰는 폴더다`)
+    }
+  }
+
+  private get historyPrefix(): string {
+    return this.key(STATE_DIR, 'history') + '/'
+  }
+
+  async appendHistory(entry: HistoryEntry): Promise<void> {
+    // 이름이 시각순으로 정렬된다. 같은 순간의 두 건이 겹치지 않게 무작위 값을 붙인다
+    const name = `${entry.at.replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}.json`
+    await this.client.send(
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: this.historyPrefix + name,
+        Body: JSON.stringify(entry),
+        ContentType: 'application/json; charset=utf-8',
+        CacheControl: 'no-store',
+        IfNoneMatch: '*',
+      }),
+    )
+  }
+
+  async listHistory(limit: number): Promise<HistoryEntry[]> {
+    const keys = (await this.listKeys(this.historyPrefix)).map((o) => o.key).sort().reverse().slice(0, limit)
+    const out: (HistoryEntry | null)[] = new Array(keys.length).fill(null)
+    await pool(
+      keys.map((key, i) => ({ key, i })),
+      CONCURRENCY,
+      async ({ key, i }) => {
+        const res = await this.getJson<HistoryEntry>(key)
+        if (res && typeof res.value?.at === 'string' && typeof res.value?.action === 'string') out[i] = res.value
+      },
+    )
+    return out.filter((e): e is HistoryEntry => e !== null)
   }
 }

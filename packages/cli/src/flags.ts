@@ -1,6 +1,6 @@
 /**
  * 명령마다 받는 옵션. 여기 없는 옵션은 아무것도 하지 않고 끝낸다(종료 코드 2).
- * 예전에는 이름을 검사하지 않아 `promote --dryrun`이 실제로 전환하고 `prune --dryrun`이 실제로 지웠다.
+ * 이름을 검사하지 않으면 `rollback --dryrun`이 실제로 롤백한다.
  */
 export interface FlagSpec {
   /** 값을 받지 않는 옵션 */
@@ -10,41 +10,15 @@ export interface FlagSpec {
 }
 
 const COMMON: FlagSpec = { bool: ['json', 'yes', 'dry-run', 'help'], value: ['config'] }
-const WATCH: FlagSpec = { bool: ['through-approval'], value: ['interval', 'timeout'] }
 const NONE: FlagSpec = { bool: [], value: [] }
 
 export const COMMAND_FLAGS: Record<string, FlagSpec> = {
-  deploy: {
-    bool: ['skip-build', 'replace', 'first', 'preview', 'watch', ...WATCH.bool],
-    value: ['weight', 'release', 'if-busy', ...WATCH.value],
-  },
+  canary: { bool: ['skip-build', 'replace'], value: ['weight', 'release', 'id'] },
   status: NONE,
   set: NONE,
-  approve: NONE,
-  promote: NONE,
-  rollback: { bool: [], value: ['reason'] },
-  revert: { bool: [], value: ['reason'] },
-  pause: { bool: [], value: ['reason'] },
-  resume: NONE,
-  segment: NONE,
-  fix: NONE,
-  unfix: NONE,
-  preview: NONE,
-  tick: NONE,
-  watch: WATCH,
-  list: NONE,
-  prune: NONE,
-  ui: { bool: [], value: ['port'] },
-  notify: { bool: ['test'], value: [] },
-  init: {
-    bool: ['with-distribution', 'force', 'print'],
-    value: ['app', 'region', 'bucket', 'framework', 'github', 'metrics', 'sentry-org', 'sentry-project', 'datadog-app-id', 'datadog-site', 'cw-namespace', 'metrics-url'],
-  },
-  link: { bool: [], value: ['stack', 'from-terraform', 'distribution', 'bucket', 'region'] },
-  attach: { bool: ['prepare', 'no-wait'], value: ['distribution', 'function', 'restore'] },
-  detach: { bool: ['prepare', 'no-wait'], value: ['distribution', 'function', 'restore'] },
-  doctor: { bool: ['preflight', 'fix'], value: ['distribution', 'live', 'samples'] },
-  simulate: { bool: [], value: ['cookie', 'pin', 'ip', 'ua', 'secret'] },
+  rollback: { bool: ['force'], value: ['reason'] },
+  finish: { bool: ['force'], value: ['reason'] },
+  history: { bool: [], value: ['limit'] },
 }
 
 /** 값을 받지 않는 옵션 전체. 인자를 나눌 때 뒤의 값을 가져가지 않게 하는 데 쓴다 */

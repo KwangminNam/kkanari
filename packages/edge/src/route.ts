@@ -17,10 +17,12 @@ import type {
   RouteResult,
 } from './types.js'
 
-/** 2: KVS에 켜진 대상(g)·고정 대상(f), 함수 옵션에 segments */
-export const PROTO = 2
-/** KVS 읽기에 실패했을 때 쓰는 폴더. promote 때마다 stable 릴리스를 복사해 둔다 */
-export const STABLE_MIRROR = '_stable'
+/** 3: 버킷 루트가 기본이고 카나리만 도구 폴더에서 나간다. KVS 값 v2(만료 시각, 앱 이름, 쓰기 번호) */
+export const PROTO = 3
+/** 루트(사내 배포)에 고정했을 때 고정 쿠키에 넣는 값 */
+export const ROOT_PIN = 'root'
+/** "연 버전이 지금은 없다"는 표시. 고정 쿠키에 60초 동안 넣고, 앱 안 패널이 읽고 지운다 */
+export const MISSING_PIN = '-'
 export const PIN_QUERY = '__canary'
 /** weight 1% = 버킷 100칸 */
 export const BUCKETS = 10000
@@ -34,7 +36,7 @@ export function isSegmentName(v: unknown): v is string {
 }
 
 /** `?__canary=` 값으로 따로 쓰는 단어. 릴리스 ID로 쓸 수 없다 */
-export const RESERVED_IDS = ['off', 'canary', 'stable']
+export const RESERVED_IDS = ['off', 'canary', 'stable', 'root']
 
 export function isReleaseId(v: unknown): v is string {
   return typeof v === 'string' && ID_RE.test(v) && RESERVED_IDS.indexOf(v) < 0
@@ -47,8 +49,9 @@ export function isVisitorId(v: unknown): v is string {
 // ───────────────────────── KVS 값 ─────────────────────────
 
 /**
- * KVS 값(JSON) → ChannelState. 형식이 틀리면 null을 돌려주고, 호출자는 stable 미러로 간다.
- * weight가 이상하면 0으로 본다 (모르면 stable).
+ * KVS 값(JSON) → ChannelState. 읽을 수 없으면 null이고, 호출자는 모든 요청을 루트로 그대로 보낸다.
+ * 형식 버전이 다르거나 만료 칸(e)이 없으면 값 전체를 버린다. 반쯤 읽고 카나리를 내보내는 것보다 안 내보내는 쪽이 안전하다.
+ * weight가 이상하면 0으로 본다.
  */
 export function parseState(raw: unknown): ChannelState | null {
   if (typeof raw === 'string') {
@@ -60,10 +63,10 @@ export function parseState(raw: unknown): ChannelState | null {
   }
   if (!raw || typeof raw !== 'object') return null
   var r = raw as Record<string, unknown>
-  // 형식 버전(v)이 1보다 크면 이 함수보다 새 형식이라 뜻을 잘못 읽을 수 있다. 읽지 않고 stable 미러로 간다
-  if (typeof r.v === 'number' && r.v > 1) return null
-  if (!isReleaseId(r.s)) return null
-  var canary = isReleaseId(r.c) && r.c !== r.s ? r.c : null
+  if (r.v !== 2) return null
+  if (r.e !== null && !(typeof r.e === 'number' && r.e > 0)) return null
+  if (r.c !== null && !isReleaseId(r.c)) return null
+  var canary = r.c as string | null
   var w = typeof r.w === 'number' && r.w >= 0 && r.w <= BUCKETS ? Math.floor(r.w) : 0
   var previews: string[] = []
   if (Array.isArray(r.p)) {
@@ -87,28 +90,32 @@ export function parseState(raw: unknown): ChannelState | null {
     }
   }
   return {
-    stable: r.s,
     canary: canary,
     weight: canary ? w / 100 : 0,
-    salt: typeof r.x === 'string' && r.x ? r.x : r.s,
+    salt: typeof r.x === 'string' ? r.x : '',
     previews: previews,
     segments: segments,
     fixed: fixed,
+    expires: r.e as number | null,
+    app: typeof r.a === 'string' ? r.a : '',
+    rev: typeof r.r === 'number' ? r.r : 0,
   }
 }
 
 export function serializeState(state: ChannelState): string {
   var out: Record<string, unknown> = {
-    v: 1,
-    s: state.stable,
+    v: 2,
     c: state.canary,
     w: state.canary ? Math.round(state.weight * 100) : 0,
     x: state.salt,
     p: state.previews,
+    e: state.expires,
   }
-  // 대상 지정을 쓰지 않으면 값 모양이 예전과 같다 (KVS 값 한도 1KB도 아낀다)
+  // 대상 지정을 쓰지 않으면 칸을 뺀다 (KVS 값 한도 1KB)
   if (state.segments && state.segments.length) out.g = state.segments
   if (state.fixed && Object.keys(state.fixed).length) out.f = state.fixed
+  out.a = state.app
+  out.r = state.rev
   return JSON.stringify(out)
 }
 
@@ -295,59 +302,46 @@ function compiled(opts: EdgeOptions): Compiled {
   return o._c
 }
 
-/** 주소를 '/'로 나눈 조각 수 상한. 실패 지점(400)의 1/4 아래로 둔다 */
+/** 도구 폴더로 들어오는 주소를 풀 때의 조각 수 상한. 많으면 반복만으로 CloudFront 실행량 한도를 넘는다 (실측: 200은 통과, 400은 503) */
 export var MAX_URI_PARTS = 80
 
 /**
- * 겹친 슬래시를 정리하고, 상위 폴더로 빠져나가려는 주소는 null(거절)을 돌려준다.
- * 인코딩은 풀지 않는다(S3 키와 그대로 대응해야 하므로). 인코딩된 슬래시·역슬래시·점 구간만 막는다.
+ * 주소가 도구 폴더(`/<prefix>/…`)를 가리키는지 본다.
+ * - false: 폴더 밖. 주소를 **그대로** 통과시킨다. 붙이기 전과 같아야 하므로 인코딩이나 깊이를 이유로 거절하지 않는다
+ * - string: 폴더 안. 적힌 그대로의 주소다
+ * - null: 인코딩이나 `.`·`..`·겹친 슬래시로 돌아서 들어오려는 주소. 거절한다.
+ *   S3는 키를 디코딩해 찾으므로 `index%2Ehtml`도 index.html을 돌려준다 (실측)
  */
-export function normalizeUri(uri: string): string | null {
-  if (typeof uri !== 'string' || uri.charAt(0) !== '/') return null
-  if (uri.indexOf('\\') >= 0) return null
-  var lower = uri.toLowerCase()
-  if (lower.indexOf('%2f') >= 0 || lower.indexOf('%5c') >= 0 || lower.indexOf('%00') >= 0) return null
-  var segs = uri.split('/')
-  // 구간이 많으면 아래 반복만으로 CloudFront 실행량 한도를 넘어 503이 난다 (실측: 200은 통과, 400은 실패).
-  // 누구나 5xx를 만들 수 있으면 오류율 지표가 흔들리므로 먼저 400으로 거절한다
+export function toolPath(uri: string, prefix: string): string | null | false {
+  var plain = uri
+  if (uri.indexOf('%') >= 0) {
+    try {
+      plain = decodeURIComponent(uri)
+    } catch (e) {
+      // 풀 수 없는 주소는 S3에서도 도구 파일의 키가 될 수 없다
+      return false
+    }
+  }
+  if (plain.indexOf(prefix) < 0) return false
+  var segs = plain.split('/')
   if (segs.length > MAX_URI_PARTS) return null
   var out: string[] = []
   for (var i = 1; i < segs.length; i++) {
     var seg = segs[i] as string
-    if (seg === '') continue
-    if (seg === '.' || seg === '..') return null
-    // 인코딩된 점 구간(%2e, .%2E, %2e%2e)은 6글자 이하다. 구간마다 정규식을 돌리면
-    // 깊은 주소(100단계 안팎)에서 CloudFront 실행량 한도를 넘어 503이 난다 (실측)
-    if (seg.length <= 6 && seg.indexOf('%') >= 0) {
-      var plain = seg.toLowerCase().split('%2e').join('.')
-      if (plain === '.' || plain === '..') return null
-    }
-    out.push(seg)
+    if (seg === '..') out.pop()
+    else if (seg !== '' && seg !== '.') out.push(seg)
   }
-  var res = '/' + out.join('/')
-  if (out.length && uri.charAt(uri.length - 1) === '/') res += '/'
-  return res
+  if (out[0] !== prefix) return false
+  var canon = '/' + out.join('/')
+  return uri === canon || uri === canon + '/' ? uri : null
 }
 
 function lastSegment(uri: string): string {
   return uri.slice(uri.lastIndexOf('/') + 1)
 }
 
-/** 정규화된 주소 → 릴리스 폴더 안의 객체 주소 */
-export function rewriteUri(uri: string, release: string, opts: EdgeOptions): string {
-  var base = '/' + opts.prefix + '/' + release
-  var isFile = lastSegment(uri).indexOf('.') >= 0 && !matchAny(opts.pagePatterns || [], uri)
-  if (isFile) return base + uri
-  if (opts.routing === 'spa') return base + '/index.html'
-  var p = uri
-  while (p.length > 1 && p.charAt(p.length - 1) === '/') p = p.slice(0, -1)
-  if (p === '/') return base + '/index.html'
-  return base + p + (opts.trailingSlash ? '/index.html' : '.html')
-}
-
-function isAllowedPin(id: string | undefined, state: ChannelState): id is string {
-  if (!isReleaseId(id)) return false
-  return id === state.stable || id === state.canary || state.previews.indexOf(id) >= 0
+function endsWith(s: string, tail: string): boolean {
+  return s.length >= tail.length && s.lastIndexOf(tail) === s.length - tail.length
 }
 
 /** 요청이 대상에 드는지. 조건 중 하나라도 맞으면 든다. addr는 요청마다 한 번만 계산해 넘긴다 */
@@ -378,11 +372,33 @@ function isStableUserAgent(userAgent: string, opts: EdgeOptions): boolean {
   return false
 }
 
+/** `/<prefix>/_canary/now`의 본문. 화면(ui)과 스케줄러가 KVS API 대신 읽는다. salt·미리 보기·앱 이름은 넣지 않는다 */
+export function statusBody(state: ChannelState | null, opts: EdgeOptions): string {
+  if (!state) return 'null'
+  return JSON.stringify({
+    c: state.canary,
+    w: Math.round(state.weight * 100),
+    e: state.expires,
+    g: state.segments,
+    f: state.fixed,
+    h: opts.id,
+  })
+}
+
 // ───────────────────────── viewer-request ─────────────────────────
 
+function pass(active: boolean, root: boolean, pinned: boolean): RouteResult {
+  return { kind: 'pass', active: active, root: root, pinned: pinned }
+}
+
 /**
- * 요청 → 어느 릴리스의 어느 주소.
- * `state`가 null이면(KVS 읽기 실패, 값 없음, 형식 오류) stable 미러 폴더로 보낸다.
+ * 요청 → 그대로 둘지, 어느 릴리스의 화면으로 보낼지.
+ *
+ * 기본은 버킷 루트(사내 배포)다. **카나리가 없으면 주소·쿠키·헤더를 바꾸지 않는다.**
+ * 카나리로 정해진 **화면 요청만** `/<prefix>/<id>/index.html`로 바꾼다. 파일 요청은 주소에 적힌 그대로 둔다.
+ * 카나리 빌드의 자산 주소는 `/<prefix>/<id>/assets/…`라서 그대로 나가고,
+ * 카나리 전에 열어 둔 탭의 `/assets/…` 요청은 계속 루트에서 나간다.
+ * `state`가 null이면(KVS 읽기 실패, 값 없음, 형식 오류) 모두 루트로 간다.
  */
 export function route(
   input: RouteInput,
@@ -390,69 +406,70 @@ export function route(
   opts: EdgeOptions,
   deps: EdgeDeps,
 ): RouteResult {
-  var uri = normalizeUri(input.uri)
-  if (uri === null) return { kind: 'deny', status: 400 }
+  var uri = input.uri
 
-  // 검사는 인코딩을 푼 주소로 한다. S3는 키를 디코딩해 찾으므로 `index%2Ehtml`도 index.html을 돌려준다 (실측)
-  var plain: string
-  try {
-    plain = decodeURIComponent(uri)
-  } catch (e) {
-    return { kind: 'deny', status: 400 }
-  }
-
-  var base = '/' + opts.prefix
-  if (plain === base || plain.indexOf(base + '/') === 0) {
-    // 진행 상태 파일은 밖에서 볼 수 없다
-    if (plain.indexOf(base + '/_canary') === 0) return { kind: 'deny', status: 403 }
-    // 릴리스 폴더 직접 요청은 자산만 통과시킨다.
-    // HTML을 직접 열 수 있으면 보관 중인 옛 버전을 누구나 띄울 수 있다(강제 지정 허용 목록을 우회).
-    var last = lastSegment(plain)
-    if (plain === base || last === '' || last === '_release.json' || /\.html?$/i.test(last)) {
+  // 1. 도구 폴더
+  var tool = toolPath(uri, opts.prefix)
+  if (tool === null) return { kind: 'deny', status: 400 }
+  if (tool !== false) {
+    var rest = tool.slice(opts.prefix.length + 1)
+    if (rest === '/_canary/now' && opts.now) return { kind: 'status', body: statusBody(state, opts) }
+    // 진행 기록은 밖에서 볼 수 없다
+    if (rest.indexOf('/_canary') === 0) return { kind: 'deny', status: 403 }
+    // 자산만 통과시킨다. HTML을 직접 열 수 있으면 보관 중인 옛 버전을 누구나 띄울 수 있다(강제 지정 허용 목록을 우회)
+    var last = lastSegment(tool).toLowerCase()
+    if (last === '' || rest === '' || last === '_release.json' || endsWith(last, '.html') || endsWith(last, '.htm')) {
       return { kind: 'deny', status: 404 }
     }
-    return { kind: 'pass', uri: uri }
+    return pass(false, false, false)
   }
 
-  if (!state) {
-    return {
-      kind: 'rewrite',
-      uri: rewriteUri(uri, STABLE_MIRROR, opts),
-      release: STABLE_MIRROR,
-      channel: 'fallback',
-      pinned: false,
-      bucket: null,
-      segment: null,
-    }
-  }
+  // 2. 상태를 모르면 루트
+  if (!state) return pass(false, false, false)
 
+  // 3. 만료된 카나리는 없는 것으로 본다. 자동 진행이 죽어 연장이 끊기면 여기서 저절로 꺼진다
+  var canary = state.canary
+  if (canary && state.expires !== null && input.now >= state.expires) canary = null
+  var previews = state.previews
+  var allowed = function (id: string | undefined): id is string {
+    return isReleaseId(id) && (id === canary || previews.indexOf(id) >= 0)
+  }
+  // 돌려보낼 주소. 앞의 겹친 슬래시를 하나로 줄인다
+  var back = uri
+  while (back.charAt(1) === '/') back = back.slice(1)
+
+  // 4. 강제 지정
   var q = input.pinQuery
-  if (q === 'off') return { kind: 'redirect', pin: 'clear', uri: uri }
-  // 이름 대신 역할로 고정한다. 앱 안 패널처럼 지금 canary의 ID를 모르는 쪽이 쓴다.
-  // 쿠키에는 그 순간의 릴리스 ID가 들어가므로, 그 릴리스가 물러나면 고정도 저절로 풀린다
-  if (q === 'canary' || q === 'stable') {
-    var target = q === 'canary' ? state.canary : state.stable
-    return target ? { kind: 'redirect', pin: target, uri: uri } : { kind: 'redirect', pin: 'clear', uri: uri }
+  if (q !== undefined) {
+    if (q === 'off') return { kind: 'redirect', pin: 'clear', uri: back }
+    if (q === 'stable') return { kind: 'redirect', pin: ROOT_PIN, uri: back }
+    var target = q === 'canary' ? canary : allowed(q) ? q : null
+    return { kind: 'redirect', pin: target || 'missing', uri: back }
   }
-  if (isAllowedPin(q, state)) return { kind: 'redirect', pin: q, uri: uri }
 
-  var release = state.stable
-  var channel: Channel = 'stable'
+  // 5. 파일과 항상 루트인 경로는 주소 그대로
+  var isFile = lastSegment(uri).indexOf('.') >= 0 && !matchAny(opts.pagePatterns || [], uri)
+  if (isFile || matchAny(opts.alwaysStable || [], uri)) return pass(!!canary, false, false)
+
+  // 6. 화면: 개인 고정 → 고정 대상 → 봇 → 켜진 대상 → 비율
+  var pin = input.cookies[opts.cookie + '_pin']
+  if (pin === ROOT_PIN) return pass(!!canary, !!canary, !!canary)
+  var release: string | null = null
+  var channel: Channel = 'canary'
   var pinned = false
   var bucket: number | null = null
   var segment: string | null = null
-  // IP는 대상이 있을 때만 해석한다
   var addr: number | undefined
 
-  var pin = input.cookies[opts.cookie + '_pin']
-  if (isAllowedPin(pin, state)) {
-    // 1. 개인 고정이 가장 우선
+  if (allowed(pin)) {
     release = pin
     pinned = true
-    channel = pin === state.stable ? 'stable' : pin === state.canary ? 'canary' : 'preview'
+    if (pin !== canary) channel = 'preview'
+  } else if (isReleaseId(pin)) {
+    // 고정해 둔 버전이 끝났다. 말없이 루트를 주지 않고 표시를 남긴다 (고정 쿠키가 있는 사람에게만)
+    return { kind: 'redirect', pin: 'missing', uri: back }
   } else {
-    // 2. 고정 대상: 카나리와 상관없이 항상 그 릴리스
-    var fixedMap = state.fixed || {}
+    var fixedMap = state.fixed
     var fixedNames = Object.keys(fixedMap)
     for (var i = 0; i < fixedNames.length; i++) {
       var fname = fixedNames[i] as string
@@ -460,44 +477,40 @@ export function route(
       if (inSegment(fname, input, addr, opts)) {
         release = fixedMap[fname] as string
         segment = fname
-        channel = release === state.stable ? 'stable' : release === state.canary ? 'canary' : 'fixed'
+        if (release !== canary) channel = 'fixed'
         break
       }
     }
-    if (segment === null && state.canary) {
-      // 3. 항상 stable인 경로·봇은 대상이어도 stable
-      if (!matchAny(opts.alwaysStable || [], uri) && !isStableUserAgent(input.userAgent, opts)) {
-        // 4. 켜진 대상은 비율과 상관없이 canary
-        var active = state.segments || []
-        for (var s = 0; s < active.length; s++) {
-          var sname = active[s] as string
-          if (addr === undefined) addr = visitorV4(input.ip)
-          if (inSegment(sname, input, addr, opts)) {
-            release = state.canary
-            channel = 'canary'
-            segment = sname
-            break
-          }
+    if (release === null) {
+      if (!canary) return pass(false, false, false)
+      if (isStableUserAgent(input.userAgent, opts)) return pass(true, true, false)
+      var active = state.segments
+      for (var s = 0; s < active.length; s++) {
+        var sname = active[s] as string
+        if (addr === undefined) addr = visitorV4(input.ip)
+        if (inSegment(sname, input, addr, opts)) {
+          release = canary
+          segment = sname
+          break
         }
-        // 5. 버킷
-        if (segment === null && state.weight > 0) {
+      }
+      if (release === null) {
+        if (state.weight > 0) {
           var cookie = input.cookies[opts.cookie]
           var vid = isVisitorId(cookie)
             ? cookie
             : deriveVisitorId(input.ip, input.userAgent, input.acceptLanguage, opts, deps)
           bucket = bucketOf(vid, state.salt)
-          if (bucket < Math.round(state.weight * 100)) {
-            release = state.canary
-            channel = 'canary'
-          }
+          if (bucket < Math.round(state.weight * 100)) release = canary
         }
+        if (release === null) return pass(true, true, false)
       }
     }
   }
 
   return {
     kind: 'rewrite',
-    uri: rewriteUri(uri, release, opts),
+    uri: '/' + opts.prefix + '/' + release + '/index.html',
     release: release,
     channel: channel,
     pinned: pinned,
@@ -533,37 +546,38 @@ export function buildQuery(
 // ───────────────────────── viewer-response ─────────────────────────
 
 /**
- * 응답에 붙일 것을 정한다.
- *
- * viewer-response가 보는 요청이 "원본"인지 "viewer-request가 바꾼 것"인지 AWS 문서에 명시가 없다.
- * 그래서 어느 쪽이어도 맞게 동작하도록 한다.
- * - 주소가 릴리스 폴더 밖이거나(원본이 보임) 릴리스 헤더가 있으면(바뀐 것이 보임) "엣지가 주소를 바꾼 응답"이다.
- * - 방문자 쿠키 값은 viewer-request와 같은 식으로 **다시 계산**한다. 전달받지 않는다.
+ * 응답에 붙일 것을 정한다. KVS를 읽지 않고 viewer-request가 요청에 붙인 내부 헤더만 본다
+ * (요청자가 보낸 `x-canary-*`는 viewer-request가 먼저 지운다).
+ * 내부 헤더가 하나도 없으면 응답을 건드리지 않는다. 카나리가 없을 때는 붙이기 전과 같아야 한다.
+ * 방문자 쿠키 값은 viewer-request와 같은 식으로 **다시 계산**한다. 전달받지 않는다.
  */
 export function respond(input: ResponseInput, opts: EdgeOptions, deps: EdgeDeps): ResponseResult {
-  var base = '/' + opts.prefix + '/'
-  var rewritten = !!input.release || input.uri.indexOf(base) !== 0
   var out: ResponseResult = {
-    rewritten: rewritten,
+    touched: false,
     cookie: null,
     cacheControl: null,
-    release: input.release || null,
-    channel: input.channel || null,
+    release: null,
+    channel: null,
     pinned: input.pinned === '1',
     segment: input.segment && isSegmentName(input.segment) ? input.segment : null,
   }
-  if (!rewritten) return out
-
-  // 보이는 주소(/products, /favicon.ico)에는 버전이 없다.
-  // 브라우저가 오래 캐시하면 롤백·전환이 반영되지 않으므로 매번 엣지에 확인하게 한다.
-  out.cacheControl = 'no-cache'
-
+  if (input.release && input.channel) {
+    out.release = input.release
+    out.channel = input.channel
+    // 보이는 주소(/products)에는 버전이 없다. 브라우저가 오래 캐시하면 롤백이 반영되지 않으므로 매번 엣지에 확인하게 한다
+    out.cacheControl = 'no-cache'
+  } else if (input.root) {
+    out.release = ROOT_PIN
+    out.channel = 'stable'
+  } else if (!input.active) {
+    return out
+  }
+  out.touched = true
   if (!isVisitorId(input.cookies[opts.cookie])) {
     out.cookie = {
       name: opts.cookie,
       value: deriveVisitorId(input.ip, input.userAgent, input.acceptLanguage, opts, deps),
-      attributes:
-        'Path=/; Max-Age=' + opts.maxAgeDays * 86400 + '; Secure; HttpOnly; SameSite=Lax',
+      attributes: 'Path=/; Max-Age=' + opts.maxAgeDays * 86400 + '; Secure; HttpOnly; SameSite=Lax',
     }
   }
   return out
