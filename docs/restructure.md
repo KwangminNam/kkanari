@@ -41,7 +41,11 @@
 | `doctor`: KVS, 버킷(사내 배포·폴더 주인·정책), 배포(함수 연결·옵션·KVS 연결·오리진·캐시 키), 사이트(함수 응답·설정 확인값·브라우저 캐시·카나리 화면), 저장소(`sync --delete`), `--preflight`, `--fix`(첫 값만) | 완료. 실제 AWS에서 확인 |
 | `canary`가 올린 파일을 사이트 주소로 받아 **내용**까지 비교 (SPA 오류 응답이 200을 주는 경우) | 완료 |
 | 테스트용 가짜 사이트(`src/testing/site.ts`): 실제 엣지 함수의 판단을 그대로 돌린다 | 완료 |
-| 지표 공급자, `tick`·`watch`(planner, guard), 자동 롤백 | |
+| 지표 판정: 카나리와 나머지(전체 − 카나리) 비교, 나머지 표본이 모자라면 판정 보류, 이상한 값은 "읽지 못함" (4번, 17-3) | 완료 |
+| 지표 공급자(HTTP, CloudWatch, Sentry, Datadog RUM, custom): release 없이 부르면 전체. 요청마다 10초 제한 | 완료 (실제 Sentry·Datadog으로는 확인하지 못함) |
+| 일정과 기준을 시작할 때 KVS에 저장 (`pl`, `gd`) | |
+| `tick`: 만료 정리, 유효 시간 연장, 지표 판정, 자동 롤백, 단계 올리기, 승인 대기 | |
+| `approve`·`pause`·`resume`, `canary --watch` | |
 | 알림 | |
 | `ui` | |
 | `--plan`, 스케줄러 Lambda + Terraform | |

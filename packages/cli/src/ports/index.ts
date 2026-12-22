@@ -1,4 +1,5 @@
 import type { ChannelState } from '@kkanari/edge'
+import type { Stats } from '../core/guard.js'
 import type { RunRead, RunState } from '../core/run.js'
 
 /**
@@ -129,3 +130,13 @@ export interface SiteResponse {
 
 /** 방문자가 쓰는 주소로 요청한다. 리다이렉트는 따라가지 않는다 */
 export type SiteFetch = (url: string, headers?: Record<string, string>) => Promise<SiteResponse>
+
+/** 지표 도구. 읽지 못하면 던진다. 0을 돌려주는 것은 "표본이 없다"는 뜻이다 */
+export interface MetricProvider {
+  /**
+   * 구간 안의 표본 수와 오류 수.
+   * release를 주면 그 릴리스의 것만, **빼면 전체**(모든 릴리스와, 릴리스 ID를 보내지 않은 화면까지)다.
+   * 나머지는 전체에서 카나리를 빼서 구한다.
+   */
+  getStats(input: { release?: string; since: Date; until: Date }): Promise<Stats>
+}

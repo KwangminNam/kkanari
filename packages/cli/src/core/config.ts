@@ -144,7 +144,7 @@ export type MetricProviderConfig =
 
 /**
  * Datadog RUM. 앱에서 `datadogRum.init({ version: release })`로 릴리스 ID를 넘긴다.
- * 표본 = 세션 수, 오류 = 오류가 하나라도 난 세션 수, 오류 종류 = issueFacet별 그룹
+ * 표본 = 세션 수, 오류 = 오류가 하나라도 난 세션 수
  */
 export interface DatadogRumConfig {
   type: 'datadog-rum'
@@ -157,14 +157,13 @@ export interface DatadogRumConfig {
   appKeyEnv?: string
   /** 릴리스로 거르는 검색어. `{release}`가 릴리스 ID로 바뀐다. 기본값 'version:{release}' */
   versionQuery?: string
-  /** 오류 종류로 묶을 속성. 기본값 '@issue.id' */
-  issueFacet?: string
   /** 검색어에 덧붙일 조건. 예: 'env:production' */
   extraQuery?: string
 }
 
 /**
- * CloudWatch 지표. 릴리스 차원이 붙은 지표 두 개(표본, 오류)를 합산한다.
+ * CloudWatch 지표. 표본과 오류 지표를 합산한다. 앱이 같은 지표를 릴리스 차원이 붙은 것(카나리)과
+ * 붙지 않은 것(전체) 두 벌로 남겨야 한다. CloudWatch는 "이 차원을 뺀 나머지"를 조회할 수 없다.
  * CloudWatch RUM의 기본 지표에는 버전 차원이 없어서 직접 남긴 지표(PutMetricData, 로그 지표 필터 등)를 쓴다.
  */
 export interface CloudWatchMetricsConfig {
@@ -189,7 +188,8 @@ export interface CloudWatchMetricsConfig {
 
 /**
  * 직접 만든 HTTP 엔드포인트. 사내 로그·다른 도구를 연결할 때 쓴다.
- * GET <url>?release=<id>&since=<ISO>&until=<ISO> → { "samples": 1234, "errored": 5, "issueIds": ["a"] }
+ * GET <url>?release=<id>&since=<ISO>&until=<ISO> → { "samples": 1234, "errored": 5 }
+ * release 없이 부르면 전체(모든 릴리스와 릴리스 ID가 없는 화면)를 돌려줘야 한다
  */
 export interface HttpMetricsConfig {
   type: 'http'
@@ -546,7 +546,7 @@ export function validateConfig(raw: unknown): ValidateResult {
         }
       } else if (g.provider.type === 'datadog-rum') {
         const p = g.provider
-        known(p, 'guard.provider', ['type', 'applicationId', 'site', 'apiKeyEnv', 'appKeyEnv', 'versionQuery', 'issueFacet', 'extraQuery'])
+        known(p, 'guard.provider', ['type', 'applicationId', 'site', 'apiKeyEnv', 'appKeyEnv', 'versionQuery', 'extraQuery'])
         const opt = (k: string): string | undefined => (p[k] === undefined ? undefined : str(p[k], `guard.provider.${k}`))
         const versionQuery = opt('versionQuery')
         if (versionQuery !== undefined && !versionQuery.includes('{release}')) {
@@ -561,7 +561,6 @@ export function validateConfig(raw: unknown): ValidateResult {
           apiKeyEnv: opt('apiKeyEnv') ?? 'DD_API_KEY',
           appKeyEnv: opt('appKeyEnv') ?? 'DD_APP_KEY',
           versionQuery: versionQuery ?? 'version:{release}',
-          issueFacet: opt('issueFacet') ?? '@issue.id',
           ...(opt('extraQuery') ? { extraQuery: opt('extraQuery') as string } : {}),
         }
       } else if (g.provider.type === 'cloudwatch') {
