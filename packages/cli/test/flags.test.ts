@@ -57,7 +57,7 @@ describe('옵션 검사 (F)', () => {
   })
   it('F-08 실행되는 명령은 모두 옵션 목록이 있다 (새 명령을 넣고 목록을 빠뜨리면 검사 없이 실행된다)', () => {
     const src = readFileSync(fileURLToPath(new URL('../src/cli.ts', import.meta.url)), 'utf8')
-    const names = [...src.matchAll(/^ {6}case '([a-z]+)': \{/gm)].map((m) => m[1] as string)
+    const names = [...src.matchAll(/^ {6}case '([a-z]+)':/gm)].map((m) => m[1] as string)
     expect(names.sort()).toEqual(Object.keys(COMMAND_FLAGS).sort())
   })
   it('F-09 소스가 읽는 옵션은 모두 목록에 있다 (읽기만 하고 목록에 없으면 늘 거절된다)', () => {

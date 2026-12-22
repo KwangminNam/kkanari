@@ -48,3 +48,20 @@ export async function history(ctx: Ctx, limit = 30): Promise<CommandResult<Histo
     return { ok: false, exitCode: 1, message: `이력을 읽지 못했다: ${(e as Error).message}` }
   }
 }
+
+const expecting = (id?: string) => (id !== undefined ? { expect: id } : {})
+const why = (reason?: string) => (reason ? { reason } : {})
+
+/** 승인이 필요한 다음 단계로 올린다 */
+export function approve(ctx: Ctx, opts: { id?: string; to?: number; reason?: string } = {}): Promise<CommandResult<ActionResult>> {
+  return runAction(ctx, { type: 'approve', ...(opts.to !== undefined ? { to: opts.to } : {}), ...why(opts.reason) }, expecting(opts.id))
+}
+
+/** 자동으로 올리는 것을 멈춘다. 지금 비율은 그대로 나간다 */
+export function pause(ctx: Ctx, opts: { id?: string; reason?: string } = {}): Promise<CommandResult<ActionResult>> {
+  return runAction(ctx, { type: 'pause', ...why(opts.reason) }, expecting(opts.id))
+}
+
+export function resume(ctx: Ctx, opts: { id?: string; reason?: string } = {}): Promise<CommandResult<ActionResult>> {
+  return runAction(ctx, { type: 'resume', ...why(opts.reason) }, expecting(opts.id))
+}

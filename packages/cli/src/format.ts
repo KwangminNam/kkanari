@@ -55,11 +55,34 @@ export function nextCommands(s: Status): NextCommand[] {
       { command: `kkanari rollback ${s.canary}`, why: '꺼진 카나리의 값을 정리한다' },
     ]
   }
+  const flow: NextCommand[] = []
+  const following = s.plan && s.step !== null ? s.plan[s.step + 1] : undefined
+  if (s.phase === 'awaiting-approval' && following) flow.push({ command: `kkanari approve ${s.canary}`, why: `${following.weight}%로 올린다` })
+  else if (s.phase === 'paused') flow.push({ command: `kkanari resume ${s.canary}`, why: '자동 진행을 다시 시작한다' })
+  else if (s.plan && s.step !== null && following) flow.push({ command: `kkanari pause ${s.canary}`, why: '자동으로 올리는 것을 멈춘다' })
   return [
-    { command: `kkanari set <비율> ${s.canary}`, why: '비율을 바꾼다' },
+    ...flow,
+    { command: `kkanari set <비율> ${s.canary}`, why: s.plan && s.step !== null ? '비율을 직접 정한다. 일정은 더 따르지 않는다' : '비율을 바꾼다' },
     { command: `kkanari rollback ${s.canary}`, why: '문제가 있으면 끈다. 모두 사내 배포로 돌아간다' },
     { command: `kkanari finish ${s.canary}`, why: '사내 배포가 이 기능을 내보낸 뒤 카나리를 끝낸다' },
   ]
+}
+
+/** 일정의 어디에 있는지 한 줄. 진행 상태를 읽지 못했으면 null */
+export function progressLine(s: Status, nowSec: number): string | null {
+  if (s.phase === null) return null
+  if (!s.plan) return s.phase === 'paused' ? '멈춤 (일정 없음)' : '일정 없음. 비율은 직접 바꾼다'
+  const steps = s.plan.map((p) => `${p.weight}%`).join(' → ')
+  if (s.step === null) return `${s.phase === 'paused' ? '멈춤. ' : ''}비율을 직접 정해 일정(${steps})을 따르지 않는다. 다시 따르려면 pause 뒤 resume`
+  const following = s.plan[s.step + 1]
+  const at = `${s.step + 1}/${s.plan.length}단계 (${steps})`
+  if (s.phase === 'paused') return `멈춤. ${at}`
+  if (s.phase === 'awaiting-approval') return `${at}. ${following ? `${following.weight}%로 올리기 전에 승인을 기다린다` : '승인을 기다린다'}`
+  if (!following) return `${at}. 마지막 단계다`
+  const current = s.step >= 0 ? s.plan[s.step] : undefined
+  const left = (current ? current.pauseSec : 0) - (nowSec - (s.stepAt ?? nowSec))
+  const when = left > 0 ? `${span(left)} 뒤` : '다음 자동 진행 때'
+  return `${at}. ${when} ${following.weight}%${following.approval ? ' (승인 필요)' : ''}`
 }
 
 export function formatStatus(s: Status, nowSec: number): string {
@@ -77,6 +100,9 @@ export function formatStatus(s: Status, nowSec: number): string {
     if (s.startedAt !== null) lines.push(`시작     ${clock(s.startedAt)}  ${s.by ?? ''}  처음 ${s.initialWeight}%`)
     else if (s.run === 'newer') lines.push('진행     이 CLI보다 새 형식으로 적혀 있다. CLI를 올린다')
     else lines.push('진행     시작 정보를 읽을 수 없다. 롤백과 비율 변경은 된다')
+    const progress = progressLine(s, nowSec)
+    if (progress) lines.push(`진행     ${progress}`)
+    if (s.startedAt !== null) lines.push(`기준     ${s.guarded ? '지표가 나쁘면 자동으로 롤백한다 (자동 진행이 돌고 있을 때만)' : '롤백 기준 없음. 지표가 나빠져도 저절로 롤백되지 않는다'}`)
     if (s.expires === null) lines.push('유효     끝없음 (rollout.lease: false). 저절로 꺼지지 않는다')
     else if (s.live) lines.push(`유효     ${clock(s.expires)}까지 (${span(s.expires - nowSec)} 남음). 지나면 저절로 꺼진다. set을 하면 다시 늘어난다`)
     else lines.push(`유효     ${clock(s.expires)}에 끝났다`)
@@ -94,14 +120,28 @@ export function formatStatus(s: Status, nowSec: number): string {
   return lines.join('\n')
 }
 
-const ACTION_LABEL: Record<string, string> = { canary: '시작', set: '비율', rollback: '롤백', finish: '끝냄' }
+const ACTION_LABEL: Record<string, string> = {
+  canary: '시작',
+  set: '비율',
+  rollback: '롤백',
+  finish: '끝냄',
+  approve: '승인',
+  pause: '멈춤',
+  resume: '재개',
+  advance: '자동 올림',
+  'await-approval': '승인 대기',
+  'auto-rollback': '자동 롤백',
+  'auto-pause': '자동 멈춤',
+  expire: '만료',
+}
 
 export function formatHistory(rows: HistoryEntry[]): string {
   if (rows.length === 0) return '이력이 없다'
   return rows
     .map((r) => {
       const at = clock(Math.floor(new Date(r.at).getTime() / 1000))
-      const what = (ACTION_LABEL[r.action] ?? r.action).padEnd(4)
+      const label = ACTION_LABEL[r.action] ?? r.action
+      const what = label + ' '.repeat(Math.max(0, 5 - label.length) * 2)
       return `${at}  ${what}  ${r.release.padEnd(14)}  ${String(r.weight).padStart(6)}%  ${r.actor}${r.reason ? `  (${r.reason})` : ''}`
     })
     .join('\n')

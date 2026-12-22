@@ -25,6 +25,12 @@ export function buildStatus(ctx: Pick<Ctx, 'config' | 'clock'>, view: Pick<KvsVi
     startedAt: mine ? mine.startedAt : null,
     by: mine ? mine.by : null,
     initialWeight: mine ? mine.initialWeight : null,
+    salt: ch && ch.canary ? ch.salt : null,
+    phase: mine ? mine.phase : null,
+    step: mine ? mine.step : null,
+    stepAt: mine ? mine.stepAt : null,
+    plan: mine ? mine.plan : null,
+    guarded: !!mine && mine.guard !== null,
   }
 }
 

@@ -1,10 +1,12 @@
 import { createInterface } from 'node:readline/promises'
 import { createAwsContext } from './aws/context.js'
-import { finish, history, rollback, set, status } from './commands/basic.js'
+import { approve, finish, history, pause, resume, rollback, set, status } from './commands/basic.js'
 import { doctor, formatFindings } from './commands/doctor.js'
 import { canary } from './commands/canary.js'
 import type { CommandResult, Ctx, Status } from './commands/context.js'
-import type { ResolvedConfig } from './core/config.js'
+import { describeEvent, planDurationSec, tick, watch, type WatchResult } from './commands/tick.js'
+import { planOf } from './core/actions.js'
+import { parseDuration, type ResolvedConfig } from './core/config.js'
 import { BOOLEAN_FLAGS, checkFlags } from './flags.js'
 import { formatHistory, formatStatus, nextCommands, visitorsLine } from './format.js'
 import { ConfigLoadError, findConfigPath, loadConfig } from './load-config.js'
@@ -15,17 +17,25 @@ export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼�
 
 사용법: kkanari <명령> [옵션]
 
-  canary [--weight <n>] [--id <새 이름>] [--release <올라간 ID>] [--skip-build] [--replace]
+  canary [--weight <n>] [--id <새 이름>] [--release <올라간 ID>] [--skip-build] [--replace] [--watch]
                       빌드 → 올리기 → 일부 방문자에게 내보내기
                       --release는 이미 올라간 릴리스로 다시 시작한다 (빌드하지 않는다)
   status              지금 방문자가 무엇을 보는지
   set <비율> [id]     카나리 비율을 바꾼다. 유효 시간도 다시 늘어난다
+  approve [id] [--to <비율>]
+                      승인이 필요한 다음 단계로 올린다
+  pause [id] / resume [id]
+                      자동으로 올리는 것을 멈춘다 / 다시 시작한다
   rollback [id] [--reason <사유>] [--force]
                       카나리를 끈다. 모두 사내 배포로 돌아간다
   finish [id] [--force]
                       사내 배포가 이 기능을 내보낸 뒤 카나리를 끝낸다
   history [--limit <n>]
                       언제 누가 무엇을 했는지
+  watch [id] [--interval 1m] [--timeout 1h]
+                      카나리를 지켜보며 자동 진행을 돌린다: 단계 올리기, 지표가 나쁘면 롤백,
+                      유효 시간 연장. canary --watch는 시작하고 바로 지켜본다
+  tick                자동 진행을 한 번만 돌린다 (직접 만든 스케줄러에서 부를 때)
   doctor [--preflight] [--fix] [--distribution <배포 ID>]
                       설정·KVS·버킷·배포·사이트가 서로 맞는지 점검한다. 바꾸지 않는다
                       --preflight는 함수를 붙이기 전이나 뗀 뒤에 쓴다
@@ -37,10 +47,12 @@ export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼�
   --yes               확인 질문에 예라고 답한다
   --dry-run           바꾸지 않고 될 상태만 보여 준다
 
-id를 주면 그 카나리일 때만 한다. CI에서는 set과 finish에 id가 필요하다.
+id를 주면 그 카나리일 때만 한다. CI에서는 set·approve·pause·resume·finish에 id가 필요하다.
+--weight 없이 시작하면 설정의 rollout.steps를 따른다. 스스로 올라가려면 watch나 tick이 돌아야 한다.
 
 종료 코드  0 성공 · 1 오류(확인하지 못함 포함) · 2 입력 오류 · 3 지금 상태에서 할 수 없음 · 4 동시 수정 충돌
-           6 했지만 이력을 남기지 못했다 (CI에서만. 로컬에서는 경고만 한다)
+           5 지표가 나빠 자동으로 롤백됐다(또는 멈췄다) · 6 했지만 이력을 남기지 못했다 (CI에서만)
+           7 지켜보던 카나리가 다른 사람의 롤백·교체나 만료로 끝났다
 `
 
 /** 옛 구조의 명령. 무엇을 대신 쓰는지 알려 준다 */
@@ -50,7 +62,7 @@ const RENAMED: Record<string, string> = {
   revert: '평소 배포의 되돌리기는 사내 배포 방식으로 한다. 카나리를 끄는 것은 `kkanari rollback`이다',
 }
 /** 새 구조로 아직 옮기지 않은 명령 */
-const NOT_YET = ['approve', 'pause', 'resume', 'tick', 'watch', 'ui', 'segment', 'fix', 'unfix', 'preview', 'list', 'prune', 'init', 'link', 'attach', 'detach', 'notify', 'simulate']
+const NOT_YET = ['ui', 'segment', 'fix', 'unfix', 'preview', 'list', 'prune', 'init', 'link', 'attach', 'detach', 'notify', 'simulate']
 
 export function parseFlags(argv: string[]): { flags: Record<string, string | boolean | undefined>; positionals: string[] } {
   const flags: Record<string, string | boolean | undefined> = {}
@@ -137,8 +149,9 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
   let config: ResolvedConfig | undefined
   const createCtx = async (): Promise<Ctx> => {
     if (deps.createCtx) return deps.createCtx({ dryRun, log })
-    config = await loadConfig(findConfigPath(io.cwd, typeof flags.config === 'string' ? flags.config : undefined))
-    return createAwsContext(config, { log, dryRun })
+    const configPath = findConfigPath(io.cwd, typeof flags.config === 'string' ? flags.config : undefined)
+    config = await loadConfig(configPath)
+    return createAwsContext(config, { log, dryRun, configPath })
   }
   const number = (value: unknown, name: string): number | null => {
     const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN
@@ -165,6 +178,39 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
     lines.push(formatStatus(s, Math.floor(ctx.clock.now().getTime() / 1000)))
     io.stdout(lines.join('\n') + '\n')
     return code
+  }
+
+  const duration = (value: unknown, name: string, fallbackMs: number): number | null => {
+    if (value === undefined) return fallbackMs
+    const ms = typeof value === 'string' ? parseDuration(value) : null
+    if (ms !== null && ms > 0) return ms
+    fail(2, `${name}에는 '30s', '5m', '2h' 같은 시간이 필요하다`)
+    return null
+  }
+  /** 지켜보기를 돌리고 결과를 출력한다. 마지막 줄은 방문자가 무엇을 보는지다 */
+  const runWatch = async (c: Ctx, release: string, salt: string | undefined, intervalMs: number, timeoutMs: number): Promise<number> => {
+    if (!json) io.stderr(`카나리 ${release}를 지켜본다 (${Math.round(intervalMs / 1000)}초마다, 최대 ${Math.round(timeoutMs / 60_000)}분). Ctrl+C로 그만둬도 카나리는 그대로 나간다\n`)
+    const r: WatchResult = await watch(c, {
+      release,
+      ...(salt !== undefined ? { salt } : {}),
+      intervalMs,
+      timeoutMs,
+      onTick: (t) => {
+        if (json) return
+        for (const e of t.events) io.stderr(`${clockNow(c)}  ${describeEvent(e)}\n`)
+        if (t.error) io.stderr(`${clockNow(c)}  경고: ${t.error}\n`)
+        if (t.recordFailed) io.stderr(`${clockNow(c)}  경고: ${t.recordFailed}\n`)
+      },
+    })
+    const visitors = r.status ? visitorsLine(r.status) : `방문자: 확인하지 못했다. kkanari status로 다시 본다 (앱 ${c.config.app})`
+    if (json) io.stdout(JSON.stringify({ ok: r.exitCode === 0, outcome: r.outcome, exitCode: r.exitCode, detail: r.detail, ...(r.status ?? {}), visitors: r.status ? visitors : null }) + '\n')
+    else io.stdout(`${r.detail}\n${visitors}\n`)
+    return r.exitCode
+  }
+  // status의 시각과 같게 이 컴퓨터의 시간대로 적는다
+  const clockNow = (c: Ctx): string => {
+    const d = c.clock.now()
+    return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':')
   }
 
   let ctx: Ctx | undefined
@@ -218,7 +264,19 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
           if (n === null) return 2
           weight = n
         }
+        const watching = flags.watch === true
+        const intervalMs = duration(flags.interval, '--interval', 60_000)
+        const timeoutMs = duration(flags.timeout, '--timeout', 3_600_000)
+        if (intervalMs === null || timeoutMs === null) return 2
+        if (!watching && (flags.interval !== undefined || flags.timeout !== undefined)) return fail(2, '--interval과 --timeout은 --watch와 함께 쓴다')
         ctx = await createCtx()
+        if (watching && weight === undefined) {
+          // 지켜보는 시간보다 긴 일정은 끝까지 가지 못한다. 시작하기 전에 알린다
+          const needMs = planDurationSec(planOf(ctx.config)) * 1000
+          if (needMs > timeoutMs) {
+            return fail(2, `일정의 대기 시간을 모두 더하면 ${Math.ceil(needMs / 60_000)}분인데 지켜보는 시간은 ${Math.round(timeoutMs / 60_000)}분이다. 아무것도 시작하지 않았다.\n--timeout을 늘리거나, 긴 일정은 스케줄러에 맡긴다`)
+          }
+        }
         const r = await canary(ctx, {
           cwd: io.cwd,
           ...(weight !== undefined ? { weight } : {}),
@@ -227,12 +285,65 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
           skipBuild: flags['skip-build'] === true,
           replace: flags.replace === true,
         })
-        return finishMutation(
+        const code = finishMutation(
           ctx,
           r,
           (d) => `릴리스 ${d.release}  올림 ${d.uploaded} / 건너뜀 ${d.skipped}`,
           () => !dryRun,
         )
+        if (!watching || !r.ok || dryRun || (code !== 0 && code !== 6)) return code
+        const watched = await runWatch(ctx, r.data.release, r.data.status.salt ?? undefined, intervalMs, timeoutMs)
+        return watched !== 0 ? watched : code
+      }
+      case 'approve':
+      case 'pause':
+      case 'resume': {
+        if (rest.length > 1) return fail(2, `사용법: kkanari ${command} [id]${command === 'approve' ? ' [--to <비율>]' : ''}`)
+        if (ci && !rest[0]) return fail(2, `CI에서는 어느 카나리인지 적어야 한다: kkanari ${command} <id>`)
+        let to: number | undefined
+        if (command === 'approve' && flags.to !== undefined) {
+          const n = number(flags.to, '--to')
+          if (n === null) return 2
+          to = n
+        }
+        if (flags.reason === true) return fail(2, '--reason에는 사유가 필요하다')
+        const opts = { ...(rest[0] ? { id: rest[0] } : {}), ...(typeof flags.reason === 'string' ? { reason: flags.reason } : {}) }
+        ctx = await createCtx()
+        const r = command === 'approve' ? await approve(ctx, { ...opts, ...(to !== undefined ? { to } : {}) }) : command === 'pause' ? await pause(ctx, opts) : await resume(ctx, opts)
+        return finishMutation(ctx, r, () => null, (d) => !d.noop && command === 'approve')
+      }
+      case 'tick': {
+        if (rest.length) return fail(2, '사용법: kkanari tick')
+        ctx = await createCtx()
+        const t = await tick(ctx)
+        const visitors = t.status ? visitorsLine(t.status) : `방문자: 확인하지 못했다. kkanari status로 다시 본다 (앱 ${ctx.config.app})`
+        const failed = t.did === 'unknown' || t.did === 'rollback-failed'
+        if (json) {
+          io.stdout(JSON.stringify({ ok: !failed, did: t.did, events: t.events, ...(t.error ? { error: t.error } : {}), ...(t.status ?? {}), visitors: t.status ? visitors : null }) + '\n')
+        } else {
+          const lines = t.events.map(describeEvent)
+          if (t.error) lines.push(`오류: ${t.error}`)
+          if (t.recordFailed) lines.push(`경고: ${t.recordFailed}. 방문자에게는 반영됐다`)
+          if (t.did === 'changed') lines.push('쓰려는 사이에 상태가 바뀌어 이번에는 하지 않았다. 다음에 다시 본다')
+          if (dryRun && t.did !== 'nothing' && !failed) lines.push('--dry-run: 아무것도 바꾸지 않았다')
+          if (!lines.length) lines.push('할 일이 없다')
+          io.stdout([...lines, visitors].join('\n') + '\n')
+        }
+        return failed ? 1 : 0
+      }
+      case 'watch': {
+        if (rest.length > 1) return fail(2, '사용법: kkanari watch [id] [--interval 1m] [--timeout 1h]')
+        const intervalMs = duration(flags.interval, '--interval', 60_000)
+        const timeoutMs = duration(flags.timeout, '--timeout', 3_600_000)
+        if (intervalMs === null || timeoutMs === null) return 2
+        ctx = await createCtx()
+        const now = await status(ctx)
+        if (!now.ok) return fail(now.exitCode, now.message)
+        const s = now.data
+        if (s.kvs !== 'ok') return fail(1, 'KVS 값을 확인하지 못해 지켜볼 카나리를 정하지 못했다', visitorsLine(s))
+        if (!s.canary || !s.live) return fail(3, '지켜볼 카나리가 없다. 먼저 시작한다: kkanari canary --watch', visitorsLine(s))
+        if (rest[0] && rest[0] !== s.canary) return fail(3, `지금 나가는 것은 카나리 ${s.canary}다. ${rest[0]}가 아니다`, visitorsLine(s))
+        return runWatch(ctx, s.canary, s.salt ?? undefined, intervalMs, timeoutMs)
       }
       case 'set': {
         if (rest.length < 1 || rest.length > 2) return fail(2, '사용법: kkanari set <비율> [id]')

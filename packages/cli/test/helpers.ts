@@ -6,6 +6,7 @@ import { runCli, type CliIo } from '../src/cli.js'
 import type { Ctx } from '../src/commands/context.js'
 import { emptyChannel } from '../src/core/actions.js'
 import { validateConfig, type CanaryConfig, type ResolvedConfig } from '../src/core/config.js'
+import type { Stats } from '../src/core/guard.js'
 import type { RunState } from '../src/core/run.js'
 import { buildFunctionCode } from '@kkanari/edge'
 import { toEdgeOptions } from '../src/core/config.js'
@@ -75,6 +76,8 @@ export interface TestCtx extends Ctx {
   /** 실제 엣지 함수 코드를 돌리는 가짜 사이트 */
   site: FakeSite
   infra: MemoryInfra
+  /** 가짜 지표. 릴리스 ID별 값과 전체 값. 값이 Error면 그 조회가 실패한다 */
+  stats: { byRelease: Map<string, Stats | Error>; total: Stats | Error; calls: { release?: string; since: Date; until: Date }[]; down: Error | null }
 }
 
 export const DIST = 'E1TESTDIST'
@@ -121,7 +124,20 @@ export function makeCtx(opts: { config?: Partial<CanaryConfig>; channel?: Channe
   const clock = new FakeClock(T0)
   // 함수는 설정의 키를 본다. 테스트가 KVS에 다른 키로 값을 넣었으면 엣지도 읽지 못한다
   const site = new FakeSite(config, store, storage, clock)
+  const stats: TestCtx['stats'] = { byRelease: new Map(), total: { samples: 0, errored: 0 }, calls: [], down: null }
   return {
+    stats,
+    metrics: async () => {
+      if (stats.down) throw stats.down
+      return {
+        getStats: async (input) => {
+          stats.calls.push(input)
+          const v = input.release === undefined ? stats.total : (stats.byRelease.get(input.release) ?? { samples: 0, errored: 0 })
+          if (v instanceof Error) throw v
+          return v
+        },
+      }
+    },
     config,
     store,
     storage,

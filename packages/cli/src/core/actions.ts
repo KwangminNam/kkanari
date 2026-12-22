@@ -1,13 +1,18 @@
 import { isReleaseId, serializeState, type ChannelState } from '@kkanari/edge'
 import type { HistoryEntry, KvsView, RootInfo } from '../ports/index.js'
 import { isValidWeight, type ResolvedConfig } from './config.js'
-import { serializeRun, type RunRead, type RunState } from './run.js'
+import type { GuardSpec } from './guard.js'
+import { serializeRun, type PlanStep, type RunRead, type RunState } from './run.js'
 
 /** 사람이 친 명령 */
 export type Action =
   /** 카나리를 시작한다. root는 지금 버킷 루트의 index.html (finish가 그 뒤 사내 배포가 있었는지 본다) */
   | { type: 'canary'; release: string; weight?: number; replace?: boolean; root: RootInfo | null }
   | { type: 'set'; weight: number }
+  /** 승인이 필요한 다음 단계로 올린다. to는 올릴 비율(%). 대기 시간이 남았으면 to가 있어야 한다 */
+  | { type: 'approve'; to?: number; reason?: string }
+  | { type: 'pause'; reason?: string }
+  | { type: 'resume'; reason?: string }
   /** force: 다른 앱의 카나리이거나 값을 읽을 수 없어도 끈다 */
   | { type: 'rollback'; reason: string; force?: boolean }
   /** 사내 배포가 이 기능을 내보낸 뒤 카나리를 끝낸다. root는 지금의 루트 index.html */
@@ -58,6 +63,34 @@ export function emptyChannel(app: string, rev: number, keep?: ChannelState | nul
     app,
     rev,
   }
+}
+
+/** 시작할 때 KVS에 저장할 롤백 기준. 지표 주소와 토큰 변수 이름은 넣지 않는다 */
+export function guardSpecOf(config: ResolvedConfig): GuardSpec | null {
+  const g = config.guard
+  return g ? { rules: g.rules, minSamples: g.minSamples, windowMs: g.windowMs, confidence: g.confidence, onFail: g.onFail } : null
+}
+
+/** 설정의 단계를 저장하는 모양으로 */
+export function planOf(config: ResolvedConfig): PlanStep[] | null {
+  const steps = config.rollout.steps
+  return steps.length ? steps.map((s) => ({ weight: s.weight, pauseSec: Math.round(s.pauseMs / 1000), approval: s.approval, segments: s.segments })) : null
+}
+
+/** 일정 없이 시작한 카나리의 일정 이름 자리에 적는 값. 설정의 `rollout.steps`를 가리킨다 */
+export const DEFAULT_PLAN = 'default'
+
+/**
+ * `resume`이 돌아갈 단계. 비율이 지금 이하이고 그 단계의 대상이 모두 켜져 있는 가장 높은 단계다.
+ * 지금 비율보다 낮은 단계로 내려가지 않고, 승인을 건너뛰지도 않는다. 맞는 단계가 없으면 -1
+ */
+export function resumeStep(plan: PlanStep[], channel: ChannelState): number {
+  let found = -1
+  for (let i = 0; i < plan.length; i++) {
+    const step = plan[i] as PlanStep
+    if (step.weight <= channel.weight && step.segments.every((name) => channel.segments.includes(name))) found = i
+  }
+  return found
 }
 
 /** 진행 상태가 이 카나리의 것인지 */
@@ -159,7 +192,13 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
       if (live && live !== action.release && !action.replace) {
         return conflict(`카나리 ${live}가 진행 중이다 (${channel.weight}%). 먼저 끝내거나(rollback, finish) --replace로 교체한다`)
       }
-      const weight = action.weight ?? config.rollout.steps[0]?.weight ?? config.rollout.initialWeight
+      // --weight를 주면 수동이다(일정을 따르지 않는다). 안 주면 설정의 단계를 저장해 두고 그것을 따른다.
+      // 도중에 설정 파일이 바뀌어도 나가고 있는 카나리의 일정과 기준은 바뀌지 않는다
+      const plan = action.weight === undefined ? planOf(config) : null
+      const first = plan ? (plan[0] as PlanStep) : null
+      // 첫 단계에 승인이 있으면 0%로 올려 두고 기다린다
+      const gated = first !== null && first.approval
+      const weight = action.weight ?? (first ? (gated ? 0 : first.weight) : config.rollout.initialWeight)
       // salt는 카나리마다 바뀐다. 같은 릴리스를 다시 시작해도 다른 방문자가 뽑힌다
       const salt = `${action.release}.${nowSec.toString(36)}`
       const next: ChannelState = {
@@ -167,7 +206,7 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
         weight,
         salt,
         previews: channel.previews.filter((p) => p !== action.release),
-        segments: [],
+        segments: first && !gated ? first.segments : [],
         fixed: channel.fixed,
         expires: lease === null ? null : nowSec + lease,
         app: channel.app,
@@ -176,13 +215,13 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
       const run: RunState = {
         canary: action.release,
         salt,
-        phase: 'progressing',
+        phase: gated ? 'awaiting-approval' : 'progressing',
         resumePhase: null,
-        step: null,
+        step: plan ? (gated ? -1 : 0) : null,
         stepAt: nowSec,
-        planName: null,
-        plan: null,
-        guard: null,
+        planName: plan ? DEFAULT_PLAN : null,
+        plan,
+        guard: guardSpecOf(config) as Record<string, unknown> | null,
         leaseSec: lease,
         startedAt: nowSec,
         by: ctx.actor,
@@ -194,7 +233,71 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
       if (channel.canary && channel.canary !== action.release) {
         notes.push(live ? `진행 중이던 카나리 ${channel.canary}를 교체했다` : `만료된 카나리 ${channel.canary}를 정리했다`)
       }
+      if (gated) notes.push(`첫 단계(${(first as PlanStep).weight}%)에 승인이 필요해 0%로 올려 두었다. 내보내려면: kkanari approve ${action.release}`)
       return done(next, run, { action: 'canary', release: action.release, weight }, notes)
+    }
+
+    case 'approve':
+    case 'pause':
+    case 'resume': {
+      if (action.type === 'approve' && action.to !== undefined && !isValidWeight(action.to)) return invalid('--to는 0~100 사이의 비율이어야 한다')
+      if (!channel.canary) return conflict('카나리가 없다. 먼저 시작한다: kkanari canary')
+      if (!live) return conflict(`카나리 ${channel.canary}는 유효 시간이 지나 꺼졌다. 방문자는 모두 사내 배포를 본다.\n정리하려면: kkanari rollback ${channel.canary}`)
+      const prev = runOf(view.run, channel)
+      if (!prev) return conflict(`카나리 ${channel.canary}의 진행 상태를 읽을 수 없다. 비율은 kkanari set으로 직접 바꾸고, 끄려면 kkanari rollback을 쓴다`)
+      const reason = action.reason ? { reason: action.reason } : {}
+      const renewed = { expires: lease === null ? null : nowSec + lease, rev }
+
+      if (action.type === 'pause') {
+        if (prev.phase === 'paused') return nothing(['이미 멈춰 있다. 바꾼 것이 없다'])
+        return done({ ...channel, ...renewed }, { ...prev, phase: 'paused', resumePhase: prev.phase, leaseSec: lease }, { action: 'pause', release: channel.canary, weight: channel.weight, ...reason }, [
+          '자동으로 올리는 것만 멈춘다. 지금 비율은 그대로 나가고, 지표가 나쁘면 자동 롤백은 계속된다',
+        ])
+      }
+
+      if (action.type === 'resume') {
+        if (prev.phase !== 'paused') return nothing(['멈춰 있지 않다. 바꾼 것이 없다'])
+        if (prev.step === null && prev.plan) {
+          // set으로 수동이 된 뒤다. 비율을 바꾸지 않고 맞는 단계를 찾아 거기서부터 다시 센다
+          const n = resumeStep(prev.plan, channel)
+          const following = prev.plan[n + 1]
+          const waitSec = n >= 0 ? (prev.plan[n] as PlanStep).pauseSec : (prev.plan[0] as PlanStep).pauseSec
+          const notes = [
+            following
+              ? `${channel.weight}%를 유지하고 ${Math.ceil(waitSec / 60)}분 뒤 ${following.weight}%로 ${following.approval ? '올리기 전에 승인을 기다린다' : '올린다'}`
+              : `${channel.weight}%를 유지한다. 일정의 마지막 단계를 지났다`,
+          ]
+          return done({ ...channel, ...renewed }, { ...prev, phase: 'progressing', resumePhase: null, step: n, stepAt: nowSec, leaseSec: lease }, { action: 'resume', release: channel.canary, weight: channel.weight, ...reason }, notes)
+        }
+        const back = prev.resumePhase ?? 'progressing'
+        return done({ ...channel, ...renewed }, { ...prev, phase: back, resumePhase: null, stepAt: back === 'progressing' ? nowSec : prev.stepAt, leaseSec: lease }, { action: 'resume', release: channel.canary, weight: channel.weight, ...reason }, [
+          back === 'awaiting-approval' ? '승인을 기다리는 상태로 돌아갔다' : prev.plan && prev.step !== null ? '이 단계의 대기 시간을 지금부터 다시 센다' : '일정 없이 수동으로 진행 중이다',
+        ])
+      }
+
+      // approve
+      if (prev.phase === 'paused') return conflict(`멈춰 있다. 먼저 다시 시작한다: kkanari resume ${channel.canary}`)
+      if (!prev.plan || prev.step === null) return conflict(`일정을 따르는 중이 아니다(비율을 직접 정했다). 비율은 kkanari set <비율> ${channel.canary}로 바꾼다`)
+      const target = prev.plan[prev.step + 1]
+      if (!target) return conflict('일정의 마지막 단계다. 승인할 것이 없다')
+      if (action.to !== undefined && action.to !== target.weight) {
+        return conflict(`다음 단계는 ${target.weight}%다. ${action.to}%가 아니다. 아무것도 바꾸지 않았다. 일정에 없는 비율은 kkanari set으로 바꾼다`)
+      }
+      if (prev.phase !== 'awaiting-approval') {
+        if (!target.approval) return conflict(`다음 단계(${target.weight}%)는 승인이 필요 없다. 대기 시간이 지나면 저절로 올라간다`)
+        const left = prev.step >= 0 ? (prev.plan[prev.step] as PlanStep).pauseSec - (nowSec - prev.stepAt) : 0
+        // 대기 시간이 남았는데 목표 없이 승인하면, 두 사람이 연달아 쳐서 두 단계가 올라갈 수 있다
+        if (left > 0 && action.to === undefined) {
+          return conflict(`이 단계의 대기 시간이 ${Math.ceil(left / 60)}분 남았다. 기다리지 않고 올리려면: kkanari approve ${channel.canary} --to ${target.weight}`)
+        }
+      }
+      const step = prev.step + 1
+      return done(
+        { ...channel, weight: target.weight, segments: target.segments, ...renewed },
+        { ...prev, phase: 'progressing', resumePhase: null, step, stepAt: nowSec, leaseSec: lease },
+        { action: 'approve', release: channel.canary, weight: target.weight, ...reason },
+        target.weight === 100 ? ['모든 방문자가 카나리를 보지만 사내 배포는 그대로다. 사내 배포로 내보낸 뒤 kkanari finish로 끝낸다'] : [],
+      )
     }
 
     case 'set': {

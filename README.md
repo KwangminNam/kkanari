@@ -15,6 +15,8 @@ kkanari canary --weight 5   # build → upload to /_kk/<id>/ → 5% of visitors 
 kkanari set 25              # change the ratio. No rebuild, no cache invalidation
 kkanari rollback            # turn it off. Everyone is back on your normal deploy
 kkanari finish              # after your normal deploy shipped the feature: end the canary
+kkanari watch               # step up on a schedule, roll back if the error rate is bad
+kkanari approve / pause / resume
 kkanari status              # what visitors see right now
 kkanari history             # who did what, and when
 kkanari doctor              # check config, KVS, bucket, distribution and site against each other
@@ -58,11 +60,12 @@ This branch has the smallest working loop of the new structure. Progress is trac
 - `rollback` reached every edge location we could see in about 51 seconds
 - a canary with a 5-minute limit stopped being served within one second of its expiry time, with no command run
 - `finish` was refused before the root deploy and accepted after it
+- a schedule of 5% → 25% → 50% (approval) → 100% advanced by itself under `canary --watch`, stopped for approval, and a bad error rate rolled the canary back on the next check (exit code 5)
 - with the KeyValueStore value corrupted, every visitor got the normal deploy; with it deleted, commands exited 1 without writing, and `terraform apply` restored it
 
-**Not on this branch yet** (being ported from `packages/cli/legacy/`): automatic progression and automatic rollback from metrics, alerts, the local control screen (`ui`), previews and visitor segments, the CloudFormation quick start, GitHub Actions workflows. The `main` branch still has the previous structure, where every deploy went through kkanari.
+**Not on this branch yet** (being ported from `packages/cli/legacy/`): alerts, the scheduler (Lambda) that runs automatic progression without a terminal open, the local control screen (`ui`), previews and visitor segments, the CloudFormation quick start, GitHub Actions workflows. The `main` branch still has the previous structure, where every deploy went through kkanari.
 
-276 local tests pass.
+380 local tests pass.
 
 ## Try it
 

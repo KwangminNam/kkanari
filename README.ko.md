@@ -13,6 +13,8 @@ kkanari canary --weight 5   # 빌드 → /_kk/<id>/에 올리기 → 방문자 5
 kkanari set 25              # 비율을 바꾼다. 다시 빌드하지 않고 캐시도 지우지 않는다
 kkanari rollback            # 끈다. 모두 사내 배포로 돌아간다
 kkanari finish              # 사내 배포가 이 기능을 내보낸 뒤 카나리를 끝낸다
+kkanari watch               # 일정대로 올리고, 오류율이 나쁘면 롤백한다
+kkanari approve / pause / resume
 kkanari status              # 지금 방문자가 무엇을 보는지
 kkanari history             # 언제 누가 무엇을 했는지
 kkanari doctor              # 설정·KVS·버킷·배포·사이트가 서로 맞는지 점검
@@ -56,11 +58,12 @@ kkanari doctor              # 설정·KVS·버킷·배포·사이트가 서로 �
 - `rollback`은 약 51초에 우리가 볼 수 있는 모든 엣지에 반영됐다
 - 유효 시간을 5분으로 둔 카나리는 명령 없이 만료 시각 1초 안에 나가지 않게 됐다
 - `finish`는 루트 배포 전에는 거절되고 뒤에는 됐다
+- 5% → 25% → 50%(승인) → 100% 일정이 `canary --watch`로 스스로 올라가다 승인에서 멈췄고, 오류율을 나쁘게 하자 다음 확인에서 롤백됐다(종료 코드 5)
 - KeyValueStore 값을 깨뜨리면 모든 방문자가 사내 배포를 받았다. 값을 지우면 명령이 쓰지 않고 1로 끝났고, `terraform apply`로 복구됐다
 
-**이 브랜치에 아직 없는 것** (`packages/cli/legacy/`에서 옮기는 중): 자동 진행과 지표로 하는 자동 롤백, 알림, 로컬 화면(`ui`), 미리 보기와 대상 지정, CloudFormation 빠른 시작, GitHub Actions. `main` 브랜치는 모든 배포를 kkanari로 하던 이전 구조다.
+**이 브랜치에 아직 없는 것** (`packages/cli/legacy/`에서 옮기는 중): 알림, 터미널 없이 자동 진행을 돌리는 스케줄러(Lambda), 로컬 화면(`ui`), 미리 보기와 대상 지정, CloudFormation 빠른 시작, GitHub Actions. `main` 브랜치는 모든 배포를 kkanari로 하던 이전 구조다.
 
-로컬 테스트 276개가 통과한다.
+로컬 테스트 380개가 통과한다.
 
 ## 써 보기
 

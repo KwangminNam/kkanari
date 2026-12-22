@@ -1,5 +1,6 @@
 import type { ResolvedConfig } from '../core/config.js'
-import type { ChannelStore, Clock, Logger, ReleaseStorage, SiteFetch } from '../ports/index.js'
+import type { PlanStep, Phase } from '../core/run.js'
+import type { ChannelStore, Clock, Logger, MetricProvider, ReleaseStorage, SiteFetch } from '../ports/index.js'
 import type { Infra } from '../ports/infra.js'
 
 export interface Ctx {
@@ -12,6 +13,8 @@ export interface Ctx {
   dryRun: boolean
   /** 공개 주소로 받아 볼 때 쓴다. 테스트에서 바꾼다 */
   fetch: SiteFetch
+  /** 지표 도구. 처음 쓸 때 만든다. 설정이나 환경변수가 없으면 던진다 */
+  metrics: () => Promise<MetricProvider>
   /** 배포·함수·버킷 정책을 읽는다. doctor만 쓴다 */
   infra: Infra
 }
@@ -48,4 +51,15 @@ export interface Status {
   startedAt: number | null
   by: string | null
   initialWeight: number | null
+  /** 이 카나리를 시작할 때 정한 값. 같은 릴리스를 다시 시작하면 달라진다 */
+  salt: string | null
+  /** 아래는 진행 상태를 읽었을 때만 */
+  phase: Phase | null
+  /** 일정의 단계 번호. 첫 단계 승인 대기는 -1, 수동이거나 일정이 없으면 null */
+  step: number | null
+  /** 지금 단계에 들어온 시각(초) */
+  stepAt: number | null
+  plan: PlanStep[] | null
+  /** 롤백 기준이 저장돼 있는지 */
+  guarded: boolean
 }
