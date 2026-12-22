@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { BOOLEAN_FLAGS, checkFlags } from './flags.js'
 import { dirname } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { createAwsContext, notifyChannels } from './aws/context.js'
@@ -71,12 +72,6 @@ const EXTRA: Record<string, ExtraCommand> = { init, link, attach, detach, doctor
 /** 지표 공급자가 필요한 명령 */
 const NEEDS_METRICS = new Set(['status', 'tick', 'watch', 'ui'])
 
-/** 값을 받지 않는 플래그. 여기 없는 `--이름`은 뒤의 인자를 값으로 가져간다 */
-const BOOLEAN_FLAGS = new Set([
-  'json', 'yes', 'dry-run', 'help', 'skip-build', 'replace', 'first', 'preview', 'watch', 'through-approval',
-  'print', 'with-distribution', 'force', 'prepare', 'preflight', 'fix', 'no-wait', 'test',
-])
-
 export function parseFlags(argv: string[]): { flags: Record<string, string | boolean | undefined>; positionals: string[] } {
   const flags: Record<string, string | boolean | undefined> = {}
   const positionals: string[] = []
@@ -112,6 +107,14 @@ async function main(argv: string[]): Promise<number> {
   if (!command || flags.help || command === 'help') {
     process.stdout.write(HELP)
     return command || flags.help ? 0 : 2
+  }
+
+  // 옵션 오타는 실행하기 전에 막는다. `--dryrun`을 무시하고 실제로 바꾸면 안 된다
+  const flagProblem = checkFlags(command, flags)
+  if (flagProblem) {
+    if (json) process.stdout.write(JSON.stringify({ ok: false, exitCode: 2, message: flagProblem }) + '\n')
+    else process.stderr.write(`오류: ${flagProblem}\n`)
+    return 2
   }
 
   const out = (text: string) => {

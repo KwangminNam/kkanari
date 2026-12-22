@@ -1003,6 +1003,16 @@ describe('doctor: 실측', () => {
     expect(level(judgeLive(tally({ channels: { stable: 200 } }), { weight: 0 }), 'live.ratio')).toBe('ok')
     expect(level(judgeLive(tally({ channels: { stable: 199, canary: 1 } }), { weight: 0 }), 'live.ratio')).toBe('fail')
   })
+  it('대상 지정으로 정해진 응답은 비율에서 뺀다 (사내 IP에서 재면 전부 canary라 실패로 나왔다, 실측)', () => {
+    const all = judgeLive(tally({ channels: {}, segmented: { internal: 200 } }), { weight: 0 })
+    expect(all.find((x) => x.id === 'live.segment')).toMatchObject({ level: 'warn' })
+    expect(all.find((x) => x.id === 'live.segment')?.message).toContain('internal')
+    expect(all.find((x) => x.id === 'live.ratio')).toBeUndefined()
+    expect(all.filter((x) => x.level === 'fail')).toEqual([])
+    const some = judgeLive(tally({ channels: { stable: 150, canary: 50 }, segmented: { qa: 20 } }), { weight: 25 })
+    expect(level(some, 'live.segment')).toBe('ok')
+    expect(level(some, 'live.ratio')).toBe('ok')
+  })
   it('채널 헤더가 하나도 없고 proto만 있으면 실측할 수 없다고 경고한다', () => {
     const f = judgeLive(tally({}), { weight: 25 })
     expect(f.find((x) => x.id === 'live.ratio')).toMatchObject({ level: 'warn' })

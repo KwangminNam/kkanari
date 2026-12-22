@@ -663,6 +663,8 @@ export interface LiveTally {
   foreignCdn: string[]
   /** 같은 쿠키로 다시 요청했을 때의 x-cache. 요청하지 못했으면 null */
   secondXCache: string | null
+  /** 대상 지정으로 정해진 응답 수 (대상 이름별). 비율 계산에서 뺀다 */
+  segmented?: Record<string, number>
 }
 
 function foreignCdnOf(res: LiveResponse): string[] {
@@ -706,7 +708,10 @@ export async function sampleLive(input: {
         if (res.status >= 400) tally.errorStatus++
         if (res.headers.get('x-canary-proto') !== null) tally.proto++
         const channel = res.headers.get('x-canary-channel')
-        if (channel) tally.channels[channel] = (tally.channels[channel] ?? 0) + 1
+        // 대상 지정(IP 등)으로 정해진 응답은 비율과 상관없다. 재는 컴퓨터가 사내 대상에 들면 전부 canary로 나온다
+        const segment = /canary-segment;desc="([^"]+)"/.exec(res.headers.get('server-timing') ?? '')?.[1]
+        if (segment) (tally.segmented ??= {})[segment] = (tally.segmented[segment] ?? 0) + 1
+        else if (channel) tally.channels[channel] = (tally.channels[channel] ?? 0) + 1
         if ((res.headers.get('content-type') ?? '').includes('text/html')) {
           tally.html++
           if (!/no-cache|no-store/i.test(res.headers.get('cache-control') ?? '')) tally.htmlCacheable++
@@ -757,6 +762,17 @@ export function judgeLive(tally: LiveTally, expected: { weight: number | null })
     const canary = tally.channels.canary ?? 0
     const fallback = tally.channels.fallback ?? 0
     const n = stable + canary
+    const segmented = Object.entries(tally.segmented ?? {})
+    const segmentedTotal = segmented.reduce((sum, [, c]) => sum + c, 0)
+    if (segmentedTotal) {
+      findings.push({
+        id: 'live.segment',
+        level: n === 0 ? 'warn' : 'ok',
+        message:
+          `응답 ${segmentedTotal}개는 대상 지정(${segmented.map(([name]) => name).join(', ')})으로 정해져 비율 계산에서 뺐다` +
+          (n === 0 ? '. 이 컴퓨터가 대상에 들어 비율을 잴 수 없다. 대상 밖의 네트워크에서 다시 잰다' : ''),
+      })
+    }
     if (fallback) {
       findings.push({
         id: 'live.fallback',
@@ -765,7 +781,9 @@ export function judgeLive(tally: LiveTally, expected: { weight: number | null })
         fix: '함수에 KVS가 묶여 있는지, 함수의 key 옵션이 설정과 같은지 `kkanari doctor`로 확인한다',
       })
     }
-    if (Object.keys(tally.channels).length === 0) {
+    if (segmentedTotal && n === 0 && !fallback) {
+      // 위 live.segment가 이유를 알렸다
+    } else if (Object.keys(tally.channels).length === 0) {
       findings.push({
         id: 'live.ratio',
         level: 'warn',
