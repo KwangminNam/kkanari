@@ -584,7 +584,7 @@ describe('watch: 내가 시작한 카나리의 결과로 끝난다 (18-9)', () =
   it('T-98 마지막 확인이 실패였으면 "진행 중"이라고 하지 않는다. unknown, 1 (H7)', async () => {
     const ctx = await started({ guard: false, steps: null })
     let n = 0
-    const r = await watch(ctx, { ...opts, timeoutMs: 5 * MIN, onTick: () => { if (++n === 3) ctx.store.down = new Error('timeout') } })
+    const r = await watch(ctx, { ...opts, timeoutMs: 5 * MIN, onTick: () => { if (++n === 3) { ctx.store.down = new Error('timeout'); ctx.site.down = new Error('timeout') } } })
     expect(r).toMatchObject({ outcome: 'unknown', exitCode: 1, status: null })
   })
   it('T-99 누가 finish로 끝내면 finished, 0', async () => {

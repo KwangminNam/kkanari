@@ -1,7 +1,9 @@
 import type { ChannelState } from '@kkanari/edge'
+import { emptyChannel } from '../core/actions.js'
+import { configId } from '../core/config.js'
 import { evaluate, type GuardSpec, type Verdict } from '../core/guard.js'
 import type { RunState } from '../core/run.js'
-import { planTick, tickTarget, type TickEvent, type TickPlan } from '../core/tick.js'
+import { RENEW_EVERY_SEC, planTick, tickTarget, type TickEvent, type TickPlan } from '../core/tick.js'
 import { ConflictError, type KvsView } from '../ports/index.js'
 import type { Ctx, Status } from './context.js'
 import { buildStatus } from './run.js'
@@ -21,6 +23,72 @@ export interface TickResult {
   error?: string
   /** 이력을 남기지 못했다. 방문자에게는 반영됐다 */
   recordFailed?: string
+  source: TickSource
+}
+
+export interface TickOptions {
+  /** 되풀이해 도는 프로세스가 들고 다니는 값. 주면 엣지로 먼저 보고 KVS API를 아낀다 */
+  cache?: TickCache
+  /**
+   * 아는 값이 없을 때도 엣지의 "카나리 없음"을 믿을지. 스케줄러는 true다.
+   * `watch`는 false다: 방금 시작한 카나리가 퍼지는 동안 엣지가 "없다"고 하면 바로 끝나 버린다
+   */
+  trustEmpty?: boolean
+}
+
+/**
+ * 지난번에 KVS API로 읽은(또는 쓴) 값. 같은 프로세스가 tick을 되풀이할 때(스케줄러의 Lambda, `watch`) 들고 다닌다.
+ * KVS API는 1,000번에 $1라서, 엣지의 상태 주소가 "그 뒤로 아무도 쓰지 않았다"고 하면 이 값을 그대로 쓴다.
+ */
+export interface TickCache {
+  view: KvsView | null
+  /** 마지막으로 KVS API로 읽은 시각(ms) */
+  apiAt: number
+}
+
+export const newTickCache = (): TickCache => ({ view: null, apiAt: 0 })
+
+/** 엣지의 답과 상관없이 이만큼에 한 번은 KVS API로 확인한다 */
+export const FORCE_API_MS = 3_600_000
+const PEEK_TIMEOUT_MS = 2_000
+
+/** KVS를 어디서 읽었나. edge는 "카나리가 없다"는 엣지의 답을 믿고 KVS API를 부르지 않은 것이다 */
+export type TickSource = 'kvs' | 'cache' | 'edge'
+
+type Peek = { use: 'api' } | { use: 'cache' } | { use: 'none'; rev: number }
+
+/**
+ * 엣지의 상태 주소(`/<prefix>/_canary/now`)를 먼저 본다. KVS API 대신이다.
+ * **확실할 때만** API를 건너뛴다: 200이고, JSON이고, 설정 확인값(h)이 내 것이고, 쓰기 번호(r)가 있을 때.
+ * 그 밖에는(꺼 둠, 403, HTML, null, 시간 초과) 모두 API로 읽는다.
+ */
+async function peek(ctx: Ctx, cache: TickCache): Promise<Peek> {
+  const { siteUrl, publicStatus, prefix } = ctx.config.provider
+  if (!siteUrl || !publicStatus) return { use: 'api' }
+  const nowMs = ctx.clock.now().getTime()
+  if (cache.view && nowMs - cache.apiAt >= FORCE_API_MS) return { use: 'api' }
+  let body: { c?: unknown; h?: unknown; r?: unknown } | null
+  try {
+    const res = await Promise.race([
+      ctx.fetch(`${siteUrl}/${prefix}/_canary/now`),
+      new Promise<null>((done) => {
+        const t = setTimeout(() => done(null), PEEK_TIMEOUT_MS)
+        if (typeof t === 'object' && 'unref' in t) t.unref()
+      }),
+    ])
+    if (!res || res.status !== 200) return { use: 'api' }
+    body = JSON.parse(res.body.toString('utf8')) as typeof body
+  } catch {
+    return { use: 'api' }
+  }
+  if (!body || typeof body !== 'object' || body.h !== configId(ctx.config) || typeof body.r !== 'number' || !Number.isInteger(body.r)) return { use: 'api' }
+  const known = cache.view && cache.view.channelState === 'ok' && cache.view.channel ? cache.view.channel.rev : null
+  if (known !== null) {
+    // 엣지의 번호가 내가 아는 것보다 크면 누가 썼다. 같거나 작으면(퍼지는 중) 내가 아는 값이 최신이다
+    return body.r > known ? { use: 'api' } : { use: 'cache' }
+  }
+  // 아는 값이 없다(막 시작한 프로세스). 카나리가 없다는 답만 믿고, 있다면 API로 읽는다
+  return body.c === null ? { use: 'none', rev: body.r } : { use: 'api' }
 }
 
 const WRITE_ATTEMPTS = 4
@@ -55,13 +123,39 @@ export async function measure(ctx: Ctx, release: string, run: RunState, guard: G
  * 판단한 것과 같은지 본다. 다르면 하지 않는다. 사람이 그새 바꿨으면 그 사람의 뜻이 우선이다.
  * 롤백만은 다시 판단해서 여전히 롤백이면 끝까지 한다.
  */
-export async function tick(ctx: Ctx): Promise<TickResult> {
+export async function tick(ctx: Ctx, opts: TickOptions = {}): Promise<TickResult> {
   const app = ctx.config.app
+  const cache = opts.cache
   let view: KvsView
-  try {
-    view = await ctx.store.read()
-  } catch (e) {
-    return { did: 'unknown', events: [], status: null, verdict: null, error: `KVS를 읽지 못했다: ${(e as Error).message}` }
+  let source: TickSource = 'kvs'
+  const failed = (e: unknown): TickResult => ({ did: 'unknown', events: [], status: null, verdict: null, error: `KVS를 읽지 못했다: ${(e as Error).message}`, source: 'kvs' })
+  const readApi = async (): Promise<KvsView> => {
+    const v = await ctx.store.read()
+    if (cache) {
+      cache.view = v
+      cache.apiAt = ctx.clock.now().getTime()
+    }
+    return v
+  }
+
+  const seen: Peek = cache ? await peek(ctx, cache) : { use: 'api' }
+  if (seen.use === 'none' && opts.trustEmpty) {
+    // 카나리가 없다. KVS API를 부르지 않는다
+    const empty = { channel: emptyChannel(app, seen.rev), channelState: 'ok' as const, run: { kind: 'empty', rev: seen.rev } as const }
+    return { did: 'nothing', events: [], status: buildStatus(ctx, empty), verdict: null, source: 'edge' }
+  }
+  if (seen.use === 'cache' && cache && cache.view) {
+    view = cache.view
+    source = 'cache'
+  } else {
+    try {
+      view = await readApi()
+    } catch (e) {
+      return failed(e)
+    }
+  }
+  const remember = (v: KvsView): void => {
+    if (cache) cache.view = v
   }
 
   const judge = async (v: KvsView): Promise<{ plan: TickPlan; verdict: Verdict | null }> => {
@@ -84,16 +178,17 @@ export async function tick(ctx: Ctx): Promise<TickResult> {
   // 진행 상태가 비었거나 다른 카나리의 것이면 두 키를 읽는 사이에 누가 쓴 것일 수 있다. 한 번 다시 읽는다
   if (plan.kind === 'idle' && plan.state === 'blocked' && view.run.kind !== 'newer') {
     try {
-      view = await ctx.store.read()
+      view = await readApi()
+      source = 'kvs'
       ;({ plan, verdict } = await judge(view))
     } catch (e) {
-      return { did: 'unknown', events: [], status: null, verdict: null, error: `KVS를 읽지 못했다: ${(e as Error).message}` }
+      return failed(e)
     }
   }
   if (plan.kind === 'idle') {
-    return { did: plan.state === 'unknown' ? 'unknown' : 'nothing', events: plan.events, status: buildStatus(ctx, view), verdict, ...(plan.state === 'unknown' ? { error: 'KVS에 값이 없거나 읽을 수 없다' } : {}) }
+    return { did: plan.state === 'unknown' ? 'unknown' : 'nothing', events: plan.events, status: buildStatus(ctx, view), verdict, ...(plan.state === 'unknown' ? { error: 'KVS에 값이 없거나 읽을 수 없다' } : {}), source }
   }
-  if (ctx.dryRun) return { did: plan.what, events: plan.events, status: buildStatus(ctx, view), verdict }
+  if (ctx.dryRun) return { did: plan.what, events: plan.events, status: buildStatus(ctx, view), verdict, source }
 
   for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
     let opened
@@ -101,30 +196,34 @@ export async function tick(ctx: Ctx): Promise<TickResult> {
       opened = await ctx.store.open()
     } catch (e) {
       const error = `KVS에 쓰려고 읽다가 실패했다: ${(e as Error).message}`
-      return { did: plan.what === 'rollback' ? 'rollback-failed' : 'unknown', events: plan.events, status: buildStatus(ctx, view), verdict, error }
+      return { did: plan.what === 'rollback' ? 'rollback-failed' : 'unknown', events: plan.events, status: buildStatus(ctx, view), verdict, error, source }
     }
     if (!sameCanary(opened.view.channel, view.channel) || (opened.view.channel as ChannelState).rev !== (view.channel as ChannelState).rev) {
       // 판단한 뒤에 누가 썼다. 롤백이 아니면 이번에는 하지 않는다
-      if (plan.what !== 'rollback') return { did: 'changed', events: [], status: buildStatus(ctx, opened.view), verdict }
+      remember(opened.view)
+      if (plan.what !== 'rollback') return { did: 'changed', events: [], status: buildStatus(ctx, opened.view), verdict, source }
       view = opened.view
       const again = await judge(view)
       // 그새 꺼졌거나 다른 카나리가 됐으면 롤백할 것이 없다
-      if (again.plan.kind !== 'write' || again.plan.what !== 'rollback') return { did: 'changed', events: [], status: buildStatus(ctx, view), verdict: again.verdict }
+      if (again.plan.kind !== 'write' || again.plan.what !== 'rollback') return { did: 'changed', events: [], status: buildStatus(ctx, view), verdict: again.verdict, source }
       plan = again.plan
       verdict = again.verdict
     }
     try {
       await ctx.store.write(plan.channel, plan.run, opened.etag)
     } catch (e) {
+      // 무엇이 써졌는지 모른다. 다음에는 KVS API로 다시 읽는다
+      if (cache) cache.view = null
       if (e instanceof ConflictError) {
-        if (plan.what !== 'rollback') return { did: 'changed', events: [], status: buildStatus(ctx, view), verdict }
+        if (plan.what !== 'rollback') return { did: 'changed', events: [], status: buildStatus(ctx, view), verdict, source }
         continue
       }
       const error = `KVS에 쓰지 못했다: ${(e as Error).message}`
-      return { did: plan.what === 'rollback' ? 'rollback-failed' : 'unknown', events: plan.events, status: buildStatus(ctx, view), verdict, error }
+      return { did: plan.what === 'rollback' ? 'rollback-failed' : 'unknown', events: plan.events, status: buildStatus(ctx, view), verdict, error, source }
     }
     const rev = plan.channel.rev
     const after = { channel: plan.channel, channelState: 'ok' as const, run: plan.run ? ({ kind: 'run', rev, run: plan.run } as const) : ({ kind: 'empty', rev } as const) }
+    remember(after)
     let recordFailed: string | undefined
     if (plan.history) {
       try {
@@ -133,9 +232,9 @@ export async function tick(ctx: Ctx): Promise<TickResult> {
         recordFailed = `이력을 남기지 못했다: ${(e as Error).message}`
       }
     }
-    return { did: plan.what, events: plan.events, status: buildStatus(ctx, after), verdict, ...(recordFailed ? { recordFailed } : {}) }
+    return { did: plan.what, events: plan.events, status: buildStatus(ctx, after), verdict, ...(recordFailed ? { recordFailed } : {}), source }
   }
-  return { did: 'rollback-failed', events: plan.events, status: buildStatus(ctx, view), verdict, error: '다른 변경과 계속 겹쳐 롤백을 쓰지 못했다' }
+  return { did: 'rollback-failed', events: plan.events, status: buildStatus(ctx, view), verdict, error: '다른 변경과 계속 겹쳐 롤백을 쓰지 못했다', source }
 }
 
 /** 사람이 읽는 한 줄 */
@@ -194,6 +293,25 @@ export interface WatchOptions {
   onTick?: (r: TickResult) => void | Promise<void>
 }
 
+/** KVS API 요금(달러). 함수 밖에서 부르는 호출 1,000번에 1달러다 (2026-12 청구서로 확인) */
+export const KVS_API_USD_PER_CALL = 0.001
+
+/**
+ * `watch`나 스케줄러가 카나리를 지켜보는 동안 하루에 드는 KVS API 요금의 어림값.
+ * 엣지의 상태 주소를 쓸 수 있으면 유효 시간 연장(10분에 한 번, 4번 호출)과 매시 확인만 남는다.
+ * 쓸 수 없으면 볼 때마다 두 번씩 읽는다.
+ */
+export function watchCostPerDay(config: Pick<Ctx['config'], 'provider' | 'rollout'>, intervalMs: number): { usd: number; why: string } {
+  const renewals = config.rollout.leaseMs === null ? 0 : (86_400 / RENEW_EVERY_SEC) * 4
+  const viaEdge = !!config.provider.siteUrl && config.provider.publicStatus
+  if (viaEdge) return { usd: (renewals + 24 * 2) * KVS_API_USD_PER_CALL, why: '' }
+  const reads = (86_400_000 / intervalMs) * 2
+  return {
+    usd: (renewals + reads) * KVS_API_USD_PER_CALL,
+    why: config.provider.siteUrl ? 'provider.publicStatus가 꺼져 있어 볼 때마다 KVS API로 읽는다' : 'provider.siteUrl이 없어 볼 때마다 KVS API로 읽는다. 넣으면 줄어든다',
+  }
+}
+
 /** 일정의 대기 시간을 모두 더한 것(초). 마지막 단계 뒤의 대기는 뺀다 */
 export function planDurationSec(plan: { pauseSec: number }[] | null): number {
   if (!plan) return 0
@@ -208,6 +326,8 @@ export async function watch(ctx: Ctx, opts: WatchOptions): Promise<WatchResult> 
   const startMs = ctx.clock.now().getTime()
   let salt = opts.salt
   let last: TickResult | null = null
+  // 처음 한 번은 KVS API로 읽고, 그 뒤로는 엣지가 "그 뒤로 아무도 쓰지 않았다"고 하면 다시 읽지 않는다
+  const cache = newTickCache()
 
   /** 내 카나리가 사라졌다. 왜 사라졌는지 이력에서 찾는다 */
   const gone = async (status: Status | null): Promise<WatchResult> => {
@@ -229,7 +349,7 @@ export async function watch(ctx: Ctx, opts: WatchOptions): Promise<WatchResult> 
   }
 
   for (;;) {
-    const r = await tick(ctx)
+    const r = await tick(ctx, { cache })
     last = r
     await opts.onTick?.(r)
     if (r.did === 'rollback-failed') return { outcome: 'unknown', exitCode: 1, status: r.status, detail: `롤백해야 하는데 쓰지 못했다: ${r.error ?? ''}. 직접 끈다: kkanari rollback ${opts.release}` }

@@ -41,7 +41,7 @@ export class KvsChannelStore implements ChannelStore {
   /** 값. 키가 없으면 undefined */
   private async get(key: string): Promise<string | undefined> {
     try {
-      const res = await this.client.send(new GetKeyCommand({ KvsARN: this.kvsArn, Key: key }))
+      const res = await this.counted().send(new GetKeyCommand({ KvsARN: this.kvsArn, Key: key }))
       return res.Value ?? ''
     } catch (e) {
       if (errorName(e) === 'ResourceNotFoundException' || httpStatus(e) === 404) return undefined
@@ -50,7 +50,7 @@ export class KvsChannelStore implements ChannelStore {
   }
 
   private async etag(): Promise<string> {
-    const described = await this.client.send(new DescribeKeyValueStoreCommand({ KvsARN: this.kvsArn }))
+    const described = await this.counted().send(new DescribeKeyValueStoreCommand({ KvsARN: this.kvsArn }))
     return described.ETag ?? ''
   }
 
@@ -63,6 +63,14 @@ export class KvsChannelStore implements ChannelStore {
 
   private async run(): Promise<RunRead> {
     return parseRun((await this.get(`${this.key}.run`)) ?? null)
+  }
+
+  /** KVS API를 부른 횟수. 1,000번에 1달러라서 지켜보기가 끝날 때 알려 준다 */
+  calls = 0
+
+  private counted() {
+    this.calls++
+    return this.client
   }
 
   async read(): Promise<KvsView> {
@@ -83,7 +91,7 @@ export class KvsChannelStore implements ChannelStore {
 
   async write(channel: ChannelState, run: RunState | null, etag: string): Promise<void> {
     try {
-      await this.client.send(
+      await this.counted().send(
         new UpdateKeysCommand({
           KvsARN: this.kvsArn,
           IfMatch: etag,

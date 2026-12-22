@@ -205,7 +205,7 @@ describe('빌드된 viewer-request 함수', () => {
     expect(out.statusCode).toBe(200)
     expect(out.headers['cache-control'].value).toBe('no-store')
     expect(out.headers['content-type'].value).toBe('application/json')
-    expect(JSON.parse(out.body)).toEqual({ c: CANARY, w: 500, e: FUTURE, g: [], f: {}, h: 'ab12cd34' })
+    expect(JSON.parse(out.body)).toEqual({ c: CANARY, w: 500, e: FUTURE, g: [], f: {}, h: 'ab12cd34', r: 1 })
     const broken = load('viewer-request', { throws: true })
     expect(((await broken.handler(requestEvent('/_kk/_canary/now'))) as any).body).toBe('null')
   })

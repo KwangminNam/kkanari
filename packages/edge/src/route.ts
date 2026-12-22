@@ -372,7 +372,10 @@ function isStableUserAgent(userAgent: string, opts: EdgeOptions): boolean {
   return false
 }
 
-/** `/<prefix>/_canary/now`의 본문. 화면(ui)과 스케줄러가 KVS API 대신 읽는다. salt·미리 보기·앱 이름은 넣지 않는다 */
+/**
+ * `/<prefix>/_canary/now`의 본문. 화면(ui)과 스케줄러가 KVS API 대신 읽는다. salt·미리 보기·앱 이름은 넣지 않는다.
+ * `r`은 쓰기 번호다. 읽는 쪽은 이 번호가 지난번에 KVS API로 읽은 것과 같으면 다시 읽지 않는다 (API는 1,000번에 $1다)
+ */
 export function statusBody(state: ChannelState | null, opts: EdgeOptions): string {
   if (!state) return 'null'
   return JSON.stringify({
@@ -382,6 +385,7 @@ export function statusBody(state: ChannelState | null, opts: EdgeOptions): strin
     g: state.segments,
     f: state.fixed,
     h: opts.id,
+    r: state.rev,
   })
 }
 

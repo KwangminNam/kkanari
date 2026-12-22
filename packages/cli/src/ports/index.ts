@@ -18,6 +18,8 @@ export interface KvsView {
  * 메서드마다 호출 수가 정해져 있고 테스트가 센다.
  */
 export interface ChannelStore {
+  /** 지금까지 KVS API를 부른 횟수 (Describe, GetKey, UpdateKeys 각각 한 번) */
+  readonly calls: number
   /** 읽기만 할 때. GetKey 두 번. ETag를 얻는 Describe는 부르지 않는다 */
   read(): Promise<KvsView>
   /** 쓰려고 읽을 때. Describe(ETag) → GetKey 두 번. ETag를 먼저 얻으므로 그 뒤에 누가 쓰면 쓰기가 거절된다 */

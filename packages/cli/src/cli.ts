@@ -4,7 +4,7 @@ import { approve, finish, history, pause, resume, rollback, set, status } from '
 import { doctor, formatFindings } from './commands/doctor.js'
 import { canary } from './commands/canary.js'
 import type { CommandResult, Ctx, Status } from './commands/context.js'
-import { describeEvent, planDurationSec, tick, watch, type WatchResult } from './commands/tick.js'
+import { KVS_API_USD_PER_CALL, describeEvent, newTickCache, planDurationSec, tick, watch, watchCostPerDay, type WatchResult } from './commands/tick.js'
 import { planOf } from './core/actions.js'
 import { parseDuration, type ResolvedConfig } from './core/config.js'
 import { BOOLEAN_FLAGS, checkFlags } from './flags.js'
@@ -189,7 +189,12 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
   }
   /** 지켜보기를 돌리고 결과를 출력한다. 마지막 줄은 방문자가 무엇을 보는지다 */
   const runWatch = async (c: Ctx, release: string, salt: string | undefined, intervalMs: number, timeoutMs: number): Promise<number> => {
-    if (!json) io.stderr(`카나리 ${release}를 지켜본다 (${Math.round(intervalMs / 1000)}초마다, 최대 ${Math.round(timeoutMs / 60_000)}분). Ctrl+C로 그만둬도 카나리는 그대로 나간다\n`)
+    if (!json) {
+      const cost = watchCostPerDay(c.config, intervalMs)
+      io.stderr(`카나리 ${release}를 지켜본다 (${Math.round(intervalMs / 1000)}초마다, 최대 ${Math.round(timeoutMs / 60_000)}분). Ctrl+C로 그만둬도 카나리는 그대로 나간다\n`)
+      io.stderr(`지켜보는 동안의 KVS API 요금: 하루 약 ${cost.usd.toFixed(2)}달러${cost.why ? ` (${cost.why})` : ''}\n`)
+    }
+    const callsBefore = c.store.calls
     const r: WatchResult = await watch(c, {
       release,
       ...(salt !== undefined ? { salt } : {}),
@@ -203,8 +208,11 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
       },
     })
     const visitors = r.status ? visitorsLine(r.status) : `방문자: 확인하지 못했다. kkanari status로 다시 본다 (앱 ${c.config.app})`
-    if (json) io.stdout(JSON.stringify({ ok: r.exitCode === 0, outcome: r.outcome, exitCode: r.exitCode, detail: r.detail, ...(r.status ?? {}), visitors: r.status ? visitors : null }) + '\n')
-    else io.stdout(`${r.detail}\n${visitors}\n`)
+    if (json) io.stdout(JSON.stringify({ ok: r.exitCode === 0, outcome: r.outcome, exitCode: r.exitCode, detail: r.detail, kvsApiCalls: c.store.calls - callsBefore, ...(r.status ?? {}), visitors: r.status ? visitors : null }) + '\n')
+    else {
+      io.stderr(`지켜보는 동안 KVS API를 ${c.store.calls - callsBefore}번 불렀다 (약 ${((c.store.calls - callsBefore) * KVS_API_USD_PER_CALL).toFixed(3)}달러)\n`)
+      io.stdout(`${r.detail}\n${visitors}\n`)
+    }
     return r.exitCode
   }
   // status의 시각과 같게 이 컴퓨터의 시간대로 적는다
@@ -315,11 +323,12 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
       case 'tick': {
         if (rest.length) return fail(2, '사용법: kkanari tick')
         ctx = await createCtx()
-        const t = await tick(ctx)
+        // 카나리가 없으면 엣지의 답만 보고 끝낸다. KVS API를 부르지 않는다
+        const t = await tick(ctx, { cache: newTickCache(), trustEmpty: true })
         const visitors = t.status ? visitorsLine(t.status) : `방문자: 확인하지 못했다. kkanari status로 다시 본다 (앱 ${ctx.config.app})`
         const failed = t.did === 'unknown' || t.did === 'rollback-failed'
         if (json) {
-          io.stdout(JSON.stringify({ ok: !failed, did: t.did, events: t.events, ...(t.error ? { error: t.error } : {}), ...(t.status ?? {}), visitors: t.status ? visitors : null }) + '\n')
+          io.stdout(JSON.stringify({ ok: !failed, did: t.did, source: t.source, events: t.events, ...(t.error ? { error: t.error } : {}), ...(t.status ?? {}), visitors: t.status ? visitors : null }) + '\n')
         } else {
           const lines = t.events.map(describeEvent)
           if (t.error) lines.push(`오류: ${t.error}`)

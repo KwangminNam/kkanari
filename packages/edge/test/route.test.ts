@@ -320,18 +320,18 @@ describe('도구 폴더 (T)', () => {
     expect(rewritten(go(all, '/releases')).uri).toBe(`/_kk/${CANARY}/index.html`)
     expect(go(none, '/releases')).toEqual(PASS)
   })
-  it('T-06 _canary/now는 여섯 칸만 돌려준다. salt·미리 보기·앱 이름은 없다', () => {
+  it('T-06 _canary/now는 일곱 칸만 돌려준다. salt·미리 보기·앱 이름은 없다', () => {
     const o = options({ id: 'ab12cd34' })
     const st = state({ weight: 5, expires: NOW + 600, segments: ['qa'], fixed: { old: '9f8e7d6' }, previews: ['f0f0f0f'], salt: 'secret-salt', app: 'shop' })
     const r = go(st, '/_kk/_canary/now', {}, o)
     expect(r.kind).toBe('status')
     if (r.kind === 'status') {
-      expect(JSON.parse(r.body)).toEqual({ c: CANARY, w: 500, e: NOW + 600, g: ['qa'], f: { old: '9f8e7d6' }, h: 'ab12cd34' })
+      expect(JSON.parse(r.body)).toEqual({ c: CANARY, w: 500, e: NOW + 600, g: ['qa'], f: { old: '9f8e7d6' }, h: 'ab12cd34', r: 1 })
       expect(r.body).not.toContain('secret-salt')
       expect(r.body).not.toContain('f0f0f0f')
       expect(r.body).not.toContain('shop')
     }
-    expect(statusBody(none, o)).toBe('{"c":null,"w":0,"e":null,"g":[],"f":{},"h":"ab12cd34"}')
+    expect(statusBody(none, o)).toBe('{"c":null,"w":0,"e":null,"g":[],"f":{},"h":"ab12cd34","r":1}')
     // 만료된 카나리도 그대로 적는다. 그래야 자동 진행이 보고 정리한다
     expect(JSON.parse(statusBody(state({ expires: NOW - 1 }), o)).c).toBe(CANARY)
     // KVS를 못 읽었으면 null

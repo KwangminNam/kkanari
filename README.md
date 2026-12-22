@@ -65,7 +65,7 @@ This branch has the smallest working loop of the new structure. Progress is trac
 
 **Not on this branch yet** (being ported from `packages/cli/legacy/`): alerts, the scheduler (Lambda) that runs automatic progression without a terminal open, the local control screen (`ui`), previews and visitor segments, the CloudFormation quick start, GitHub Actions workflows. The `main` branch still has the previous structure, where every deploy went through kkanari.
 
-380 local tests pass.
+400 local tests pass.
 
 ## Try it
 
@@ -136,6 +136,21 @@ kkanari rollback              # or: deploy the feature your normal way, then `kk
 ```
 
 Changes reach all visitors in about a minute. To see the canary yourself, open `https://<site>/?__canary=canary`; `?__canary=off` clears it.
+
+## Cost
+
+The cost of kkanari is almost entirely **CloudFront KeyValueStore API calls**: $1 per 1,000 calls made from outside the function (confirmed on a real bill). Anything that polls that API adds up, so kkanari avoids polling it.
+
+| Situation | KVS API calls | Roughly |
+|---|---|---|
+| No canary (scheduler or `tick`) | 0. It asks the edge function instead | $0 a month |
+| A canary is live and being watched | 2 at first, then a lease renewal every 10 minutes and one check an hour | $0.6 a day |
+| `provider.publicStatus: false`, or no `siteUrl` | 2 per check | $3.5 a day at a 1-minute interval |
+| Commands you type | 2 to 6 | under a cent each |
+
+`kkanari watch` prints the expected daily cost when it starts and the number of calls it made when it ends.
+
+Separately, attaching the functions adds CloudFront Functions and KeyValueStore read charges to **every request on that behavior, canary or not**: about $0.23 per million requests, after the monthly free tier of 2 million.
 
 ## Security
 
