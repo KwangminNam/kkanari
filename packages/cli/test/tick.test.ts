@@ -11,7 +11,7 @@ async function started(opts: { steps?: unknown[] | null; guard?: boolean; lease?
   const steps = opts.steps === undefined ? STEPS : opts.steps
   const ctx = makeCtx({
     config: {
-      rollout: { ...(steps ? { steps: steps as never } : {}), ...(opts.lease !== undefined ? { lease: opts.lease as never } : {}) },
+      rollout: { ...(steps ? { steps: steps as never } : {}), lease: (opts.lease === undefined ? '24h' : opts.lease) as never },
       ...(opts.guard === false ? {} : { guard: GUARD }),
     },
   })

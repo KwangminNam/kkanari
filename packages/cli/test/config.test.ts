@@ -9,10 +9,10 @@ function errorsOf(patch: Record<string, unknown>): string[] {
 }
 
 describe('설정 (새 구조)', () => {
-  it('기본값: 폴더 _kk, 유효 시간 24시간, 상태 주소 공개, 시작 비율 5%', () => {
+  it('기본값: 폴더 _kk, 유효 시간 30분, 상태 주소 공개, 시작 비율 5%', () => {
     const c = resolveConfig()
     expect(c.provider).toMatchObject({ prefix: '_kk', key: 'state', publicStatus: true, siteUrl: 'https://shop.example.com' })
-    expect(c.rollout).toMatchObject({ steps: [], initialWeight: 5, leaseMs: 24 * 3_600_000 })
+    expect(c.rollout).toMatchObject({ steps: [], initialWeight: 5, leaseMs: 30 * 60_000 })
     expect(c.routing.pagePatterns).toEqual([])
   })
   it('SPA만 받는다. static과 trailingSlash는 아직 지원하지 않는다고 말한다', () => {

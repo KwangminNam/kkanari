@@ -50,7 +50,7 @@
 | 스케줄러: `packages/scheduler`(Lambda 진입점, 묶은 파일은 `infra/terraform/scheduler/index.mjs`), Terraform(Lambda, 1분 스케줄, SNS, 알람 두 개, 역할). 설정은 환경변수로만, 비밀값은 SSM 파라미터 이름으로 | 완료. 실제 AWS에서 확인 |
 | 알림: Lambda가 SNS로 보낸다(롤백, 멈춤, 올림, 승인 필요, 만료, 지표를 못 읽음, 표본 부족, 롤백 실패, KVS를 연속으로 못 읽음). 되풀이되는 것은 한 시간에 한 번 | 완료 (가짜 AWS. 실제로는 발송까지 확인, 이메일 수신은 구독 확인 전이라 못 봄) |
 | `tick`의 나머지: 살아 있다는 시각(`heartbeat.json`), 사내 배포가 있었다는 알림, CLI에서 보내는 Slack·웹훅 알림 | |
-| 유효 시간 기본값을 30분으로 (지금은 24시간) | |
+| 유효 시간 기본값 30분 (자동 진행이 10분마다 늘린다) | 완료 |
 | 알림 | |
 | `ui` | |
 | `--plan`, 스케줄러 Lambda + Terraform | |

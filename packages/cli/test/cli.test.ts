@@ -366,23 +366,23 @@ describe('본 것과 달라졌으면 하지 않는다 (R1)', () => {
 })
 
 describe('유효 시간 (E)', () => {
-  it('E-10 24시간 뒤에는 꺼졌다고 말하고, 처음 비율로 다시 시작하는 명령을 준다', async () => {
+  it('E-10 유효 시간(30분) 뒤에는 꺼졌다고 말하고, 처음 비율로 다시 시작하는 명령을 준다', async () => {
     const ctx = makeCtx()
     const { cwd } = makeDist(A)
     await cli(ctx, `canary --id ${A} --skip-build --weight 1`, { cwd })
     await cli(ctx, `set 20 ${A}`)
-    ctx.clock.advance(23 * HOUR)
+    ctx.clock.advance(29 * MIN)
     expect((await cli(ctx, 'status')).last).toContain('20%가 카나리')
-    ctx.clock.advance(HOUR + MIN)
+    ctx.clock.advance(2 * MIN)
     const s = await cli(ctx, 'status')
     expect(s.last).toBe(`방문자: 모두 사내 배포를 본다. 카나리 ${A}는 유효 시간이 지나 꺼졌다 (앱 shop)`)
     // 다시 시작하는 명령은 20%가 아니라 처음의 1%다
     expect(s.out).toContain(`kkanari canary --release ${A} --weight 1`)
   })
-  it('E-11 set을 하면 다시 24시간이 된다', async () => {
+  it('E-11 set을 하면 유효 시간이 다시 30분이 된다', async () => {
     const ctx = makeCtx({ channel: live(A, 5, { expires: T0_SEC + 60 }) })
     await cli(ctx, `set 5 ${A}`)
-    expect(ctx.store.channel!.expires).toBe(T0_SEC + 86400)
+    expect(ctx.store.channel!.expires).toBe(T0_SEC + 1800)
   })
 })
 

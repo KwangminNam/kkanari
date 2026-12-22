@@ -36,7 +36,7 @@ Other properties:
 
 - Visitors stay on one side (a cookie, with a deterministic fallback when cookies are blocked). Search bots always get your normal deploy.
 - A tab that was open before the canary started keeps working, because file URLs are never rewritten.
-- A canary has a time limit (24 hours by default; `set` renews it). When it runs out, the edge turns the canary off by itself, even if nobody is watching.
+- A canary has a time limit (30 minutes by default). The scheduler or `kkanari watch` keeps renewing it; a `set` renews it too. When nothing renews it, the edge turns the canary off by itself.
 - `finish` refuses to run if the root `index.html` has not changed since the canary started, so a feature cannot silently disappear from visitors.
 - If a command sees that the state changed while it was running, it does nothing and says so. `rollback` is the exception: it turns off whatever is live and tells you it was different.
 - If the KeyValueStore value is missing, commands report "could not confirm" and exit 1 instead of reporting "no canary".
@@ -159,7 +159,7 @@ module "canary" {
 - Two CloudWatch alarms watch the function from outside: it failed three times in five minutes, or it has not run for ten minutes. If the scheduler dies, the canary's lease runs out and the edge turns it off.
 - A rollback is a normal run, not a failure. The function only fails when it cannot read the KVS or cannot write a rollback.
 - The schedule and criteria come from the KeyValueStore (stored when the canary started). The function never reads your config file or anything from S3 to decide.
-- Set `rollout.lease: '30m'` in the config when the scheduler is on, so a canary cannot outlive a dead scheduler by more than half an hour.
+- The default lease is 30 minutes, so a canary cannot outlive a dead scheduler by more than half an hour. Without a scheduler or `watch`, a canary ends after 30 minutes; set `rollout.lease` to something longer, or `false`, if you run canaries by hand.
 
 ## Cost
 

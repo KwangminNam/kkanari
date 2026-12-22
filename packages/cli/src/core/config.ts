@@ -89,7 +89,8 @@ export interface RolloutConfig {
   /** steps가 없을 때 카나리의 시작 비율. 기본값 5 */
   initialWeight?: number
   /**
-   * 카나리의 유효 시간. 지나면 엣지가 카나리를 끄고 모두 버킷 루트를 받는다. 기본값 '24h', false면 끈다.
+   * 카나리의 유효 시간. 지나면 엣지가 카나리를 끄고 모두 버킷 루트를 받는다. 기본값 '30m', false면 끈다.
+   * 자동 진행(스케줄러나 `kkanari watch`)이 10분마다 다시 늘린다. 아무것도 돌지 않으면 이 시간 뒤에 저절로 꺼진다.
    * 비율을 바꾸면(`set`) 다시 이만큼 늘어난다
    */
   lease?: Duration | false
@@ -470,7 +471,7 @@ export function validateConfig(raw: unknown, opts: { skipEdgeSize?: boolean } = 
   }
 
   // rollout
-  const rollout: ResolvedConfig['rollout'] = { steps: [], initialWeight: 5, leaseMs: 24 * 3_600_000 }
+  const rollout: ResolvedConfig['rollout'] = { steps: [], initialWeight: 5, leaseMs: 30 * 60_000 }
   if (raw.rollout !== undefined) {
     if (!isObj(raw.rollout)) err('rollout', '객체여야 한다')
     else {

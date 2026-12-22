@@ -104,7 +104,7 @@ export function formatStatus(s: Status, nowSec: number): string {
     if (progress) lines.push(`진행     ${progress}`)
     if (s.startedAt !== null) lines.push(`기준     ${s.guarded ? '지표가 나쁘면 자동으로 롤백한다 (자동 진행이 돌고 있을 때만)' : '롤백 기준 없음. 지표가 나빠져도 저절로 롤백되지 않는다'}`)
     if (s.expires === null) lines.push('유효     끝없음 (rollout.lease: false). 저절로 꺼지지 않는다')
-    else if (s.live) lines.push(`유효     ${clock(s.expires)}까지 (${span(s.expires - nowSec)} 남음). 지나면 저절로 꺼진다. set을 하면 다시 늘어난다`)
+    else if (s.live) lines.push(`유효     ${clock(s.expires)}까지 (${span(s.expires - nowSec)} 남음). 지나면 저절로 꺼진다. 스케줄러나 kkanari watch가 돌고 있으면 계속 늘어난다`)
     else lines.push(`유효     ${clock(s.expires)}에 끝났다`)
   }
   const fixed = Object.entries(s.fixed)

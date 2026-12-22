@@ -25,8 +25,8 @@ const idle = view(emptyChannel('shop', 1))
 describe('카나리 시작 (C)', () => {
   it('C-01 설정의 시작 비율로 시작하고, 두 키에 같은 카나리·salt·쓰기 번호를 적는다', () => {
     const out = ok(idle, { type: 'canary', release: A, root: ROOT })
-    expect(out.channel).toMatchObject({ canary: A, weight: 5, expires: T0_SEC + 24 * 3600, app: 'shop', rev: 2, segments: [] })
-    expect(out.run).toMatchObject({ canary: A, salt: out.channel!.salt, phase: 'progressing', step: null, plan: null, guard: null, startedAt: T0_SEC, by: 'tester', initialWeight: 5, rootEtag: '"root-1"', leaseSec: 86400 })
+    expect(out.channel).toMatchObject({ canary: A, weight: 5, expires: T0_SEC + 1800, app: 'shop', rev: 2, segments: [] })
+    expect(out.run).toMatchObject({ canary: A, salt: out.channel!.salt, phase: 'progressing', step: null, plan: null, guard: null, startedAt: T0_SEC, by: 'tester', initialWeight: 5, rootEtag: '"root-1"', leaseSec: 1800 })
     expect(out.history).toMatchObject({ action: 'canary', release: A, weight: 5, actor: 'tester' })
   })
   it('C-02 --weight가 있으면 그 비율', () => {
@@ -76,7 +76,7 @@ describe('비율 바꾸기 (S)', () => {
   it('S-01 비율을 바꾸고 유효 시간을 다시 늘린다. 시작 정보는 그대로다', () => {
     const ch = live(A, 5, { expires: T0_SEC + 60 })
     const out = ok(view(ch), { type: 'set', weight: 30 })
-    expect(out.channel).toMatchObject({ canary: A, weight: 30, salt: ch.salt, expires: T0_SEC + 86400, rev: 6 })
+    expect(out.channel).toMatchObject({ canary: A, weight: 30, salt: ch.salt, expires: T0_SEC + 1800, rev: 6 })
     expect(out.run).toMatchObject({ by: 'alice', startedAt: T0_SEC - 600, initialWeight: 5, step: null, rootEtag: '"root-1"' })
   })
   it('S-02 카나리가 없으면 거절한다', () => {
