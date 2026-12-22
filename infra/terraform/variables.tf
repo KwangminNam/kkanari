@@ -89,7 +89,7 @@ variable "stable_user_agents" {
     "googlebot",
     "bingbot",
     "yeti",
-    "daum",
+    "daumoa",
     "duckduckbot",
     "baiduspider",
     "yandex",
@@ -98,6 +98,10 @@ variable "stable_user_agents" {
     "slackbot",
     "kakaotalk-scrap",
     "linkedinbot",
+    "google-inspectiontool",
+    "applebot",
+    "gptbot",
+    "telegrambot",
   ]
 }
 

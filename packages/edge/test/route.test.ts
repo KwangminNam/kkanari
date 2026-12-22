@@ -10,7 +10,6 @@ import {
   globMatch,
   isReleaseId,
   parseCidr,
-  parseIp,
   parseState,
   respond,
   route,
@@ -314,6 +313,18 @@ describe('버전 선택과 사용자 고정 (S)', () => {
       pick(st, { userAgent: 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)' }).channel,
     ).toBe('stable')
     expect(pick(st, { userAgent: 'Mozilla/5.0 (compatible; Yeti/1.1; +https://naver.me/spd)' }).channel).toBe('stable')
+    for (const ua of [
+      'Mozilla/5.0 (compatible; Daumoa/4.0; +https://tistory.com)',
+      'Mozilla/5.0 (compatible; Google-InspectionTool/1.0;)',
+      'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15 (Applebot/0.1; +http://www.apple.com/go/applebot)',
+      'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)',
+      'TelegramBot (like TwitterBot)',
+    ]) expect(pick(st, { userAgent: ua }).channel, ua).toBe('stable')
+  })
+  it('S-19b 다음 앱 안 브라우저(DaumApps)는 봇이 아니다 (목록의 daum에 걸려 카나리를 못 받았다)', () => {
+    const st = state({ weight: 100 })
+    const ua = 'Mozilla/5.0 (Linux; Android 14; SM-S921N) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/124.0.0.0 Mobile Safari/537.36 DaumApps/7.30.0 DaumDevice/mobile'
+    expect(pick(st, { userAgent: ua }).channel).toBe('canary')
   })
   it('S-20 stableUserAgents를 비우면 봇도 분배 대상', () => {
     const r = rewritten(
@@ -469,7 +480,7 @@ describe('대상 지정 (G)', () => {
   it('G-03 canary가 없으면 켜진 대상은 의미가 없다', () => {
     expect(go(state({ canary: null, weight: 0, segments: ['internal'] }), office)).toMatchObject({ channel: 'stable', segment: null })
   })
-  it('G-04 IPv4·IPv6 CIDR 경계', () => {
+  it('G-04 IPv4 CIDR 경계. IPv6 방문자는 IP 조건에 들지 않는다', () => {
     const st = state({ weight: 0, segments: ['internal'] })
     for (const [ip, hit] of [
       ['203.0.113.0', true],
@@ -477,9 +488,11 @@ describe('대상 지정 (G)', () => {
       ['203.0.114.0', false],
       ['203.0.112.255', false],
       ['::ffff:203.0.113.7', true],
-      ['2001:db8:aa:1::5', true],
-      ['2001:db8:ab::1', false],
-      ['2001:0db8:00aa:ffff:ffff:ffff:ffff:ffff', true],
+      ['::FFFF:203.0.113.7', true],
+      ['::ffff:203.0.114.7', false],
+      ['2001:db8:aa:1::5', false],
+      ['::1', false],
+      ['::ffff:cb00:7107', false],
       ['not-an-ip', false],
       ['', false],
     ] as const) {
@@ -528,14 +541,15 @@ describe('대상 지정 (G)', () => {
     // 이상한 값은 버린다
     expect(parseState({ ...raw, g: ['../x', 'ok', 'ok'], f: { 'Bad Name': 'a1b2c3d', good: '<x>' } })).toMatchObject({ segments: ['ok'], fixed: {} })
   })
-  it('G-11 parseIp·parseCidr', () => {
-    expect(parseIp('::')).toEqual([0, 0, 0, 0, 0, 0, 0, 0])
-    expect(parseIp('1.2.3.4')).toEqual([0, 0, 0, 0, 0, 0xffff, 0x0102, 0x0304])
-    expect(parseIp('fe80::1')).toEqual([0xfe80, 0, 0, 0, 0, 0, 0, 1])
-    for (const bad of ['1.2.3', '1.2.3.256', '1::2::3', '12345::', '1:2:3:4:5:6:7:8:9']) expect(parseIp(bad), bad).toBeNull()
-    expect(parseCidr('10.0.0.0/33')).toBeNull()
-    expect(parseCidr('10.0.0.0/8')).toMatchObject({ bits: 104 })
-    expect(parseCidr('2001:db8::/129')).toBeNull()
+  it('G-11 parseCidr는 IPv4 대역을 [시작, 끝]으로 읽고, IPv6와 틀린 형식은 거절한다', () => {
+    expect(parseCidr('10.0.0.0/8')).toEqual([10 * 2 ** 24, 11 * 2 ** 24 - 1])
+    expect(parseCidr('203.0.113.77/24')).toEqual(parseCidr('203.0.113.0/24'))
+    expect(parseCidr('1.2.3.4')).toEqual([0x01020304, 0x01020304])
+    expect(parseCidr('0.0.0.0/0')).toEqual([0, 2 ** 32 - 1])
+    expect(parseCidr('255.255.255.255/32')).toEqual([2 ** 32 - 1, 2 ** 32 - 1])
+    for (const bad of ['10.0.0.0/33', '10.0.0.0/', '10.0.0.0/8/8', '1.2.3', '1.2.3.256', '1.2.3.4.5', ' 1.2.3.4', '1.2.3.x/8', '', '2001:db8::/32', '::1', '::ffff:1.2.3.4']) {
+      expect(parseCidr(bad), bad).toBeNull()
+    }
   })
   it('G-12 응답 헤더로 대상 이름을 알려 준다', () => {
     const r = respond({ ...input('/'), uri: '/releases/c3d4e5f/index.html', release: 'c3d4e5f', channel: 'canary', segment: 'internal' }, opts, deps)

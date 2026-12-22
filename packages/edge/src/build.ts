@@ -12,7 +12,8 @@ export const DEFAULT_STABLE_USER_AGENTS = [
   'googlebot',
   'bingbot',
   'yeti',
-  'daum',
+  // 'daum'으로 두면 다음 앱 안 브라우저(DaumApps)까지 걸려 그 사용자는 카나리를 받지 못한다
+  'daumoa',
   'duckduckbot',
   'baiduspider',
   'yandex',
@@ -21,6 +22,10 @@ export const DEFAULT_STABLE_USER_AGENTS = [
   'slackbot',
   'kakaotalk-scrap',
   'linkedinbot',
+  'google-inspectiontool',
+  'applebot',
+  'gptbot',
+  'telegrambot',
 ]
 
 export const DEFAULT_ALWAYS_STABLE = ['/robots.txt', '/sitemap*.xml', '/.well-known/**']

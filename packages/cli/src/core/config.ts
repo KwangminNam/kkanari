@@ -412,7 +412,9 @@ export function validateConfig(raw: unknown): ValidateResult {
         if (d.ip !== undefined) {
           const ips = strList(d.ip, `${at}.ip`, [])
           ips.forEach((c, i) => {
-            if (!parseCidr(c)) err(`${at}.ip[${i}]`, "'203.0.113.0/24'이나 '2001:db8::/32' 같은 CIDR이어야 한다")
+            if (typeof c === 'string' && c.indexOf(':') >= 0) {
+              err(`${at}.ip[${i}]`, 'IPv6 대역은 지원하지 않는다. IPv6로 접속하는 사용자는 헤더나 쿠키 조건으로 구분한다')
+            } else if (!parseCidr(c)) err(`${at}.ip[${i}]`, "'203.0.113.0/24' 같은 IPv4 CIDR이어야 한다")
           })
           cidrs += ips.length
           if (ips.length) rule.ip = ips

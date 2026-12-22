@@ -110,7 +110,7 @@ s3://<bucket>/<prefix>/               ← prefix 기본값 releases
 | 8'' | 그 외 | `bucket = hash(salt + ':' + 방문자 ID) % 10000`, `bucket < weight × 100`이면 canary |
 | 9 | URI 변경 | 아래 표. 요청에 `x-canary-release`, `x-canary-channel`(대상이면 `x-canary-segment`, 강제 지정이면 `x-canary-pinned`)을 붙인다 |
 
-**대상 맞추기**: 함수 옵션 `segments`의 정의 하나에 IP 대역(IPv4·IPv6 CIDR), User-Agent 정규식, 헤더 값, 쿠키 값을 둘 수 있고, 하나라도 맞으면 그 대상이다. 접근 제어가 아니다. 헤더·쿠키는 누구나 붙일 수 있고, IP는 사무실·VPN 출구만 잡힌다.
+**대상 맞추기**: 함수 옵션 `segments`의 정의 하나에 IP 대역(IPv4 CIDR. IPv6 방문자는 IP 조건에 들지 않는다), User-Agent 정규식, 헤더 값, 쿠키 값을 둘 수 있고, 하나라도 맞으면 그 대상이다. 접근 제어가 아니다. 헤더·쿠키는 누구나 붙일 수 있고, IP는 사무실·VPN 출구만 잡힌다.
 
 **방문자 ID**: 쿠키 `__cv`가 있고 형식이 맞으면 그 값. 아니면 `'d' + sha256(비밀값 | IP | User-Agent | Accept-Language)`의 앞 21자.
 

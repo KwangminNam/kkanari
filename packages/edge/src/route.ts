@@ -129,19 +129,6 @@ function digits(s: string, max: number): number {
   return n
 }
 
-/** 16진수 1~4자면 그 값, 아니면 -1 */
-function hex4(s: string): number {
-  if (!s || s.length > 4) return -1
-  var n = 0
-  for (var i = 0; i < s.length; i++) {
-    var c = s.charCodeAt(i)
-    var v = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 102 ? c - 87 : c >= 65 && c <= 70 ? c - 55 : -1
-    if (v < 0) return -1
-    n = n * 16 + v
-  }
-  return n
-}
-
 /** IPv4 → 32비트 정수. 아니면 -1 */
 function v4Int(s: string): number {
   var p = s.split('.')
@@ -155,78 +142,28 @@ function v4Int(s: string): number {
   return n
 }
 
-/** 방문자 IP. IPv4(IPv4 매핑 IPv6 포함)는 정수로, IPv6는 16비트 묶음으로 */
-interface Visitor {
-  v4: number
-  v6: number[] | null
-}
-
-function visitorOf(ip: string): Visitor {
-  if (typeof ip !== 'string' || !ip) return { v4: -1, v6: null }
-  if (ip.indexOf(':') < 0) return { v4: v4Int(ip), v6: null }
-  var lower = ip.toLowerCase()
-  if (lower.indexOf('::ffff:') === 0 && lower.indexOf('.') > 0) return { v4: v4Int(lower.slice(7)), v6: null }
-  return { v4: -1, v6: parseIp(ip) }
-}
-
 /**
- * IP → 16비트 묶음 8개. IPv4는 IPv4 매핑 IPv6(::ffff:a.b.c.d)로 바꾼다.
- * CloudFront가 넘기지 않는 형식(영역 표기 %eth0, IPv6 안의 a.b.c.d)은 받지 않는다 (코드 크기 한도)
+ * 방문자 IP → 32비트 정수. IPv4와 IPv4 매핑 IPv6(::ffff:a.b.c.d)만 읽는다. 그 밖(IPv6)은 -1.
+ * 대상 지정의 IP 조건은 IPv4만 받는다. IPv6 해석은 함수 크기 한도(10KB)에서 약 1KB를 차지했다.
+ * IPv6 방문자는 IP 조건에 들지 않고 비율에 따라 버전을 받는다. 구분하려면 헤더·쿠키 조건을 쓴다
  */
-export function parseIp(ip: string): number[] | null {
-  if (typeof ip !== 'string' || !ip) return null
-  if (ip.indexOf(':') < 0) {
-    var n = v4Int(ip)
-    return n < 0 ? null : [0, 0, 0, 0, 0, 0xffff, Math.floor(n / 65536), n % 65536]
-  }
-  var halves = ip.split('::')
-  if (halves.length > 2) return null
-  var head = halves[0] ? (halves[0] as string).split(':') : []
-  var tail = halves.length === 2 && halves[1] ? (halves[1] as string).split(':') : []
-  var fill = 8 - head.length - tail.length
-  if (halves.length === 2 ? fill < 1 : fill !== 0) return null
-  var groups = head.slice()
-  for (var z = 0; z < fill; z++) groups.push('0')
-  groups = groups.concat(tail)
-  var out: number[] = []
-  for (var g = 0; g < 8; g++) {
-    var v = hex4(groups[g] as string)
-    if (v < 0) return null
-    out.push(v)
-  }
-  return out
+function visitorV4(ip: string): number {
+  if (typeof ip !== 'string' || !ip) return -1
+  if (ip.indexOf(':') < 0) return v4Int(ip)
+  var lower = ip.toLowerCase()
+  return lower.indexOf('::ffff:') === 0 && lower.indexOf('.') > 0 ? v4Int(lower.slice(7)) : -1
 }
 
-interface Net {
-  a: number[]
-  bits: number
-}
-
-/** '203.0.113.0/24', '2001:db8::/32'. 형식이 틀리면 null */
-export function parseCidr(cidr: string): Net | null {
+/** '203.0.113.0/24'나 '203.0.113.7' → [시작, 끝] (정수). 형식이 틀리거나 IPv6면 null */
+export function parseCidr(cidr: string): number[] | null {
   if (typeof cidr !== 'string') return null
   var slash = cidr.indexOf('/')
-  var addr = parseIp(slash >= 0 ? cidr.slice(0, slash) : cidr)
-  if (!addr) return null
-  var v4 = cidr.indexOf(':') < 0
-  var max = v4 ? 32 : 128
-  var bits = max
-  if (slash >= 0) {
-    bits = digits(cidr.slice(slash + 1), 3)
-    if (bits < 0 || bits > max) return null
-  }
-  return { a: addr, bits: v4 ? bits + 96 : bits }
-}
-
-function inNet(addr: number[], net: Net): boolean {
-  var left = net.bits
-  for (var i = 0; i < 8 && left > 0; i++) {
-    var take = left >= 16 ? 16 : left
-    var mask = (0xffff << (16 - take)) & 0xffff
-    if (((addr[i] as number) & mask) !== ((net.a[i] as number) & mask)) return false
-    left -= 16
-  }
-  return true
+  var base = v4Int(slash >= 0 ? cidr.slice(0, slash) : cidr)
+  var bits = slash >= 0 ? digits(cidr.slice(slash + 1), 2) : 32
+  if (base < 0 || bits < 0 || bits > 32) return null
+  var size = Math.pow(2, 32 - bits)
+  var start = base - (base % size)
+  return [start, start + size - 1]
 }
 
 // ───────────────────────── 해시와 버킷 ─────────────────────────
@@ -301,9 +238,8 @@ function matchAny(globs: string[], s: string): boolean {
 }
 
 interface CompiledSegment {
-  /** 방문자 IP 종류에 맞는 것만 처음 쓸 때 만든다 */
+  /** IP 조건을 처음 검사할 때 만든다 */
   v4: number[][] | null
-  v6: Net[] | null
   ips: string[]
   ua: RegExp | null
   header: { name: string; value: string } | null
@@ -333,7 +269,6 @@ function compileSegment(opts: EdgeOptions, name: string): CompiledSegment | null
   }
   return {
     v4: null,
-    v6: null,
     ips: d.ip || [],
     ua: ua,
     header: d.header && d.header.name ? { name: d.header.name.toLowerCase(), value: d.header.value } : null,
@@ -341,29 +276,12 @@ function compileSegment(opts: EdgeOptions, name: string): CompiledSegment | null
   }
 }
 
-/** IPv4 대역 → [시작, 끝] (정수). IPv6 대역은 건너뛴다 */
+/** 대역 목록 → [시작, 끝] 목록. 읽지 못하는 것은 건너뛴다 */
 function v4Ranges(ips: string[]): number[][] {
   var out: number[][] = []
   for (var i = 0; i < ips.length; i++) {
-    var c = ips[i] as string
-    if (c.indexOf(':') >= 0) continue
-    var slash = c.indexOf('/')
-    var base = v4Int(slash >= 0 ? c.slice(0, slash) : c)
-    var bits = slash >= 0 ? digits(c.slice(slash + 1), 2) : 32
-    if (base < 0 || bits < 0 || bits > 32) continue
-    var size = Math.pow(2, 32 - bits)
-    var start = base - (base % size)
-    out.push([start, start + size - 1])
-  }
-  return out
-}
-
-function v6Nets(ips: string[]): Net[] {
-  var out: Net[] = []
-  for (var i = 0; i < ips.length; i++) {
-    if ((ips[i] as string).indexOf(':') < 0) continue
-    var n = parseCidr(ips[i] as string)
-    if (n) out.push(n)
+    var r = parseCidr(ips[i] as string)
+    if (r) out.push(r)
   }
   return out
 }
@@ -433,21 +351,16 @@ function isAllowedPin(id: string | undefined, state: ChannelState): id is string
 }
 
 /** 요청이 대상에 드는지. 조건 중 하나라도 맞으면 든다. addr는 요청마다 한 번만 계산해 넘긴다 */
-function inSegment(name: string, input: RouteInput, addr: Visitor, opts: EdgeOptions): boolean {
+function inSegment(name: string, input: RouteInput, addr: number, opts: EdgeOptions): boolean {
   var cache = compiled(opts).seg
   if (!(name in cache)) cache[name] = compileSegment(opts, name)
   var s = cache[name]
   if (!s) return false
-  if (s.ips.length) {
-    if (addr.v4 >= 0) {
-      if (!s.v4) s.v4 = v4Ranges(s.ips)
-      for (var i = 0; i < s.v4.length; i++) {
-        var r = s.v4[i] as number[]
-        if (addr.v4 >= (r[0] as number) && addr.v4 <= (r[1] as number)) return true
-      }
-    } else if (addr.v6) {
-      if (!s.v6) s.v6 = v6Nets(s.ips)
-      for (var k = 0; k < s.v6.length; k++) if (inNet(addr.v6, s.v6[k] as Net)) return true
+  if (s.ips.length && addr >= 0) {
+    if (!s.v4) s.v4 = v4Ranges(s.ips)
+    for (var i = 0; i < s.v4.length; i++) {
+      var r = s.v4[i] as number[]
+      if (addr >= (r[0] as number) && addr <= (r[1] as number)) return true
     }
   }
   if (s.ua && s.ua.test(input.userAgent || '')) return true
@@ -529,7 +442,7 @@ export function route(
   var bucket: number | null = null
   var segment: string | null = null
   // IP는 대상이 있을 때만 해석한다
-  var addr: Visitor | undefined
+  var addr: number | undefined
 
   var pin = input.cookies[opts.cookie + '_pin']
   if (isAllowedPin(pin, state)) {
@@ -543,7 +456,7 @@ export function route(
     var fixedNames = Object.keys(fixedMap)
     for (var i = 0; i < fixedNames.length; i++) {
       var fname = fixedNames[i] as string
-      if (addr === undefined) addr = visitorOf(input.ip)
+      if (addr === undefined) addr = visitorV4(input.ip)
       if (inSegment(fname, input, addr, opts)) {
         release = fixedMap[fname] as string
         segment = fname
@@ -558,7 +471,7 @@ export function route(
         var active = state.segments || []
         for (var s = 0; s < active.length; s++) {
           var sname = active[s] as string
-          if (addr === undefined) addr = visitorOf(input.ip)
+          if (addr === undefined) addr = visitorV4(input.ip)
           if (inSegment(sname, input, addr, opts)) {
             release = state.canary
             channel = 'canary'

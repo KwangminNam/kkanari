@@ -238,21 +238,25 @@ describe('빌드된 viewer-request 함수', () => {
     const many = await regexCount({ pagePatterns: globs(25, 'p'), alwaysStable: globs(25, 's') }, st, requestEvent('/products/1'))
     expect(many.count).toBe(none.count)
   })
-  it('G-18 IPv4 방문자에게는 IPv6 대역을 해석하지 않는다 (대역 해석이 실행량 한도를 먹는다, 실측)', async () => {
+  it('G-18 IPv6 방문자는 IP 조건에 들지 않고, 대역을 해석하지도 않는다 (IPv6 해석은 크기 때문에 뺐다)', async () => {
     const names = Array.from({ length: 6 }, (_, i) => `seg-${i}`)
-    const v6 = (n: number) => Object.fromEntries(names.map((name, i) => [name, { ip: ['10.0.0.0/8', ...Array.from({ length: n }, (_, j) => `2001:db8:${i}:${j}::/64`)] }]))
+    const segs = Object.fromEntries(names.map((name, i) => [name, { ip: Array.from({ length: 4 }, (_, j) => `10.${i}.${j}.0/24`) }]))
     const st = state({ weight: 0, segments: names })
-    const one = await regexCount({ segments: v6(1) }, st, requestEvent('/products/1'))
-    const three = await regexCount({ segments: v6(3) }, st, requestEvent('/products/1'))
-    expect(three.splits).toBe(one.splits)
-    // IPv6 방문자는 해석한다
     const ev = (ip: string) => {
       const e = requestEvent('/products/1') as any
       e.viewer.ip = ip
       return e
     }
-    const v6one = await regexCount({ segments: v6(1) }, st, ev('2001:db8:5:0::9'))
-    expect(v6one.out.headers['x-canary-segment'].value).toBe('seg-5')
+    const v4 = await regexCount({ segments: segs }, st, ev('10.5.3.9'))
+    expect(v4.out.headers['x-canary-segment'].value).toBe('seg-5')
+    const mapped = await regexCount({ segments: segs }, st, ev('::ffff:10.5.3.9'))
+    expect(mapped.out.headers['x-canary-segment'].value).toBe('seg-5')
+    const v6 = await regexCount({ segments: segs }, st, ev('2001:db8:5:0::9'))
+    expect(v6.out.headers['x-canary-segment']).toBeUndefined()
+    expect(v6.out.headers['x-canary-channel'].value).toBe('stable')
+    // IPv6 방문자에게는 대역 문자열을 하나도 나누지 않는다
+    const none = await regexCount({ segments: {} }, state({ weight: 0 }), ev('2001:db8:5:0::9'))
+    expect(v6.splits).toBe(none.splits)
   })
   it('G-15 KVS에 정의에 없는 대상·고정이 있어도 빌드된 함수가 죽지 않는다', async () => {
     const { handler } = load('viewer-request', stored(state({ weight: 10, segments: ['ghost'], fixed: { other: '0ldre1ease' } })))

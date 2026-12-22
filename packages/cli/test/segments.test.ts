@@ -72,11 +72,23 @@ describe('설정 (G)', () => {
     const many = Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`s${i}`, { ip: ['10.0.0.1'] }]))
     expect(errorsOf({ segments: many })).toEqual(['segments'])
   })
+  it('IPv6 대역은 거절하고 대신 쓸 조건을 알려 준다 (조용히 무시하면 사내 대상이 빠진 것을 알 수 없다)', () => {
+    for (const ip of ['2001:db8::/32', '::1', 'fe80::1/64', '::ffff:10.0.0.1']) {
+      const res = validateConfig({ ...baseConfig, segments: { internal: { ip: ['10.0.0.0/8', ip] } } })
+      expect(res.ok, ip).toBe(false)
+      if (!res.ok) {
+        expect(res.errors[0]).toMatchObject({ path: 'segments.internal.ip[1]' })
+        expect(res.errors[0]!.message).toContain('IPv6')
+        expect(res.errors[0]!.message).toContain('헤더나 쿠키')
+      }
+    }
+    expect(validateConfig({ ...baseConfig, segments: { internal: { ip: ['10.0.0.0/8', '203.0.113.7'] } } }).ok).toBe(true)
+  })
   it('개수 안이어도 엣지 함수 크기(10KB)를 넘으면 거절한다 (실측 준비 중 발견)', () => {
     const big = Object.fromEntries(
       Array.from({ length: 6 }, (_, i) => [
         `seg-${i}`,
-        { ip: [`10.${i}.0.0/16`, `2001:db8:${i}::/48`], userAgent: `Partner${i}App/[0-9]+\\.|${'x'.repeat(160)}`, header: { name: `x-team-${i}`, value: 'v'.repeat(200) } },
+        { ip: [`10.${i}.0.0/16`, `10.${i + 10}.0.0/16`], userAgent: `Partner${i}App/[0-9]+\\.|${'x'.repeat(160)}`, header: { name: `x-team-${i}`, value: 'v'.repeat(200) }, cookie: { name: `team_${i}`, value: 'c'.repeat(200) } },
       ]),
     )
     const res = validateConfig({ ...baseConfig, segments: big })
@@ -92,7 +104,7 @@ describe('설정 (G)', () => {
       const segs: Record<string, object> = {}
       for (let i = 0; i < 1 + rand(6); i++) {
         const rule: Record<string, unknown> = {}
-        if (rand(2)) rule.ip = Array.from({ length: 1 + rand(2) }, (_, j) => (rand(2) ? `10.${i}.${j}.0/${8 + rand(25)}` : `2001:db8:${i}:${j}::/${16 + rand(113)}`))
+        if (rand(2)) rule.ip = Array.from({ length: 1 + rand(2) }, (_, j) => `10.${i}.${j}.0/${8 + rand(25)}`)
         if (rand(2) || !rule.ip) rule.userAgent = `App${i}/[0-${rand(10)}]\\.`.repeat(1 + rand(4))
         if (rand(3) === 0) rule.header = { name: `x-team-${i}`, value: 'on'.repeat(1 + rand(5)) }
         segs[`s${'x'.repeat(rand(20))}${i}`] = rule
