@@ -45,12 +45,24 @@ export async function checkState(
   const findings: Finding[] = []
   const fix = opts.fix && !opts.dryRun
   let channel
+  let corrupt = false
   try {
-    channel = (await ctx.store.read()).state
+    const read = await ctx.store.read()
+    channel = read.state
+    corrupt = read.corrupt === true
   } catch (e) {
     return [{ id: 'state.kvs', level: 'fail', message: `KVS를 읽지 못했다: ${(e as Error).message}`, fix: 'provider.kvsArn과 AWS 권한을 확인한다' }]
   }
   if (!channel) {
+    const lost = await ctx.storage.getMirror().catch(() => null)
+    if (corrupt || lost) {
+      return [{
+        id: 'state.kvs',
+        level: 'fail',
+        message: `${corrupt ? 'KVS 값을 읽을 수 없다(손상됐거나 이 버전보다 새 형식)' : 'KVS에 상태가 없는데 stable 미러가 있다(상태가 지워졌다)'}. 방문자는 stable 미러(${lost ?? '없음'})를 받고, 카나리·고정·미리 보기는 동작하지 않는다`,
+        fix: lost ? `\`kkanari promote ${lost}\`로 상태를 다시 만든다` : '`kkanari promote <릴리스>`로 상태를 다시 만든다',
+      }]
+    }
     return [{ id: 'state.kvs', level: 'warn', message: 'KVS에 상태가 없다 (첫 배포 전)', fix: '`kkanari deploy`로 첫 릴리스를 올리고 `kkanari promote`한다' }]
   }
   findings.push({

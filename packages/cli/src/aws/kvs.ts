@@ -33,12 +33,13 @@ export class KvsChannelStore implements ChannelStore {
     this.client = client ?? new CloudFrontKeyValueStoreClient({ region: 'us-east-1' })
   }
 
-  async read(): Promise<{ state: ChannelState | null; version: string }> {
+  async read(): Promise<{ state: ChannelState | null; version: string; corrupt?: boolean }> {
     const described = await this.client.send(new DescribeKeyValueStoreCommand({ KvsARN: this.kvsArn }))
     const version = described.ETag ?? ''
     try {
       const res = await this.client.send(new GetKeyCommand({ KvsARN: this.kvsArn, Key: this.key }))
-      return { state: parseState(res.Value), version }
+      const state = parseState(res.Value)
+      return state ? { state, version } : { state, version, corrupt: true }
     } catch (e) {
       if (errorName(e) === 'ResourceNotFoundException' || httpStatus(e) === 404) return { state: null, version }
       throw e

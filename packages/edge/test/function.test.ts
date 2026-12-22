@@ -398,3 +398,19 @@ describe('빌드된 viewer-response 함수', () => {
     }
   })
 })
+
+describe('주소 깊이와 실행량', () => {
+  it('G-19 주소가 깊어져도 정규식 실행 횟수가 늘지 않는다 (구간마다 정규식을 돌려 100단계에서 503, 실측)', async () => {
+    const deep = (n: number) => '/' + Array.from({ length: n }, () => 'a').join('/')
+    const st = state({ weight: 10 })
+    const shallow = await regexCount({}, st, requestEvent(deep(2)))
+    const deeper = await regexCount({}, st, requestEvent(deep(70)))
+    expect(deeper.count).toBe(shallow.count)
+    expect(deeper.out.uri).toContain('/index.html')
+  })
+  it('G-20 상한을 넘는 깊이는 함수가 400으로 답한다', async () => {
+    const st = state({ weight: 10 })
+    const r = await regexCount({}, st, requestEvent('/' + 'a/'.repeat(500) + 'x'))
+    expect(r.out.statusCode).toBe(400)
+  })
+})

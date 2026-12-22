@@ -203,6 +203,13 @@ describe('상태 전이 applyAction', () => {
     const again = apply(out.channel!, out.rollout, { type: 'rollback', reason: '수동' })
     expect(again).toMatchObject({ channel: null, noop: true, events: [] })
   })
+  it('O-13 promote와 겹쳐 진 rollback은 revert를 안내한다 (실제 AWS에서 두 명령을 동시에 실행, 실측)', () => {
+    const promoted = apply(at(100), progressing(null), { type: 'promote' })
+    const late = apply(promoted.channel!, promoted.rollout, { type: 'rollback', reason: '긴급' })
+    expect(late.noop).toBe(true)
+    expect(late.notes.join(' ')).toContain('kkanari revert')
+    expect(late.notes.join(' ')).toContain(STABLE)
+  })
   it('revert: promote 뒤에 직전 stable로 되돌리고, 다시 하면 원래대로', () => {
     const promoted = apply(at(100), progressing(null), { type: 'promote' })
     const reverted = apply(promoted.channel!, promoted.rollout, { type: 'revert' })

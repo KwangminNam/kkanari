@@ -60,6 +60,8 @@ export function parseState(raw: unknown): ChannelState | null {
   }
   if (!raw || typeof raw !== 'object') return null
   var r = raw as Record<string, unknown>
+  // 형식 버전(v)이 1보다 크면 이 함수보다 새 형식이라 뜻을 잘못 읽을 수 있다. 읽지 않고 stable 미러로 간다
+  if (typeof r.v === 'number' && r.v > 1) return null
   if (!isReleaseId(r.s)) return null
   var canary = isReleaseId(r.c) && r.c !== r.s ? r.c : null
   var w = typeof r.w === 'number' && r.w >= 0 && r.w <= BUCKETS ? Math.floor(r.w) : 0
@@ -375,6 +377,9 @@ function compiled(opts: EdgeOptions): Compiled {
   return o._c
 }
 
+/** 주소를 '/'로 나눈 조각 수 상한. 실패 지점(400)의 1/4 아래로 둔다 */
+export var MAX_URI_PARTS = 80
+
 /**
  * 겹친 슬래시를 정리하고, 상위 폴더로 빠져나가려는 주소는 null(거절)을 돌려준다.
  * 인코딩은 풀지 않는다(S3 키와 그대로 대응해야 하므로). 인코딩된 슬래시·역슬래시·점 구간만 막는다.
@@ -385,12 +390,20 @@ export function normalizeUri(uri: string): string | null {
   var lower = uri.toLowerCase()
   if (lower.indexOf('%2f') >= 0 || lower.indexOf('%5c') >= 0 || lower.indexOf('%00') >= 0) return null
   var segs = uri.split('/')
+  // 구간이 많으면 아래 반복만으로 CloudFront 실행량 한도를 넘어 503이 난다 (실측: 200은 통과, 400은 실패).
+  // 누구나 5xx를 만들 수 있으면 오류율 지표가 흔들리므로 먼저 400으로 거절한다
+  if (segs.length > MAX_URI_PARTS) return null
   var out: string[] = []
   for (var i = 1; i < segs.length; i++) {
     var seg = segs[i] as string
     if (seg === '') continue
-    var plain = seg.toLowerCase().replace(/%2e/g, '.')
-    if (plain === '.' || plain === '..') return null
+    if (seg === '.' || seg === '..') return null
+    // 인코딩된 점 구간(%2e, .%2E, %2e%2e)은 6글자 이하다. 구간마다 정규식을 돌리면
+    // 깊은 주소(100단계 안팎)에서 CloudFront 실행량 한도를 넘어 503이 난다 (실측)
+    if (seg.length <= 6 && seg.indexOf('%') >= 0) {
+      var plain = seg.toLowerCase().split('%2e').join('.')
+      if (plain === '.' || plain === '..') return null
+    }
     out.push(seg)
   }
   var res = '/' + out.join('/')

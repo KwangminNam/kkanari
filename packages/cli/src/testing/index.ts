@@ -33,7 +33,8 @@ export class MemoryChannelStore implements ChannelStore {
   }
 
   async read() {
-    return { state: this.state, version: String(this.counter) }
+    const state = this.state
+    return state === null && this.raw !== null ? { state, version: String(this.counter), corrupt: true } : { state, version: String(this.counter) }
   }
 
   async write(state: ChannelState, expectedVersion: string) {

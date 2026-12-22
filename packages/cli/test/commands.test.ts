@@ -179,6 +179,39 @@ describe('배포 (D)', () => {
     expect(ctx.storage.mirror).toBe(STABLE)
     expect(ctx.storage.rollout).toMatchObject({ phase: 'idle', previousStable: null })
   })
+  it('D-13 상태가 없는데 stable 미러가 있으면 첫 배포로 처리하지 않는다 (카나리 없이 전체에 나가는 것을 막는다)', async () => {
+    const ctx = makeCtx({ channel: null, releases: [STABLE] })
+    ctx.storage.mirror = STABLE
+    const { cwd } = makeDist(CANARY)
+    const r = await deploy(ctx, { cwd, skipBuild: true, release: CANARY })
+    expect(r.ok).toBe(false)
+    if (!r.ok) {
+      expect(r.exitCode).toBe(3)
+      expect(r.message).toContain(`kkanari promote ${STABLE}`)
+      expect(r.message).toContain('--first')
+    }
+    expect(ctx.store.raw).toBeNull()
+    expect(ctx.storage.releases.has(CANARY)).toBe(false)
+  })
+  it('D-14 KVS 값이 손상돼도 같은 이유로 멈춘다. --first면 진행한다', async () => {
+    const ctx = makeCtx({ channel: null, releases: [STABLE] })
+    ctx.storage.mirror = STABLE
+    ctx.store.raw = 'not json {{{'
+    const { cwd } = makeDist(CANARY)
+    const r = await deploy(ctx, { cwd, skipBuild: true, release: CANARY })
+    expect(r.ok).toBe(false)
+    expect(ctx.store.raw).toBe('not json {{{')
+    ok(await deploy(ctx, { cwd, skipBuild: true, release: CANARY, first: true }))
+    expect(ctx.store.state?.stable).toBe(CANARY)
+  })
+  it('D-15 손상된 상태는 promote로 복구한다', async () => {
+    const ctx = makeCtx({ channel: null, releases: [STABLE] })
+    ctx.storage.mirror = STABLE
+    ctx.store.raw = '{"v":99,"s":"' + STABLE + '"}'
+    expect(ctx.store.state).toBeNull()
+    ok(await runAction(ctx, { type: 'promote', release: STABLE }))
+    expect(ctx.store.state).toMatchObject({ stable: STABLE, canary: null })
+  })
   it('D-12 exclude에 맞는 파일은 올리지 않는다', async () => {
     const ctx = makeCtx({ releases: [STABLE], config: { build: { command: 'true', outDir: 'dist', exclude: ['**/*.map'] } } })
     const { cwd } = makeDist(CANARY)

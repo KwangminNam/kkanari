@@ -25,7 +25,7 @@ const HELP = `kkanari — 정적 프론트엔드 카나리 배포
 사용법: kkanari <명령> [옵션]
 
 배포
-  deploy [--weight <n>] [--release <id>] [--skip-build] [--replace] [--preview] [--watch]
+  deploy [--weight <n>] [--release <id>] [--skip-build] [--replace] [--preview] [--watch] [--first]
          [--if-busy skip|preview|replace|fail]   다른 canary가 진행 중일 때 (기본 fail)
                       빌드 → 업로드 → 카나리 시작
   status              현재 상태
@@ -73,7 +73,7 @@ const NEEDS_METRICS = new Set(['status', 'tick', 'watch', 'ui'])
 
 /** 값을 받지 않는 플래그. 여기 없는 `--이름`은 뒤의 인자를 값으로 가져간다 */
 const BOOLEAN_FLAGS = new Set([
-  'json', 'yes', 'dry-run', 'help', 'skip-build', 'replace', 'preview', 'watch', 'through-approval',
+  'json', 'yes', 'dry-run', 'help', 'skip-build', 'replace', 'first', 'preview', 'watch', 'through-approval',
   'print', 'with-distribution', 'force', 'prepare', 'preflight', 'fix', 'no-wait', 'test',
 ])
 
@@ -225,6 +225,7 @@ async function main(argv: string[]): Promise<number> {
           ...(typeof flags.release === 'string' ? { release: flags.release } : {}),
           skipBuild: flags['skip-build'] === true,
           replace: flags.replace === true,
+          first: flags.first === true,
           preview: flags.preview === true,
         })
         const code = finish(

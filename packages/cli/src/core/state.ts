@@ -432,7 +432,14 @@ export function applyAction(
     }
 
     case 'rollback': {
-      if (!channel?.canary) return done(null, rollout, { noop: true, notes: ['canary가 없다. 바꾼 것이 없다'] })
+      if (!channel?.canary) {
+        // 롤백하려는 사이에 다른 사람·자동 진행이 promote했을 수 있다. 그때 필요한 명령을 알려 준다
+        const notes = ['canary가 없다. 바꾼 것이 없다']
+        if (channel && rollout.previousStable) {
+          notes.push(`지금 stable은 ${channel.stable}이다. 방금 전환된 것을 되돌리려면 \`kkanari revert\` (직전 stable ${rollout.previousStable})`)
+        }
+        return done(null, rollout, { noop: true, notes })
+      }
       return done(
         { ...channel, canary: null, weight: 0, segments: [] },
         idleFields(rollout),

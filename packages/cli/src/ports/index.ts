@@ -4,8 +4,8 @@ import type { NotifyEvent, RolloutState } from '../core/state.js'
 
 /** KVS. 엣지가 읽는 값 하나를 통째로 읽고 쓴다 */
 export interface ChannelStore {
-  /** 값이 없거나 형식이 틀리면 state는 null */
-  read(): Promise<{ state: ChannelState | null; version: string }>
+  /** 값이 없거나 형식이 틀리면 state는 null. 값은 있는데 읽을 수 없으면 corrupt가 true */
+  read(): Promise<{ state: ChannelState | null; version: string; corrupt?: boolean }>
   /** expectedVersion이 그새 바뀌었으면 ConflictError */
   write(state: ChannelState, expectedVersion: string): Promise<{ version: string }>
 }

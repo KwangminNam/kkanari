@@ -22,6 +22,8 @@ export interface DeployArgs {
   replace?: boolean
   /** 올리기만 하고 트래픽은 주지 않는다. `?__canary=<id>`로만 볼 수 있다 */
   preview?: boolean
+  /** KVS 상태가 없는데 이전 stable 흔적이 있어도 첫 배포로 진행한다 */
+  first?: boolean
   /** 설정 파일이 있는 폴더. outDir와 빌드 명령의 기준 */
   cwd: string
   /**
@@ -148,6 +150,21 @@ export async function deploy(ctx: Ctx, args: DeployArgs): Promise<CommandResult<
   const pre = applyAction(channel, reconcile(channel, stored.rollout, now).rollout, action, { config, now, actor: ctx.actor })
   if (!pre.ok) return { ok: false, exitCode: pre.code === 'invalid' ? 2 : 3, message: pre.message }
   if (args.preview && !channel) return { ok: false, exitCode: 3, message: 'stable이 아직 없다. 첫 배포는 --preview 없이 한다' }
+  if (!channel && !args.first) {
+    // 상태가 지워졌거나 손상됐을 때 첫 배포로 처리하면 새 릴리스가 카나리 없이 모든 방문자에게 나간다
+    const mirror = await ctx.storage.getMirror()
+    if (mirror) {
+      return {
+        ok: false,
+        exitCode: 3,
+        message:
+          `KVS에 상태가 없거나 읽을 수 없는데 stable 미러(${mirror})가 있다. 첫 배포가 아니다.\n` +
+          `이대로 배포하면 ${release}가 카나리 없이 모든 방문자에게 나간다. 지금 방문자는 미러(${mirror})를 받고 있다.\n` +
+          `  복구: kkanari promote ${mirror}  (그 뒤 다시 deploy)\n` +
+          `  정말 첫 배포로 진행: kkanari deploy --first`,
+      }
+    }
+  }
 
   const base = `/${config.provider.prefix}/${release}/`
   if (!args.skipBuild) {

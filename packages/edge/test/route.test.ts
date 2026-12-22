@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  MAX_URI_PARTS,
+  parseState,
+  normalizeUri,
   STABLE_MIRROR,
   bucketOf,
   buildQuery,
@@ -564,3 +567,33 @@ describe('glob 비교 (정규식 없이)', () => {
   })
 })
 
+
+describe('깊은 주소와 상태 버전 (실제 CloudFront에서 찾은 것)', () => {
+  it('U-01 조각이 상한을 넘는 주소는 거절한다 (깊은 주소가 실행량 한도를 넘어 503이 났다, 실측)', () => {
+    const deep = (n: number) => '/' + Array.from({ length: n }, () => 'a').join('/')
+    expect(normalizeUri(deep(MAX_URI_PARTS - 1))).not.toBeNull()
+    expect(normalizeUri(deep(MAX_URI_PARTS))).toBeNull()
+    expect(normalizeUri(deep(3000))).toBeNull()
+    expect(normalizeUri('/' + '/'.repeat(4000) + 'x')).toBeNull()
+    expect(route(input({ uri: deep(500) }), state(), options(), deps).kind).toBe('deny')
+    // 길기만 하고 얕은 주소는 통과한다
+    expect(normalizeUri('/' + 'a'.repeat(6000))).toBe('/' + 'a'.repeat(6000))
+  })
+  it('U-02 인코딩된 점 구간은 모든 조합을 막는다 (정규식 없이)', () => {
+    const dots = ['.', '..', '%2e', '%2E', '%2e%2e', '%2E%2e', '.%2e', '%2e.', '.%2E', '%2E.']
+    for (const d of dots) {
+      expect(normalizeUri(`/a/${d}/b`), d).toBeNull()
+      expect(normalizeUri(`/${d}`), d).toBeNull()
+    }
+    // 점 구간이 아닌 것은 그대로
+    for (const ok of ['...', '.a', 'a.', '%2e%2e%2e', '%2ea', '.well-known', '%20']) {
+      expect(normalizeUri(`/a/${ok}/b`), ok).toBe(`/a/${ok}/b`)
+    }
+  })
+  it('U-03 형식 버전이 더 높은 상태는 읽지 않는다 (stable 미러로 간다)', () => {
+    expect(parseState({ v: 1, s: 'aaa1111' })).not.toBeNull()
+    expect(parseState({ s: 'aaa1111' })).not.toBeNull()
+    expect(parseState({ v: 2, s: 'aaa1111', c: 'bbb2222', w: 10000 })).toBeNull()
+    expect(parseState('{"v":99,"s":"aaa1111","c":"bbb2222","w":10000}')).toBeNull()
+  })
+})

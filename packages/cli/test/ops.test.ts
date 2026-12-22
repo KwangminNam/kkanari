@@ -734,6 +734,20 @@ describe('doctor: 설정과 상태', () => {
     expect(findings[0]).toMatchObject({ id: 'state.kvs', level: 'warn' })
     expect(findings[0]?.message).toContain('첫 배포 전')
   })
+  it('KVS 값이 손상됐거나 지워졌으면(미러가 있음) 실패로 알리고 복구 명령을 준다', async () => {
+    const lost = makeCtx({ channel: null })
+    lost.storage.mirror = STABLE
+    const a = await checkState(lost)
+    expect(a).toHaveLength(1)
+    expect(a[0]).toMatchObject({ id: 'state.kvs', level: 'fail' })
+    expect(a[0]?.fix).toContain(`kkanari promote ${STABLE}`)
+
+    const corrupt = makeCtx({ channel: null })
+    corrupt.store.raw = 'not json'
+    const b = await checkState(corrupt)
+    expect(b[0]).toMatchObject({ id: 'state.kvs', level: 'fail' })
+    expect(b[0]?.message).toContain('읽을 수 없다')
+  })
   it('미완성 릴리스를 찾는다: stable·canary는 실패, 미리 보기는 경고', async () => {
     const ctx = makeCtx({ channel: { stable: STABLE, canary: CANARY, weight: 5, salt: CANARY, previews: ['f0f0f0f'] }, releases: [STABLE] })
     const findings = await checkState(ctx)

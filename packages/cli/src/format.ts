@@ -29,7 +29,11 @@ export function formatGuard(v: Verdict): string {
 export function formatStatus(s: Status): string {
   const lines: string[] = [`app      ${s.app}`]
   if (!s.stable) {
-    lines.push('stable   없음. 첫 배포를 한다: kkanari deploy')
+    lines.push(
+      s.mirror
+        ? `stable   읽을 수 없음. KVS에 상태가 없거나 손상됐다. 방문자는 stable 미러(${s.mirror})를 받는다\n복구     kkanari promote ${s.mirror}`
+        : 'stable   없음. 첫 배포를 한다: kkanari deploy',
+    )
     return lines.join('\n')
   }
   lines.push(`stable   ${s.stable}${s.previousStable ? `   (직전 ${s.previousStable})` : ''}`)
