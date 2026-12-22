@@ -39,8 +39,8 @@ resource "aws_s3_bucket_public_access_block" "web" {
 module "canary" {
   source       = "../../infra/terraform"
   name         = local.name
-  bucket_name  = aws_s3_bucket.web.bucket
-  routing_mode = "spa"
+  bucket_name = aws_s3_bucket.web.bucket
+  app         = "shop"
   # 실측용 대상 정의는 segments.auto.tfvars.json(gitignore)에 둔다. 사무실 IP 같은 값이 레포에 올라가지 않게
   segments = var.segments
 }
@@ -87,6 +87,14 @@ resource "aws_cloudfront_distribution" "web" {
     }
   }
 
+  # 평범한 SPA 호스팅 설정. 버킷 루트(사내 배포)가 쓴다. 없는 주소는 index.html로 답한다
+  custom_error_response {
+    error_code            = 403
+    response_code         = 200
+    response_page_path    = "/index.html"
+    error_caching_min_ttl = 10
+  }
+
   restrictions {
     geo_restriction { restriction_type = "none" }
   }
@@ -97,7 +105,7 @@ resource "aws_cloudfront_distribution" "web" {
 data "aws_iam_policy_document" "bucket" {
   statement {
     actions   = ["s3:GetObject"]
-    resources = ["${aws_s3_bucket.web.arn}/releases/*"]
+    resources = ["${aws_s3_bucket.web.arn}/*"]
     principals {
       type        = "Service"
       identifiers = ["cloudfront.amazonaws.com"]
@@ -112,8 +120,8 @@ data "aws_iam_policy_document" "bucket" {
     effect  = "Deny"
     actions = ["s3:GetObject"]
     resources = [
-      "${aws_s3_bucket.web.arn}/releases/_canary/*",
-      "${aws_s3_bucket.web.arn}/releases/*/_release.json",
+      "${aws_s3_bucket.web.arn}/_kk/_canary/*",
+      "${aws_s3_bucket.web.arn}/_kk/*/_release.json",
     ]
     principals {
       type        = "Service"

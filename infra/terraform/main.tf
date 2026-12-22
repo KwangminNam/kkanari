@@ -7,11 +7,12 @@ locals {
   # packages/edge의 EdgeOptions와 항목이 정확히 같아야 한다.
   # proto는 CLI가 맞춰 보는 버전이다. 손으로 바꾸지 않는다.
   edge_options = {
-    proto            = 2
+    proto            = 3
     key              = var.kvs_key
     prefix           = var.prefix
-    routing          = var.routing_mode
-    trailingSlash    = var.trailing_slash
+    # 설정 확인값. CLI의 configId()와 같은 식이다: sha256("<앱>|<KVS ARN>|<키>")의 앞 8자
+    id               = substr(sha256("${local.app}|${aws_cloudfront_key_value_store.this.arn}|${var.kvs_key}"), 0, 8)
+    now              = var.public_status
     pagePatterns     = var.page_patterns
     alwaysStable     = var.always_stable
     cookie           = var.cookie_name
@@ -20,6 +21,7 @@ locals {
     stableUserAgents = [for ua in var.stable_user_agents : lower(ua)]
   }
 
+  app         = var.app == null ? var.name : var.app
   placeholder = "\"__CANARY_OPTIONS__\""
 
   # 대상을 쓰지 않으면 segments 항목을 넣지 않는다 (CLI의 toEdgeOptions와 같은 모양, doctor 비교용).
@@ -33,7 +35,8 @@ locals {
   kvs_actions = [
     "cloudfront-keyvaluestore:DescribeKeyValueStore",
     "cloudfront-keyvaluestore:GetKey",
-    "cloudfront-keyvaluestore:PutKey",
+    # 두 키(상태와 진행 상태)를 한 번에 쓴다
+    "cloudfront-keyvaluestore:UpdateKeys",
   ]
 }
 
@@ -42,17 +45,42 @@ resource "random_id" "secret" {
   byte_length = 16
 }
 
-# 값은 CLI가 쓴다(PutKey + IfMatch). 여기서 키·값을 관리하면 드리프트가 난다.
+# 값은 CLI가 쓴다(UpdateKeys + IfMatch).
 # AWS에 들어가는 comment·description은 ASCII로만 적는다 (IAM은 한글을 받지 않는다).
 resource "aws_cloudfront_key_value_store" "this" {
   name    = "${var.name}-canary"
   comment = "kkanari channel state (${var.name}). Values are written by the kkanari CLI"
 }
 
+# 처음의 "카나리 없음" 값. 키가 있어야 CLI가 "설정이 맞다"는 것을 알고(없으면 확인하지 못했다고 한다),
+# 상태 주소(_canary/now)가 null 대신 카나리 없음을 돌려준다. 만든 뒤의 값은 CLI가 바꾸므로 따라가지 않는다
+resource "aws_cloudfrontkeyvaluestore_key" "state" {
+  key_value_store_arn = aws_cloudfront_key_value_store.this.arn
+  key                 = var.kvs_key
+  value               = jsonencode({ v = 2, c = null, w = 0, x = "", p = [], e = null, a = local.app, r = 0 })
+
+  lifecycle {
+    ignore_changes = [value]
+  }
+}
+
+resource "aws_cloudfrontkeyvaluestore_key" "run" {
+  key_value_store_arn = aws_cloudfront_key_value_store.this.arn
+  key                 = "${var.kvs_key}.run"
+  value               = jsonencode({ v = 1, r = 0 })
+
+  lifecycle {
+    ignore_changes = [value]
+  }
+
+  # 같은 저장소에 동시에 쓰면 ETag가 겹쳐 거절된다
+  depends_on = [aws_cloudfrontkeyvaluestore_key.state]
+}
+
 resource "aws_cloudfront_function" "viewer_request" {
   name    = "${var.name}-canary-viewer-request"
   runtime = "cloudfront-js-2.0"
-  comment = "kkanari: rewrite to release folder (${var.name})"
+  comment = "kkanari: send chosen visitors to the canary release (${var.name})"
   publish = true
   code    = replace(file("${path.module}/functions/viewer-request.js"), local.placeholder, local.function_options)
 
@@ -69,19 +97,26 @@ resource "aws_cloudfront_function" "viewer_response" {
 
 # ───────────────────────── IAM 정책 문서 (bucket_name이 있을 때만) ─────────────────────────
 
-# kkanari deploy
+# kkanari canary (올리고 시작한다)
 data "aws_iam_policy_document" "deploy" {
   count = local.iam_enabled ? 1 : 0
 
   statement {
-    sid       = "ReadReleases"
+    sid       = "ReadToolFolder"
     actions   = ["s3:GetObject"]
     resources = ["${local.bucket_arn}/${var.prefix}/*"]
   }
 
-  # 릴리스 폴더는 새 파일만 쓴다. If-None-Match 없는 쓰기(덮어쓰기)를 정책으로 막는다
+  # 버킷 루트는 읽기만 한다. 사내 배포가 있었는지 index.html의 ETag로 본다
   statement {
-    sid       = "NewReleaseObjectsOnly"
+    sid       = "ReadRootIndex"
+    actions   = ["s3:GetObject"]
+    resources = ["${local.bucket_arn}/index.html"]
+  }
+
+  # 새 파일만 쓴다. If-None-Match 없는 쓰기(덮어쓰기)를 정책으로 막는다. 지우는 권한은 없다
+  statement {
+    sid       = "NewObjectsOnly"
     actions   = ["s3:PutObject"]
     resources = ["${local.bucket_arn}/${var.prefix}/*"]
 
@@ -92,33 +127,11 @@ data "aws_iam_policy_document" "deploy" {
     }
   }
 
-  # 진행 상태와 stable 미러는 덮어써야 한다
+  # 폴더 조건을 붙이지 않는다. 붙이면 없는 파일에 404가 아니라 403이 와서 "아직 없음"과 "권한 없음"을 구분하지 못한다
   statement {
-    sid     = "WriteStateAndMirror"
-    actions = ["s3:PutObject"]
-    resources = [
-      "${local.bucket_arn}/${var.prefix}/_canary/*",
-      "${local.bucket_arn}/${var.prefix}/_stable/*",
-    ]
-  }
-
-  # 첫 배포처럼 deploy가 바로 promote할 때 stable 미러의 옛 파일을 치운다
-  statement {
-    sid       = "MirrorCleanup"
-    actions   = ["s3:DeleteObject"]
-    resources = ["${local.bucket_arn}/${var.prefix}/_stable/*"]
-  }
-
-  statement {
-    sid       = "ListReleases"
+    sid       = "List"
     actions   = ["s3:ListBucket"]
     resources = [local.bucket_arn]
-
-    condition {
-      test     = "StringLike"
-      variable = "s3:prefix"
-      values   = ["${var.prefix}/*"]
-    }
   }
 
   statement {
@@ -126,62 +139,47 @@ data "aws_iam_policy_document" "deploy" {
     actions   = local.kvs_actions
     resources = [aws_cloudfront_key_value_store.this.arn]
   }
-  # guard가 CloudWatch 지표를 쓸 때 tick·watch가 읽는다. 리소스로 좁힐 수 없는 읽기 전용 권한이다
-  statement {
-    sid       = "ReadGuardMetrics"
-    actions   = ["cloudwatch:GetMetricData"]
-    resources = ["*"]
-  }
 }
 
-# set, approve, promote, rollback, revert, pause, resume, tick, watch, status, list
-# 릴리스 폴더에는 쓰지 못한다.
+# set, rollback, finish, status, history. 릴리스 파일은 쓰지 못한다
 data "aws_iam_policy_document" "control" {
   count = local.iam_enabled ? 1 : 0
 
   statement {
-    sid       = "ReadReleases"
+    sid       = "ReadToolFolder"
     actions   = ["s3:GetObject"]
     resources = ["${local.bucket_arn}/${var.prefix}/*"]
   }
 
   statement {
-    sid     = "WriteStateAndMirror"
-    actions = ["s3:PutObject"]
-    resources = [
-      "${local.bucket_arn}/${var.prefix}/_canary/*",
-      "${local.bucket_arn}/${var.prefix}/_stable/*",
-    ]
+    sid       = "ReadRootIndex"
+    actions   = ["s3:GetObject"]
+    resources = ["${local.bucket_arn}/index.html"]
   }
 
+  # 이력만 쓴다. 한 건에 파일 하나라 덮어쓰지 않는다
   statement {
-    sid       = "MirrorCleanup"
-    actions   = ["s3:DeleteObject"]
-    resources = ["${local.bucket_arn}/${var.prefix}/_stable/*"]
-  }
-
-  statement {
-    sid       = "ListReleases"
-    actions   = ["s3:ListBucket"]
-    resources = [local.bucket_arn]
+    sid       = "WriteHistory"
+    actions   = ["s3:PutObject"]
+    resources = ["${local.bucket_arn}/${var.prefix}/_canary/*"]
 
     condition {
-      test     = "StringLike"
-      variable = "s3:prefix"
-      values   = ["${var.prefix}/*"]
+      test     = "Null"
+      variable = "s3:if-none-match"
+      values   = ["false"]
     }
+  }
+
+  statement {
+    sid       = "List"
+    actions   = ["s3:ListBucket"]
+    resources = [local.bucket_arn]
   }
 
   statement {
     sid       = "ChannelState"
     actions   = local.kvs_actions
     resources = [aws_cloudfront_key_value_store.this.arn]
-  }
-  # guard가 CloudWatch 지표를 쓸 때 tick·watch가 읽는다. 리소스로 좁힐 수 없는 읽기 전용 권한이다
-  statement {
-    sid       = "ReadGuardMetrics"
-    actions   = ["cloudwatch:GetMetricData"]
-    resources = ["*"]
   }
 }
 
@@ -257,7 +255,7 @@ data "aws_iam_policy_document" "control_trust" {
     }
 
     # production 환경(승인자를 거는 수동 실행)과 kkanari-tick 환경(예약 실행)만 받는다.
-    # "기본 브랜치의 아무 작업"을 허용하면 main에 머지된 다른 워크플로가 승인 없이 promote·rollback을 할 수 있다
+    # "기본 브랜치의 아무 작업"을 허용하면 main에 머지된 다른 워크플로가 승인 없이 비율을 올리거나 끝낼 수 있다
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
@@ -296,7 +294,7 @@ resource "aws_iam_role" "control" {
   count = local.oidc_enabled ? 1 : 0
 
   name               = "${var.name}-kkanari-control"
-  description        = "kkanari: set, approve, promote, rollback, tick (${var.name})"
+  description        = "kkanari: set, rollback, finish (${var.name})"
   assume_role_policy = one(data.aws_iam_policy_document.control_trust[*].json)
 
   lifecycle {

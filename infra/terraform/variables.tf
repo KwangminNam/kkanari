@@ -9,15 +9,15 @@ variable "name" {
 }
 
 variable "bucket_name" {
-  description = "릴리스를 올리는 S3 버킷 이름. IAM 정책·역할을 만들 때만 필요하다. ARN이 아니라 이름을 받는 이유: 같은 apply에서 만드는 버킷의 ARN은 plan 때 정해지지 않아 count를 계산할 수 없다."
+  description = "사이트 버킷 이름(사내 배포가 루트에 올리는 그 버킷). IAM 정책·역할을 만들 때만 필요하다. ARN이 아니라 이름을 받는 이유: 같은 apply에서 만드는 버킷의 ARN은 plan 때 정해지지 않아 count를 계산할 수 없다."
   type        = string
   default     = null
 }
 
 variable "prefix" {
-  description = "버킷 안의 릴리스 폴더 접두어. 앞뒤 슬래시 없이. kkanari.config.ts의 provider.prefix와 같아야 한다."
+  description = "버킷 안의 도구 폴더 이름. 카나리 릴리스가 <prefix>/<id>/에 올라간다. 앞뒤 슬래시 없이. kkanari.config.ts의 provider.prefix와 같아야 한다."
   type        = string
-  default     = "releases"
+  default     = "_kk"
 
   validation {
     condition     = can(regex("^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$", var.prefix))
@@ -31,31 +31,26 @@ variable "kvs_key" {
   default     = "state"
 }
 
-variable "routing_mode" {
-  description = "spa: 확장자 없는 경로는 모두 index.html. static: Next.js static export처럼 경로마다 HTML 파일이 있다."
+variable "app" {
+  description = "앱 이름. kkanari.config.ts의 app과 같아야 한다. 생략하면 name을 쓴다."
   type        = string
-  default     = "spa"
-
-  validation {
-    condition     = contains(["spa", "static"], var.routing_mode)
-    error_message = "routing_mode는 \"spa\" 또는 \"static\"이어야 한다."
-  }
+  default     = null
 }
 
-variable "trailing_slash" {
-  description = "static 모드에서 /products를 /products/index.html로 볼지 (Next.js의 trailingSlash)."
+variable "public_status" {
+  description = "/<prefix>/_canary/now로 지금 상태(카나리 ID, 비율, 만료, 대상 이름)를 공개할지. kkanari.config.ts의 provider.publicStatus와 같아야 한다."
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "page_patterns" {
-  description = "확장자가 있어도 페이지로 볼 경로 glob. '/'로 시작한다."
+  description = "확장자가 있어도 화면으로 볼 주소 glob. '/'로 시작한다."
   type        = list(string)
   default     = []
 }
 
 variable "always_stable" {
-  description = "항상 stable에서 주는 경로 glob."
+  description = "항상 버킷 루트에서 주는 주소 glob."
   type        = list(string)
   default     = ["/robots.txt", "/sitemap*.xml", "/.well-known/**"]
 }

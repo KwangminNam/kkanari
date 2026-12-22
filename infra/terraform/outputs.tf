@@ -24,7 +24,7 @@ output "deploy_policy_json" {
 }
 
 output "control_policy_json" {
-  description = "set·approve·promote·rollback·tick 등에 필요한 IAM 정책. bucket_name이 없으면 null"
+  description = "set·rollback·finish 등에 필요한 IAM 정책(릴리스 파일은 쓰지 못한다). bucket_name이 없으면 null"
   value       = one(data.aws_iam_policy_document.control[*].json)
 }
 
@@ -43,9 +43,9 @@ output "control_role_arn" {
   value       = one(aws_iam_role.control[*].arn)
 }
 
-output "not_found_page_path" {
-  description = "custom_error_response의 response_page_path에 넣는다 (static 라우팅)"
-  value       = "/${var.prefix}/_stable/404.html"
+output "app" {
+  description = "KVS 값에 적힌 앱 이름. kkanari.config.ts의 app에 넣는다"
+  value       = local.app
 }
 
 output "edge_options" {

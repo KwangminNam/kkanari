@@ -27,7 +27,7 @@
 | 명령: `canary`, `set`, `rollback`, `finish`, `status`, `history`. `deploy`·`promote`·`revert`는 안내 후 2 | 완료 (가짜 AWS로만 확인) |
 | 다음 명령 안내 한곳에서 만들기 (R5)와 그 명령을 실제로 실행하는 테스트 | 완료 (가짜 AWS로만 확인) |
 | KVS 호출 수 예산 테스트 (24-5의 ①) | 완료 (가짜 AWS로만 확인) |
-| 최소 Terraform (함수 옵션 `id`·`now`, 첫 "카나리 없음" 값) | |
+| 최소 Terraform (함수 옵션 `id`·`now`, 첫 "카나리 없음" 값, 역할의 `UpdateKeys`) | 완료 (`terraform validate`만. 적용은 아직) |
 | 새 구조의 README | |
 | 개인 AWS에서 한 바퀴 | |
 
@@ -43,7 +43,5 @@
 - 실제 AWS에서는 아직 한 번도 돌리지 않았다. `UpdateKeys`, 엣지 함수 안의 `Date.now()`, 함수가 직접 만드는 JSON 응답(`_canary/now`)은 실측이 필요하다.
 - 앱 소유자 확인은 `owner.json`만 본다. 주인 파일이 지워졌을 때 다른 앱이 차지하는 것(H1)은 아직 막지 않는다.
 - `provider.originPath`(버킷을 여러 서비스가 나눠 쓰는 경우)는 아직 없다. 버킷 루트의 `index.html`을 사내 배포로 본다.
-
-- `infra/terraform`의 함수 옵션은 옛 모양(`routing`, `trailing_slash`, `proto = 2`)이다. 최소 Terraform 단위에서 고친다.
 - `@kkanari/runtime`의 패널은 "없는 버전" 표시(`__cv_pin=-`)를 아직 읽지 않는다.
 - `docs/`의 다른 문서와 README는 옛 구조를 설명한다.
