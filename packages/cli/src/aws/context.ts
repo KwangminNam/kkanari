@@ -3,6 +3,7 @@ import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts'
 import type { Ctx } from '../commands/context.js'
 import type { ResolvedConfig } from '../core/config.js'
 import type { Logger } from '../ports/index.js'
+import { AwsInfra } from './infra.js'
 import { KvsChannelStore } from './kvs.js'
 import { S3ReleaseStorage } from './s3.js'
 
@@ -32,10 +33,16 @@ export async function createAwsContext(config: ResolvedConfig, opts: { log: Logg
     actor: await resolveActor(config.provider.region),
     log: opts.log,
     dryRun: opts.dryRun,
-    fetch: async (url) => {
-      const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10_000) })
-      await res.arrayBuffer().catch(() => undefined)
-      return { status: res.status }
+    infra: new AwsInfra(config.provider.region),
+    fetch: async (url, headers) => {
+      const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10_000), ...(headers ? { headers } : {}) })
+      const out: Record<string, string> = {}
+      res.headers.forEach((value, name) => {
+        out[name.toLowerCase()] = value
+      })
+      const cookies = res.headers.getSetCookie?.() ?? []
+      if (cookies.length) out['set-cookie'] = cookies.join('\n')
+      return { status: res.status, headers: out, body: Buffer.from(await res.arrayBuffer()) }
     },
   }
 }

@@ -17,6 +17,7 @@ kkanari rollback            # turn it off. Everyone is back on your normal deplo
 kkanari finish              # after your normal deploy shipped the feature: end the canary
 kkanari status              # what visitors see right now
 kkanari history             # who did what, and when
+kkanari doctor              # check config, KVS, bucket, distribution and site against each other
 ```
 
 > **About the name.** *Kkanari* (까나리) is a small fish used to make *kkanari-aekjeot*, a Korean fish sauce you add a little at a time while tasting. That is what a canary release does. It also sounds like "canary".
@@ -59,9 +60,9 @@ This branch has the smallest working loop of the new structure. Progress is trac
 - `finish` was refused before the root deploy and accepted after it
 - with the KeyValueStore value corrupted, every visitor got the normal deploy; with it deleted, commands exited 1 without writing, and `terraform apply` restored it
 
-**Not on this branch yet** (being ported from `packages/cli/legacy/`): automatic progression and automatic rollback from metrics, alerts, the local control screen (`ui`), `doctor`, previews and visitor segments, the CloudFormation quick start, GitHub Actions workflows. The `main` branch still has the previous structure, where every deploy went through kkanari.
+**Not on this branch yet** (being ported from `packages/cli/legacy/`): automatic progression and automatic rollback from metrics, alerts, the local control screen (`ui`), previews and visitor segments, the CloudFormation quick start, GitHub Actions workflows. The `main` branch still has the previous structure, where every deploy went through kkanari.
 
-240 local tests pass.
+276 local tests pass.
 
 ## Try it
 
@@ -122,9 +123,10 @@ import { canary } from '@kkanari/vite'
 export default defineConfig({ plugins: [canary()] })
 ```
 
-**5. Run a canary.**
+**5. Check, then run a canary.**
 
 ```bash
+kkanari doctor                # nothing is changed. Fix what it reports first
 kkanari canary --weight 5     # prints the next commands you can run
 kkanari set 50
 kkanari rollback              # or: deploy the feature your normal way, then `kkanari finish`

@@ -248,7 +248,13 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
         let got: string
         try {
           const res = await ctx.fetch(url)
-          got = res.status === 200 ? '' : `응답 ${res.status}`
+          // SPA 오류 응답은 없는 파일에도 200과 index.html을 준다. 상태 코드가 아니라 내용을 비교한다
+          got =
+            res.status !== 200
+              ? `응답 ${res.status}`
+              : createHash('md5').update(res.body).digest('hex') === asset.md5
+                ? ''
+                : '올린 파일과 내용이 다르다. 오류 응답이 다른 파일을 대신 준 것일 수 있다'
         } catch (e) {
           got = (e as Error).message
         }

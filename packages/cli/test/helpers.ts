@@ -7,7 +7,10 @@ import type { Ctx } from '../src/commands/context.js'
 import { emptyChannel } from '../src/core/actions.js'
 import { validateConfig, type CanaryConfig, type ResolvedConfig } from '../src/core/config.js'
 import type { RunState } from '../src/core/run.js'
-import { FakeClock, MemoryChannelStore, MemoryReleaseStorage } from '../src/testing/index.js'
+import { buildFunctionCode } from '@kkanari/edge'
+import { toEdgeOptions } from '../src/core/config.js'
+import { FakeClock, MemoryChannelStore, MemoryInfra, MemoryReleaseStorage } from '../src/testing/index.js'
+import { FakeSite } from '../src/testing/site.js'
 
 export const A = 'a1b2c3d'
 export const B = 'b2c3d4e'
@@ -25,6 +28,7 @@ export const baseConfig: CanaryConfig = {
     bucket: 'shop-site',
     kvsArn: 'arn:aws:cloudfront::123456789012:key-value-store/abcd',
     siteUrl: 'https://shop.example.com',
+    distributionId: 'E1TESTDIST',
   },
   build: { command: 'true', outDir: 'dist' },
 }
@@ -66,7 +70,41 @@ export interface TestCtx extends Ctx {
   storage: MemoryReleaseStorage
   clock: FakeClock
   logs: string[]
+  /** 사이트 주소로 요청한 것 */
   fetched: string[]
+  /** 실제 엣지 함수 코드를 돌리는 가짜 사이트 */
+  site: FakeSite
+  infra: MemoryInfra
+}
+
+export const DIST = 'E1TESTDIST'
+export const REQ_ARN = 'arn:aws:cloudfront::123456789012:function/shop-canary-viewer-request'
+export const RES_ARN = 'arn:aws:cloudfront::123456789012:function/shop-canary-viewer-response'
+
+/** Terraform 모듈을 적용하고 함수를 붙인 상태의 배포·함수·버킷 정책 */
+export function attachedInfra(config: ResolvedConfig): MemoryInfra {
+  const infra = new MemoryInfra()
+  const options = toEdgeOptions(config, 'test-secret')
+  infra.distributions.set(DIST, {
+    DefaultCacheBehavior: {
+      TargetOriginId: 's3',
+      CachePolicyId: 'cp-optimized',
+      FunctionAssociations: { Items: [{ EventType: 'viewer-request', FunctionARN: REQ_ARN }, { EventType: 'viewer-response', FunctionARN: RES_ARN }] },
+    },
+    Origins: { Items: [{ Id: 's3', DomainName: `${config.provider.bucket}.s3.${config.provider.region}.amazonaws.com`, OriginPath: '' }] },
+    CustomErrorResponses: { Items: [{ ErrorCode: 403, ResponsePagePath: '/index.html' }] },
+  })
+  infra.cachePolicies.set('cp-optimized', { Name: 'CachingOptimized', ParametersInCacheKeyAndForwardedToOrigin: { CookiesConfig: { CookieBehavior: 'none' } } })
+  infra.functions.set(REQ_ARN, { code: buildFunctionCode('viewer-request', options), kvsArn: config.provider.kvsArn })
+  infra.functions.set(RES_ARN, { code: buildFunctionCode('viewer-response', options), kvsArn: null })
+  const base = `arn:aws:s3:::${config.provider.bucket}/${config.provider.prefix}`
+  infra.policy = JSON.stringify({
+    Statement: [
+      { Effect: 'Allow', Principal: { Service: 'cloudfront.amazonaws.com' }, Action: 's3:GetObject', Resource: `arn:aws:s3:::${config.provider.bucket}/*` },
+      { Effect: 'Deny', Principal: { Service: 'cloudfront.amazonaws.com' }, Action: 's3:GetObject', Resource: [`${base}/_canary/*`, `${base}/*/_release.json`] },
+    ],
+  })
+  return infra
 }
 
 /**
@@ -78,21 +116,24 @@ export function makeCtx(opts: { config?: Partial<CanaryConfig>; channel?: Channe
   const channel = opts.channel === undefined ? emptyChannel('shop', 1) : opts.channel
   const run = opts.run === undefined ? (channel && channel.canary ? runOf(channel) : null) : opts.run
   const logs: string[] = []
-  const fetched: string[] = []
+  const store = new MemoryChannelStore(opts.key ?? config.provider.key, channel, run)
+  const storage = new MemoryReleaseStorage()
+  const clock = new FakeClock(T0)
+  // 함수는 설정의 키를 본다. 테스트가 KVS에 다른 키로 값을 넣었으면 엣지도 읽지 못한다
+  const site = new FakeSite(config, store, storage, clock)
   return {
     config,
-    store: new MemoryChannelStore(opts.key ?? config.provider.key, channel, run),
-    storage: new MemoryReleaseStorage(),
-    clock: new FakeClock(T0),
+    store,
+    storage,
+    clock,
     actor: 'tester',
     log: { info: (m) => logs.push(m), warn: (m) => logs.push(`경고: ${m}`) },
     dryRun: false,
-    fetch: async (url) => {
-      fetched.push(url)
-      return { status: 200 }
-    },
+    fetch: (url, headers) => site.fetch(url, headers),
     logs,
-    fetched,
+    fetched: site.requests,
+    site,
+    infra: attachedInfra(config),
   }
 }
 

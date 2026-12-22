@@ -119,3 +119,13 @@ export interface Logger {
   info(message: string): void
   warn(message: string): void
 }
+
+/** 사이트 주소로 받은 응답. 헤더 이름은 소문자다 */
+export interface SiteResponse {
+  status: number
+  headers: Record<string, string>
+  body: Buffer
+}
+
+/** 방문자가 쓰는 주소로 요청한다. 리다이렉트는 따라가지 않는다 */
+export type SiteFetch = (url: string, headers?: Record<string, string>) => Promise<SiteResponse>

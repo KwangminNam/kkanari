@@ -1,6 +1,7 @@
 import { createInterface } from 'node:readline/promises'
 import { createAwsContext } from './aws/context.js'
 import { finish, history, rollback, set, status } from './commands/basic.js'
+import { doctor, formatFindings } from './commands/doctor.js'
 import { canary } from './commands/canary.js'
 import type { CommandResult, Ctx, Status } from './commands/context.js'
 import type { ResolvedConfig } from './core/config.js'
@@ -25,6 +26,10 @@ export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼�
                       사내 배포가 이 기능을 내보낸 뒤 카나리를 끝낸다
   history [--limit <n>]
                       언제 누가 무엇을 했는지
+  doctor [--preflight] [--fix] [--distribution <배포 ID>]
+                      설정·KVS·버킷·배포·사이트가 서로 맞는지 점검한다. 바꾸지 않는다
+                      --preflight는 함수를 붙이기 전이나 뗀 뒤에 쓴다
+                      --fix는 KVS에 첫 값이 없을 때 넣는 것만 한다
 
 공통 옵션
   --config <path>     설정 파일 (기본 ./kkanari.config.ts)
@@ -45,7 +50,7 @@ const RENAMED: Record<string, string> = {
   revert: '평소 배포의 되돌리기는 사내 배포 방식으로 한다. 카나리를 끄는 것은 `kkanari rollback`이다',
 }
 /** 새 구조로 아직 옮기지 않은 명령 */
-const NOT_YET = ['approve', 'pause', 'resume', 'tick', 'watch', 'ui', 'segment', 'fix', 'unfix', 'preview', 'list', 'prune', 'init', 'link', 'attach', 'detach', 'doctor', 'notify', 'simulate']
+const NOT_YET = ['approve', 'pause', 'resume', 'tick', 'watch', 'ui', 'segment', 'fix', 'unfix', 'preview', 'list', 'prune', 'init', 'link', 'attach', 'detach', 'notify', 'simulate']
 
 export function parseFlags(argv: string[]): { flags: Record<string, string | boolean | undefined>; positionals: string[] } {
   const flags: Record<string, string | boolean | undefined> = {}
@@ -175,6 +180,20 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
         // R2: 값이 없으면 "카나리 없음"이 아니라 "확인하지 못함"이다. 스크립트가 0으로 읽고 넘어가지 않게 한다
         return r.data.kvs === 'missing' ? 1 : 0
       }
+      case 'doctor': {
+        if (rest.length) return fail(2, '사용법: kkanari doctor [--preflight] [--fix] [--distribution <배포 ID>]')
+        if (flags.distribution === true) return fail(2, '--distribution에는 배포 ID가 필요하다')
+        ctx = await createCtx()
+        const r = await doctor(ctx, {
+          preflight: flags.preflight === true,
+          fix: flags.fix === true,
+          ...(typeof flags.distribution === 'string' ? { distribution: flags.distribution } : {}),
+          cwd: io.cwd,
+        })
+        if (json) io.stdout(JSON.stringify(r) + '\n')
+        else io.stdout(formatFindings(r.findings) + '\n')
+        return r.ok ? 0 : 1
+      }
       case 'history': {
         if (rest.length) return fail(2, '사용법: kkanari history [--limit <n>]')
         let limit = 30
@@ -260,7 +279,7 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
   } catch (e) {
     if (e instanceof ConfigLoadError) return fail(2, e.message)
     const app = ctx ? ctx.config.app : config ? config.app : null
-    const mutating = command !== 'status' && command !== 'history'
+    const mutating = command !== 'status' && command !== 'history' && command !== 'doctor'
     // 도중에 실패했다. 썼는지 알 수 없으므로 "바뀌지 않았다"고 말하지 않는다
     return fail(
       1,

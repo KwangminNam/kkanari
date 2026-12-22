@@ -34,9 +34,21 @@
 알파에 넣지 않는 것: 자동 진행과 스케줄러, 지표와 자동 롤백, 알림, `ui`, 미리 보기와 대상, GitHub Actions.
 `<key>.run`의 형식은 처음부터 24-1대로 쓰고 `pl`, `gd`는 `null`로 둔다. 유효 시간은 24시간이고 `set`을 하면 다시 24시간이 된다.
 
-## 알파 뒤 (`legacy/`에서 옮길 것)
+## 베타 (알파 뒤, `legacy/`에서 옮기는 순서)
 
-`tick`·`watch`(planner, guard), 지표 공급자, 알림, `ui`, `doctor`, `attach`·`detach`, `link`, `init`(CloudFormation), `simulate`, `list`·`prune`, `segment`·`fix`·`preview`, `approve`·`pause`·`resume`.
+| 단위 | 상태 |
+|---|---|
+| `doctor`: KVS, 버킷(사내 배포·폴더 주인·정책), 배포(함수 연결·옵션·KVS 연결·오리진·캐시 키), 사이트(함수 응답·설정 확인값·브라우저 캐시·카나리 화면), 저장소(`sync --delete`), `--preflight`, `--fix`(첫 값만) | 완료. 실제 AWS에서 확인 |
+| `canary`가 올린 파일을 사이트 주소로 받아 **내용**까지 비교 (SPA 오류 응답이 200을 주는 경우) | 완료 |
+| 테스트용 가짜 사이트(`src/testing/site.ts`): 실제 엣지 함수의 판단을 그대로 돌린다 | 완료 |
+| 지표 공급자, `tick`·`watch`(planner, guard), 자동 롤백 | |
+| 알림 | |
+| `ui` | |
+| `--plan`, 스케줄러 Lambda + Terraform | |
+| `segment`·`fix`·`preview`, `approve`·`pause`·`resume`, `list`·`prune` | |
+| `init`(CloudFormation), `attach`·`detach`, `link`, `simulate` | |
+
+`doctor`에 아직 없는 것: 예상 비용 계산(24-5의 ③), 스케줄러 생존 시각, 지표 연결 확인. 스케줄러와 지표를 옮길 때 함께 넣는다.
 
 ## 실측 (개인 AWS, 2026-12-22)
 
@@ -56,6 +68,15 @@
 | KVS 키 삭제 | `status`·`rollback`·`canary` 모두 "확인하지 못했다", 쓰지 않는다. `terraform apply`가 첫 값을 다시 넣는다 |
 | 막힌 주소 | `/_kk/<id>/index.html`·`_release.json`·폴더 404, `_canary/*` 403, `_canary/now` 200 `no-store` |
 | 문서 17-2 | SPA 오류 응답으로 나가는 루트 화면에는 쿠키가 안 붙고(viewer-response가 안 돈다), 파일 응답에 붙는다. 설계대로다 |
+
+**함수 떼기 연습 (2026-12-22).** Terraform으로 함수 두 개를 떼고 `doctor --preflight`를 돌린 뒤 다시 붙였다.
+
+| 뗀 상태에서 본 것 | 결과 |
+|---|---|
+| `/_kk/_canary/owner.json`, `/_kk/_canary/history/`, `/_kk/<id>/_release.json` | 버킷 정책이 막아 내용이 보이지 않는다(오류 응답이 루트 화면을 준다) |
+| `/_kk/<id>/index.html` | **카나리 빌드가 열린다.** 함수가 막던 것이라 뗀 동안에는 주소를 아는 사람이 볼 수 있다. 버킷 정책으로는 막을 수 없다(막으면 카나리가 깨진다). `doctor --preflight`가 알린다 |
+| `doctor --preflight` | 실패 0. 다시 붙인 뒤 `doctor`도 실패 0 |
+| `doctor` (붙인 상태) | Terraform의 대상 정의와 설정 파일이 다른 것을 실제로 잡았다. 설정의 키를 틀리게 주면 `--fix`가 값을 넣지 않는다 |
 
 실측에서 고친 것: 남은 시간이 "23시간 60분"으로 나오던 것, 값이 없을 때 `status`가 0으로 끝나던 것, "지금 카나리 없음이다"라는 문장.
 

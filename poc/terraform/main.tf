@@ -37,12 +37,17 @@ resource "aws_s3_bucket_public_access_block" "web" {
 }
 
 module "canary" {
-  source       = "../../infra/terraform"
-  name         = local.name
+  source      = "../../infra/terraform"
+  name        = local.name
   bucket_name = aws_s3_bucket.web.bucket
   app         = "shop"
   # 실측용 대상 정의는 segments.auto.tfvars.json(gitignore)에 둔다. 사무실 IP 같은 값이 레포에 올라가지 않게
   segments = var.segments
+}
+
+variable "attach" {
+  type    = bool
+  default = true
 }
 
 variable "segments" {
@@ -77,13 +82,16 @@ resource "aws_cloudfront_distribution" "web" {
     compress               = true
     cache_policy_id        = "658327ea-f89d-4fab-a63d-7e88639e58f6" # Managed-CachingOptimized
 
-    function_association {
-      event_type   = "viewer-request"
-      function_arn = module.canary.viewer_request_function_arn
-    }
-    function_association {
-      event_type   = "viewer-response"
-      function_arn = module.canary.viewer_response_function_arn
+    # var.attach = false면 함수를 뗀다 (떼는 연습과 doctor --preflight 확인용)
+    dynamic "function_association" {
+      for_each = var.attach ? {
+        "viewer-request"  = module.canary.viewer_request_function_arn
+        "viewer-response" = module.canary.viewer_response_function_arn
+      } : {}
+      content {
+        event_type   = function_association.key
+        function_arn = function_association.value
+      }
     }
   }
 

@@ -1,5 +1,6 @@
 import type { ResolvedConfig } from '../core/config.js'
-import type { ChannelStore, Clock, Logger, ReleaseStorage } from '../ports/index.js'
+import type { ChannelStore, Clock, Logger, ReleaseStorage, SiteFetch } from '../ports/index.js'
+import type { Infra } from '../ports/infra.js'
 
 export interface Ctx {
   config: ResolvedConfig
@@ -10,7 +11,9 @@ export interface Ctx {
   log: Logger
   dryRun: boolean
   /** 공개 주소로 받아 볼 때 쓴다. 테스트에서 바꾼다 */
-  fetch: (url: string) => Promise<{ status: number }>
+  fetch: SiteFetch
+  /** 배포·함수·버킷 정책을 읽는다. doctor만 쓴다 */
+  infra: Infra
 }
 
 /**

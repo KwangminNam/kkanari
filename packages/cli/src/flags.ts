@@ -19,6 +19,7 @@ export const COMMAND_FLAGS: Record<string, FlagSpec> = {
   rollback: { bool: ['force'], value: ['reason'] },
   finish: { bool: ['force'], value: ['reason'] },
   history: { bool: [], value: ['limit'] },
+  doctor: { bool: ['preflight', 'fix'], value: ['distribution'] },
 }
 
 /** 값을 받지 않는 옵션 전체. 인자를 나눌 때 뒤의 값을 가져가지 않게 하는 데 쓴다 */

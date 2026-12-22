@@ -2,6 +2,7 @@
  * 테스트용 가짜 KVS·S3. 실제 구현과 같은 규칙을 지킨다:
  * 값은 직렬화된 문자열로 두고, 쓰기는 ETag가 같을 때만 되고, 호출 수를 센다.
  */
+import { readFileSync } from 'node:fs'
 import { parseState, serializeState, type ChannelState } from '@kkanari/edge'
 import { parseRun, serializeRun, type RunRead, type RunState } from '../core/run.js'
 import {
@@ -16,6 +17,7 @@ import {
   type ReleaseStorage,
   type RootInfo,
 } from '../ports/index.js'
+import type { CachePolicyLike, DeployedFunction, DistributionConfigLike, Infra } from '../ports/infra.js'
 
 export class MemoryChannelStore implements ChannelStore {
   /** 키 → 값. 실제 KVS처럼 문자열로 둔다 */
@@ -100,6 +102,8 @@ export class MemoryReleaseStorage implements ReleaseStorage {
   /** 릴리스 ID → (경로 → md5) */
   releases = new Map<string, Map<string, string>>()
   metas = new Map<string, ReleaseMeta>()
+  /** `<릴리스>/<경로>` → 내용. 가짜 사이트가 내려 준다. 로컬 파일을 읽을 수 있을 때만 채운다 */
+  bodies = new Map<string, Buffer>()
   /** 버킷 루트의 index.html. 사내 배포를 흉내 낼 때 바꾼다 */
   root: RootInfo | null = { etag: '"root-1"', modified: 1_799_000_000 }
   owner: string | null = null
@@ -141,6 +145,11 @@ export class MemoryReleaseStorage implements ReleaseStorage {
       else if (had !== undefined) throw new ReleaseExistsError(releaseId, [f.path])
       else {
         existing.set(f.path, f.md5)
+        try {
+          this.bodies.set(`${releaseId}/${f.path}`, readFileSync(f.abs))
+        } catch {
+          // 테스트가 파일 없이 목록만 줄 때
+        }
         uploaded++
       }
       opts?.onProgress?.(uploaded + skipped, files.length)
@@ -192,5 +201,38 @@ export class FakeClock implements Clock {
   }
   advance(ms: number) {
     this.current = new Date(this.current.getTime() + ms)
+  }
+}
+
+/** 가짜 배포 설정·함수·버킷 정책. 값이 Error면 그 호출이 실패한다(권한 없음) */
+export class MemoryInfra implements Infra {
+  distributions = new Map<string, DistributionConfigLike | Error>()
+  cachePolicies = new Map<string, CachePolicyLike | Error>()
+  functions = new Map<string, DeployedFunction | Error>()
+  policy: string | null | Error = null
+  calls: string[] = []
+
+  private get<T>(map: Map<string, T | Error>, id: string, kind: string): T | null {
+    this.calls.push(`${kind}:${id}`)
+    const v = map.get(id)
+    if (v instanceof Error) throw v
+    return v ?? null
+  }
+
+  async distribution(id: string) {
+    const dc = this.get(this.distributions, id, 'distribution')
+    if (!dc) throw new Error(`NoSuchDistribution: ${id}`)
+    return dc
+  }
+  async cachePolicy(id: string) {
+    return this.get(this.cachePolicies, id, 'cachePolicy')
+  }
+  async liveFunction(arn: string) {
+    return this.get(this.functions, arn, 'function')
+  }
+  async bucketPolicy(bucket: string) {
+    this.calls.push(`bucketPolicy:${bucket}`)
+    if (this.policy instanceof Error) throw this.policy
+    return this.policy
   }
 }

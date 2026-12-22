@@ -15,6 +15,7 @@ kkanari rollback            # 끈다. 모두 사내 배포로 돌아간다
 kkanari finish              # 사내 배포가 이 기능을 내보낸 뒤 카나리를 끝낸다
 kkanari status              # 지금 방문자가 무엇을 보는지
 kkanari history             # 언제 누가 무엇을 했는지
+kkanari doctor              # 설정·KVS·버킷·배포·사이트가 서로 맞는지 점검
 ```
 
 > **이름.** 까나리액젓은 맛을 보며 조금씩 넣는다. 카나리 배포가 하는 일이 그것이다. 발음도 "카나리"와 비슷하다.
@@ -57,9 +58,9 @@ kkanari history             # 언제 누가 무엇을 했는지
 - `finish`는 루트 배포 전에는 거절되고 뒤에는 됐다
 - KeyValueStore 값을 깨뜨리면 모든 방문자가 사내 배포를 받았다. 값을 지우면 명령이 쓰지 않고 1로 끝났고, `terraform apply`로 복구됐다
 
-**이 브랜치에 아직 없는 것** (`packages/cli/legacy/`에서 옮기는 중): 자동 진행과 지표로 하는 자동 롤백, 알림, 로컬 화면(`ui`), `doctor`, 미리 보기와 대상 지정, CloudFormation 빠른 시작, GitHub Actions. `main` 브랜치는 모든 배포를 kkanari로 하던 이전 구조다.
+**이 브랜치에 아직 없는 것** (`packages/cli/legacy/`에서 옮기는 중): 자동 진행과 지표로 하는 자동 롤백, 알림, 로컬 화면(`ui`), 미리 보기와 대상 지정, CloudFormation 빠른 시작, GitHub Actions. `main` 브랜치는 모든 배포를 kkanari로 하던 이전 구조다.
 
-로컬 테스트 240개가 통과한다.
+로컬 테스트 276개가 통과한다.
 
 ## 써 보기
 
@@ -120,9 +121,10 @@ import { canary } from '@kkanari/vite'
 export default defineConfig({ plugins: [canary()] })
 ```
 
-**5. 카나리 실행.**
+**5. 점검하고 카나리 실행.**
 
 ```bash
+kkanari doctor                # 아무것도 바꾸지 않는다. 알려 주는 것부터 고친다
 kkanari canary --weight 5     # 다음에 칠 수 있는 명령을 알려 준다
 kkanari set 50
 kkanari rollback              # 또는: 평소 방식으로 기능을 배포한 뒤 kkanari finish
