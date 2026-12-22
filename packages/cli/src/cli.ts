@@ -172,7 +172,8 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
         if (!r.ok) return fail(r.exitCode, r.message)
         if (json) io.stdout(JSON.stringify({ ok: true, ...r.data, next: nextCommands(r.data).map((n) => n.command), visitors: visitorsLine(r.data) }) + '\n')
         else io.stdout(formatStatus(r.data, Math.floor(ctx.clock.now().getTime() / 1000)) + '\n')
-        return 0
+        // R2: 값이 없으면 "카나리 없음"이 아니라 "확인하지 못함"이다. 스크립트가 0으로 읽고 넘어가지 않게 한다
+        return r.data.kvs === 'missing' ? 1 : 0
       }
       case 'history': {
         if (rest.length) return fail(2, '사용법: kkanari history [--limit <n>]')

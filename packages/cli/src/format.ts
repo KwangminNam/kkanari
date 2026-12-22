@@ -12,9 +12,12 @@ export function clock(sec: number): string {
 /** 남은 시간을 사람이 읽는 말로 */
 export function span(sec: number): string {
   if (sec < 60) return '1분 안'
-  if (sec < 3600) return `${Math.round(sec / 60)}분`
-  if (sec < 86400) return `${Math.floor(sec / 3600)}시간 ${Math.round((sec % 3600) / 60)}분`.replace(' 0분', '')
-  return `${Math.floor(sec / 86400)}일 ${Math.round((sec % 86400) / 3600)}시간`.replace(' 0시간', '')
+  // 먼저 분으로 맞춘다. 따로 반올림하면 '23시간 60분'이 나온다
+  const min = Math.round(sec / 60)
+  if (min < 60) return `${min}분`
+  if (min < 1440) return `${Math.floor(min / 60)}시간 ${min % 60}분`.replace(' 0분', '')
+  const hours = Math.round(min / 60)
+  return `${Math.floor(hours / 24)}일 ${hours % 24}시간`.replace(' 0시간', '')
 }
 
 /**

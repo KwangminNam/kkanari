@@ -2,289 +2,147 @@
 
 **English** · [한국어](README.ko.md)
 
-> ⚠️ **Work in progress.** kkanari is not released yet and is **not published to npm**. APIs, package names and config fields may still change. Do not use it in production yet.
+> ⚠️ **Work in progress, and this branch (`next`) is mid-restructure.** kkanari is not released and is **not published to npm**. Commands, config fields and the stored format are still changing. Do not use it in production.
 >
-> CLI messages and most documentation are currently in Korean only. English output is planned.
+> CLI messages and most documentation are in Korean only.
 
-<p align="center">
-  <img src="docs/media/kkanari-ui-demo.gif" width="320" alt="kkanari ui: raising a canary from 10% to 50%, then an injected error triggers an automatic rollback">
-  <br>
-  <sub>Recorded on a real AWS test account. Subtitles in Korean. <a href="docs/media/kkanari-ui-demo.mp4">MP4 (1080×1920)</a></sub>
-</p>
+Canary releases for the risky features of a static frontend on AWS (S3 + CloudFront).
 
-Canary deployments for static frontends on AWS. Ship a new build to 5% of visitors, watch the error rate, then roll forward or back — within about a minute, without rebuilding and without cache invalidation.
-
-kkanari uses only S3, CloudFront, CloudFront Functions and CloudFront KeyValueStore. There are no servers or containers to run.
+**Your everyday deploys stay exactly as they are**: your own pipeline keeps writing to the bucket root. kkanari never writes there. When one feature is risky, you send that build to a few percent of visitors first, watch it, and either turn it off or ship it through your normal deploy.
 
 ```bash
-kkanari deploy            # build → upload → serve to 5% first
-kkanari set 25            # change the ratio. All visitors within ~1 min, no rebuild
-kkanari promote           # everyone gets the new build
-kkanari rollback          # stop the canary
-kkanari revert            # go back to the previous stable after a promote
+kkanari canary --weight 5   # build → upload to /_kk/<id>/ → 5% of visitors get it
+kkanari set 25              # change the ratio. No rebuild, no cache invalidation
+kkanari rollback            # turn it off. Everyone is back on your normal deploy
+kkanari finish              # after your normal deploy shipped the feature: end the canary
+kkanari status              # what visitors see right now
+kkanari history             # who did what, and when
 ```
 
 > **About the name.** *Kkanari* (까나리) is a small fish used to make *kkanari-aekjeot*, a Korean fish sauce you add a little at a time while tasting. That is what a canary release does. It also sounds like "canary".
 
 ## How it works
 
-1. Every build is uploaded to its own folder (`releases/<id>/`). Folders never change after upload.
-2. A CloudFront Function rewrites the request path to a release folder **before the cache lookup**.
-3. "Which release, and how many percent" lives in a single CloudFront KeyValueStore value.
+1. `kkanari canary` builds your app with its asset base set to `/_kk/<id>/` and uploads the result to that folder. Folders never change after upload.
+2. A CloudFront Function looks at each **page** request. For the chosen visitors it rewrites the path to `/_kk/<id>/index.html`. Everyone else, and every file request (JS, CSS, images), passes through untouched to the bucket root.
+3. "Which canary, and how many percent" is one CloudFront KeyValueStore value. Changing the ratio and rolling back are edits to that value.
 
-Changing the ratio, promoting and rolling back are all just an edit to that one value. Each release has its own paths, so the CDN cache splits by itself, nothing needs invalidating, and a new HTML page only ever references assets from its own release.
+**When there is no canary, the function changes nothing**: no rewrite, no cookie, no headers. Responses are the same as before kkanari was attached.
 
-Visitors stay on one release (sticky via a cookie, with a deterministic fallback when cookies are blocked). Search bots and paths like `/robots.txt` always get the stable release.
+Other properties:
+
+- Visitors stay on one side (a cookie, with a deterministic fallback when cookies are blocked). Search bots always get your normal deploy.
+- A tab that was open before the canary started keeps working, because file URLs are never rewritten.
+- A canary has a time limit (24 hours by default; `set` renews it). When it runs out, the edge turns the canary off by itself, even if nobody is watching.
+- `finish` refuses to run if the root `index.html` has not changed since the canary started, so a feature cannot silently disappear from visitors.
+- If a command sees that the state changed while it was running, it does nothing and says so. `rollback` is the exception: it turns off whatever is live and tells you it was different.
+- If the KeyValueStore value is missing, commands report "could not confirm" and exit 1 instead of reporting "no canary".
 
 ## What works
 
-kkanari works with any frontend that builds to static files and is served from S3 through CloudFront.
-
 | | |
 |---|---|
-| Supported | Vite apps (React, Vue, Svelte, Solid, plain TS — via the Vite plugin), Next.js `output: 'export'` (via a config helper), other static builds by setting the asset base path yourself |
-| Infrastructure | Your own S3 + CloudFront, managed by Terraform, CloudFormation, or the console |
-| Not supported | Server-rendered apps (Next.js SSR / Server Actions / ISR, Nuxt SSR, SvelteKit or Remix servers), Amplify Hosting, Vercel, HTML rendered by a backend, service workers that cache HTML, Lambda@Edge on viewer events |
+| Supported on this branch | Single-page apps built by Vite (React, Vue, Svelte, plain TS) served from S3 through CloudFront |
+| Infrastructure | Your own S3 + CloudFront. The Terraform module in `infra/terraform` adds the KeyValueStore, two functions and IAM policies |
+| Not supported | Server-rendered apps, Amplify Hosting, Vercel, HTML rendered by a backend, service workers that cache HTML, Lambda@Edge on viewer events, an existing CloudFront Function on viewer-request (it has to be merged by hand) |
 
 ## Status
 
-**Verified on a real AWS account** (Seoul region, 2026-12-20):
+This branch has the smallest working loop of the new structure. Progress is tracked in [docs/restructure.md](docs/restructure.md).
 
-- deploy, ratio changes, promote, rollback and revert start reaching visitors in about 15 seconds and reach all of them within about a minute (edge nodes pick up the change at slightly different times)
-- a local control screen (`kkanari ui`): changing the ratio there moved the measured split to 49–53% of 400 simulated visitors, and an injected 5% error rate showed up as a failed check and then an automatic rollback
-- a 50% canary measured 47.3% over 400 simulated visitors; the cache did not split per visitor
-- automatic progression 10% → 30% → stable with no human step
-- automatic rollback of a release with a 5% error rate, on the first check (also with CloudWatch metrics as the source)
-- **zero Terraform drift** after more than ten deploys, rollbacks and promotes
-- the CloudFormation quick-start template deploys and serves traffic
+**Measured on a real AWS account** (Seoul, 2026-12-22):
 
-Testing on real AWS found bugs that the local test suite missed, including two security issues first raised by an external review. All are fixed. One of them, an `await` placement that CloudFront's JavaScript runtime rejects, made every request return 503. Details: [docs/poc-checklist.md](docs/poc-checklist.md).
+- with no canary, page and file responses carry no kkanari cookie or header and keep the origin's `Cache-Control`
+- a 5% canary measured 5.05% over 4,000 simulated visitors; 50% measured 47.7% over 2,000. No visitor changed sides on a second request
+- `rollback` reached every edge location we could see in about 51 seconds
+- a canary with a 5-minute limit stopped being served within one second of its expiry time, with no command run
+- `finish` was refused before the root deploy and accepted after it
+- with the KeyValueStore value corrupted, every visitor got the normal deploy; with it deleted, commands exited 1 without writing, and `terraform apply` restored it
 
-**Not verified yet**: the Sentry and Datadog metric providers, the GitHub Actions workflows, real browsers (back/forward cache, mobile Safari), frameworks other than plain Vite and Next.js static export.
+**Not on this branch yet** (being ported from `packages/cli/legacy/`): automatic progression and automatic rollback from metrics, alerts, the local control screen (`ui`), `doctor`, previews and visitor segments, the CloudFormation quick start, GitHub Actions workflows. The `main` branch still has the previous structure, where every deploy went through kkanari.
 
-363 local tests pass.
+240 local tests pass.
 
-## Quick start (new project)
+## Try it
 
-We followed these exact steps with a fresh React (Vite) app and deployed it to real AWS on 2026-12-20. The timings below come from that run.
+You need an S3 bucket served through CloudFront, with your app already deployed to the bucket root, plus Terraform, Node 20+ and pnpm.
 
-If your app already runs on S3 + CloudFront, follow [docs/adoption.md](docs/adoption.md) instead. These steps create a **new** bucket and a **new** CloudFront distribution.
+**1. Infrastructure.** Add the module and attach the two functions to your default cache behavior.
 
-### 0. Prerequisites
+```hcl
+module "canary" {
+  source      = "github.com/KwangminNam/kkanari//infra/terraform?ref=next"
+  name        = "shop"
+  app         = "shop"
+  bucket_name = aws_s3_bucket.web.bucket
+}
 
-**Required**
+# in aws_cloudfront_distribution.default_cache_behavior
+function_association {
+  event_type   = "viewer-request"
+  function_arn = module.canary.viewer_request_function_arn
+}
+function_association {
+  event_type   = "viewer-response"
+  function_arn = module.canary.viewer_response_function_arn
+}
+```
 
-- Node 20+
-- AWS credentials that the AWS SDK can read (`aws configure`, `AWS_PROFILE`, SSO, environment variables, …)
-- pnpm, only for building kkanari from source. You won't need it once kkanari is on npm
+Your bucket policy has to let CloudFront read `_kk/*` and should deny `_kk/_canary/*` and `_kk/*/_release.json`. [poc/terraform/main.tf](poc/terraform/main.tf) is a complete example, including the SPA error response (403 → `/index.html`).
 
-**Once, for the initial setup**
-
-- Permission to create the infrastructure (CloudFormation, S3, CloudFront, IAM). Day-to-day deploys and rollbacks need much narrower permissions. On a team, an infra owner can do step 3 alone
-
-**Nice to have**
-
-- AWS CLI v2, used for step 3 (creating the stack) and for looking up the site address. Without it, upload the template file in the CloudFormation console instead
-- git. With git, release names are commit hashes (`7adc3a8`), which are easy to recognize. Uncommitted changes add a fingerprint (`7adc3a8-3f2a1c`). Without git, the deploy time becomes the name (`r20261220-213455`)
-
-### 1. Install kkanari (from source)
-
-kkanari is not on npm yet, so build this repository and install the packed tarballs.
+**2. Install from source** (not on npm yet).
 
 ```bash
-git clone https://github.com/KwangminNam/kkanari.git
-cd kkanari
+git clone -b next https://github.com/KwangminNam/kkanari && cd kkanari
 pnpm install && pnpm build
-mkdir -p /tmp/kkanari-pkgs
-for p in edge cli vite runtime next; do (cd packages/$p && pnpm pack --pack-destination /tmp/kkanari-pkgs); done
 ```
 
-In your app folder:
-
-```bash
-# the CLI depends on @kkanari/edge, so install it in the same command
-npm install -D /tmp/kkanari-pkgs/kkanari-edge-0.1.0.tgz \
-               /tmp/kkanari-pkgs/kkanari-cli-0.1.0.tgz \
-               /tmp/kkanari-pkgs/kkanari-vite-0.1.0.tgz
-npm install    /tmp/kkanari-pkgs/kkanari-runtime-0.1.0.tgz   # optional: read the release ID in your app
-
-npx kkanari --help
-```
-
-### 2. Generate the config and the infrastructure template
-
-```bash
-npx kkanari init --app my-shop --bucket my-shop-releases-<account-id> --with-distribution
-```
-
-| Option | Meaning |
-|---|---|
-| `--app` | App name. Used as a prefix for resource names |
-| `--bucket` | Name of the new S3 bucket. **Must be globally unique**; appending your account ID avoids clashes. Defaults to `<app>-releases` |
-| `--with-distribution` | Also create a new CloudFront distribution (use this for a new project) |
-| `--region` | Bucket region. Defaults to `AWS_REGION` or `ap-northeast-2` |
-| `--github org/repo` | Also create deploy/control IAM roles for GitHub Actions. Your account must already have the GitHub OIDC provider |
-| `--metrics` | Error tracker for automatic rollback: `sentry`, `datadog-rum`, `cloudwatch`, `http`, `none`. Asked interactively if omitted |
-
-`init` **asks which error tracker you use.** If it finds Sentry, Datadog or CloudWatch RUM in `package.json`, that one is the default. It fills in the config's `guard` for the chosen tool and shows the line to add to your app and the secrets to set. When it cannot ask (for example in CI), it uses the detected tool, or "none" if there is nothing to detect.
-
-**"None" is fine.** Ratio changes, previews, promote and rollback all still work. Because nothing watches the error rate, the config makes every increase wait for a person to check and run `kkanari approve`.
-
-Generated files:
-
-| File | Contents |
-|---|---|
-| `kkanari.config.ts` | Config file. The KVS ARN and distribution ID are still `REPLACE_ME`; step 4 fills them in |
-| `kkanari-stack.json` | CloudFormation template: bucket, KeyValueStore, two edge functions, CloudFront distribution |
-| `.github/workflows/kkanari-*.yml` | Workflows for deploy, manual control (buttons) and automatic progression (every 5 min) |
-
-### 3. Create the infrastructure (about 4 minutes)
-
-```bash
-aws cloudformation deploy --template-file kkanari-stack.json \
-  --stack-name my-shop-canary --capabilities CAPABILITY_NAMED_IAM --region ap-northeast-2
-```
-
-### 4. Write the created resources into the config
-
-```bash
-npx kkanari link --stack my-shop-canary
-```
-
-This reads the KVS ARN and distribution ID from the stack outputs and writes them into `kkanari.config.ts`.
-
-### 5. Add the build plugin
+**3. Config** in your app, `kkanari.config.ts`:
 
 ```ts
-// vite.config.ts
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
-import { canary } from '@kkanari/vite'
+import { defineConfig } from '@kkanari/cli'
 
 export default defineConfig({
-  plugins: [react(), canary()],
+  app: 'shop', // same as the module's `app`
+  provider: {
+    type: 'aws',
+    region: 'ap-northeast-2',
+    bucket: 'my-bucket',
+    kvsArn: 'arn:aws:cloudfront::123456789012:key-value-store/…', // module output kvs_arn
+    siteUrl: 'https://shop.example.com',
+  },
+  build: { command: 'pnpm build', outDir: 'dist' },
 })
 ```
 
-The plugin makes the built JS and CSS URLs point at this release's folder (`/releases/<id>/…`). The URL in the browser's address bar stays the same, so your router config does not change. If you forget the plugin, `deploy` stops before uploading anything.
-
-Not using Vite? Set your build tool's asset base path (for example webpack `publicPath`) to the `KKANARI_BASE` environment variable. For Next.js, see [below](#nextjs).
-
-### 6. First deploy (about 5 s; live on the site in about 10 s)
-
-```bash
-npx kkanari deploy
-```
-
-You don't need to commit first. The first release becomes **stable right away**, because there is no earlier release to compare it with. Your site's address is the stack output `DistributionDomainName`:
-
-```bash
-aws cloudformation describe-stacks --stack-name my-shop-canary --region ap-northeast-2 \
-  --query "Stacks[0].Outputs[?OutputKey=='DistributionDomainName'].OutputValue" --output text
-# → dxxxxxxxxxxxx.cloudfront.net
-```
-
-### 7. Second deploy: a canary
-
-Change something and deploy again. This time the new release goes to **only 5% of visitors**.
-
-```bash
-npx kkanari deploy
-npx kkanari status
-```
-
-```
-stable   7adc3a8
-canary   dea9baa   5%   step 1/3
-next     25%
-```
-
-From here you can:
-
-| Goal | How |
-|---|---|
-| See the new release in your own browser | `https://<domain>/?__canary=canary` (`=stable` for stable, `=off` to undo, `=<id>` for a specific release) |
-| Change the ratio | `npx kkanari set 50` |
-| Ship to the office (IP ranges, headers…) first | add `segments` and a `{ segments: ['internal'], pause: '1d' }` step ([targeted rollout](docs/operations.md#대상-지정-배포-링-배포), Korean) |
-| Ship it to everyone | `npx kkanari promote` |
-| Stop the canary | `npx kkanari rollback` |
-| Undo a promote | `npx kkanari revert` |
-| List stored releases | `npx kkanari list` |
-| Measure the real ratio and check the setup | `npx kkanari doctor --live https://<domain>/` |
-
-A ratio change starts reaching visitors in about 15 seconds and reaches all of them in about a minute.
-
-To see and drive the rollout on a screen instead, run `npx kkanari ui` and open the address it prints. It only listens on 127.0.0.1 and needs the one-time token in that address.
-
-For QA and product people on the live site, turn on the in-app panel: pass `canary({ panel: true })` to the build plugin and open the site with `?__kkanari_debug=1`. It shows which release this page is and lets you pin **your own browser** to canary or stable. Regular visitors never see it and only download an ~800-byte loader. Ratio, approval and rollback stay in `kkanari ui`. The panel needs the latest edge functions (re-apply Terraform or run `kkanari attach`).
-
-> **Steps (5% → 25% → 100%) do not advance by themselves.** Something has to run `kkanari tick` regularly. There are two ways:
-> - Deploy and keep watching: `npx kkanari deploy --watch` (checks every minute and stops at an approval step)
-> - The generated GitHub Actions workflow `kkanari-tick.yml` (every 5 minutes)
->
-> Without either of these, move forward yourself with `set` and `promote`. Edit `rollout.steps` in the config to change the steps and wait times.
-
-### 8. Turn on automatic rollback (optional)
-
-If you picked a tool in step 2, `guard` is already filled in; just add the line that passes the release ID. To turn it on later, name the tool in the config's `guard`.
-
-| Tool | In your app | `guard.provider.type` |
-|---|---|---|
-| CloudWatch metrics | Emit session and error metrics with a `Release` dimension | `cloudwatch` |
-| Sentry | `Sentry.init({ dsn, release })` | `sentry` |
-| Datadog RUM | `datadogRum.init({ …, version: release })` | `datadog-rum` |
-| Anything else (New Relic, in-house logs, …) | Expose an endpoint or module that returns per-release counts | `http`, `custom` |
+**4. Build plugin** in `vite.config.ts`:
 
 ```ts
-import { release } from '@kkanari/runtime'   // this build's release ID
+import { canary } from '@kkanari/vite'
+export default defineConfig({ plugins: [canary()] })
 ```
 
-If the canary's error rate is clearly higher than stable's, `tick` and `watch` roll it back automatically. "Clearly" means statistically significant, so a few unlucky sessions do not trigger a rollback. Progression and rollback were verified end to end on real AWS with CloudWatch. Sentry and Datadog have not been tested against real accounts yet.
-
-Per-tool configuration and caveats (Korean): [docs/metrics.md](docs/metrics.md)
-
-### 9. Move to GitHub Actions (optional)
-
-1. Run `init` again with `--github org/repo` to get a template that includes the IAM roles, then update the stack. Your account needs the GitHub OIDC provider (`token.actions.githubusercontent.com`).
-2. Put the stack outputs `DeployRoleArn` and `ControlRoleArn` into the repository variables `KKANARI_DEPLOY_ROLE` and `KKANARI_CONTROL_ROLE`.
-3. The manual-control workflow uses the `production` environment. Add required reviewers to that environment to limit who can approve, promote and roll back.
-
-The workflows have not been run on real GitHub yet.
-
-### 10. Clean up
+**5. Run a canary.**
 
 ```bash
-aws cloudformation delete-stack --stack-name my-shop-canary --region ap-northeast-2
+kkanari canary --weight 5     # prints the next commands you can run
+kkanari set 50
+kkanari rollback              # or: deploy the feature your normal way, then `kkanari finish`
 ```
 
-The bucket is **kept** when the stack is deleted, so you cannot lose it by accident. Versioning is also enabled. Empty the bucket in the S3 console (including all versions), then delete it.
-
-### Next.js
-
-Only static export is supported.
-
-```js
-// next.config.js
-const { withCanary } = require('@kkanari/next')
-module.exports = withCanary({ output: 'export' })
-```
-
-When `init` finds `next` in `package.json`, it sets `routing` to `{ mode: 'static' }` and `build.outDir` to `out`. The Next.js integration has unit tests only and has not been deployed yet.
+Changes reach all visitors in about a minute. To see the canary yourself, open `https://<site>/?__canary=canary`; `?__canary=off` clears it.
 
 ## Security
 
-**kkanari has no server, no account and no central service.** It runs on your machine or in your CI, talks only to your AWS account, and writes only to your S3 bucket and your KeyValueStore. No data is sent to kkanari.
+**kkanari has no server, no account and no central service.** It runs on your machine or in your CI, talks only to your AWS account, and writes only under its own folder in your S3 bucket and to your KeyValueStore. No data is sent to kkanari.
 
-- **It never takes or stores credentials.** It reads them the same way the AWS CLI does (the AWS SDK default chain). It never writes them to files, prints them, or sends them anywhere but AWS. It cannot do anything your credentials could not already do.
-- **Secrets cannot go in the config file.** Fields like `token` or `secret` fail validation. You write the name of an environment variable instead.
-- **Outbound requests are limited.** They go to your AWS account, to Sentry, Slack or a webhook only if you enable them, and to your own site when you run `doctor --live`. There is no telemetry.
-- **Permissions are narrow.** Broad permissions are needed only once, to create the infrastructure. After that, the deploy role only uploads releases and updates the KVS value. The control role used for approve and rollback cannot write release folders at all. GitHub Actions uses short-lived OIDC credentials, so no access keys go into the repository.
-- **Internal files never reach visitors.** The rollout state and the deploy records are blocked twice, by the edge function and by the bucket policy. We confirmed the bucket policy still blocks them while the function was detached. Opening old releases by URL and path traversal are blocked too.
+- **It never takes or stores credentials.** It reads them the way the AWS CLI does (the AWS SDK default chain).
+- **It cannot change your normal deploy.** The IAM policies from the module allow new objects only under the tool folder, no deletes, and read-only access to the root `index.html`.
+- **Internal files never reach visitors.** History and ownership files are blocked by the edge function and by the bucket policy. Canary HTML cannot be opened by its folder URL.
 - **Visitor cookies do not contain IP addresses.** The value is a hash mixed with a per-installation secret, and the cookie is `HttpOnly`.
+- `/_kk/_canary/now` publicly returns the current canary ID, ratio and expiry (not the salt). Turn it off with `public_status = false` in the module and `provider.publicStatus: false` in the config.
 
-Caveats: the `kkanari-stack.json` generated by `init` and your Terraform state contain the edge function's secret. Do not publish them. kkanari has not had an external security audit.
-
-Details (Korean): [docs/security.md](docs/security.md)
+Caveats: your Terraform state contains the edge function's secret. Do not publish it. kkanari has not had an external security audit.
 
 ## Packages
 
@@ -293,25 +151,10 @@ Details (Korean): [docs/security.md](docs/security.md)
 | `@kkanari/cli` | the `kkanari` command and `defineConfig` |
 | `@kkanari/edge` | edge routing logic (pure functions) and the CloudFront Function sources |
 | `@kkanari/vite` | Vite plugin |
-| `@kkanari/next` | `next.config` helper (static export only) |
-| `@kkanari/runtime` | release ID and channel for your app, plus the in-app panel (`/panel`). Zero dependencies |
+| `@kkanari/runtime` | release ID and channel for your app. Zero dependencies |
 | `infra/terraform` | Terraform module: KeyValueStore, two functions, IAM |
 
-## Documentation
-
-The documentation is currently written in Korean.
-
-| Document | Contents |
-|---|---|
-| [docs/design.md](docs/design.md) | current design: request handling, data, commands, automatic rollout, code layout |
-| [docs/design-changes.md](docs/design-changes.md) | what changed from the original design and why |
-| [docs/adoption.md](docs/adoption.md) | attaching to a running production environment |
-| [docs/operations.md](docs/operations.md) | commands by situation, IAM, automatic rollback, incidents |
-| [docs/poc-checklist.md](docs/poc-checklist.md) | real-AWS test results and what is still unverified |
-| [docs/metrics.md](docs/metrics.md) | metrics for automatic rollback: CloudWatch, Sentry, Datadog, HTTP, custom |
-| [docs/security.md](docs/security.md) | credentials, outbound requests, stored data, permissions, visitor-side security |
-| [docs/roadmap.md](docs/roadmap.md) | what comes next |
-| [infra/terraform/README.md](infra/terraform/README.md) | Terraform module |
+Documents under `docs/` other than `restructure.md` still describe the previous structure.
 
 ## Development
 

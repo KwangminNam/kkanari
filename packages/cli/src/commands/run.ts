@@ -91,7 +91,7 @@ export async function runAction(ctx: Ctx, action: Action, opts: RunOptions = {})
       return {
         ok: false,
         exitCode: 3,
-        message: `지금 ${describe(seen)}이다. ${opts.expect}가 아니다. 아무것도 바꾸지 않았다`,
+        message: `${seen.canary ? `지금 나가는 것은 ${describe(seen)}이다` : '지금은 카나리가 없다'}. ${opts.expect}가 아니다. 아무것도 바꾸지 않았다`,
       }
     }
 

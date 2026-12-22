@@ -244,6 +244,14 @@ describe('고장 나도 롤백은 된다 (온콜)', () => {
     expect(ctx.store.values.has('stat')).toBe(false)
     const s = await cli(ctx, 'status')
     expect(s.last).toBe('방문자: 확인하지 못했다. KVS에 값이 없다 (앱 shop)')
+    // 실측에서 나온 것: status가 0으로 끝나 스크립트가 "카나리 없음"으로 읽을 수 있었다
+    expect(s.code).toBe(1)
+  })
+  it('O-04b 카나리가 없을 때 ID를 주면 "카나리 없음이다"가 아니라 없다고 말한다', async () => {
+    const ctx = makeCtx({})
+    const r = await cli(ctx, `finish ${A} --yes`)
+    expect(r.code).toBe(3)
+    expect(r.err).toContain(`지금은 카나리가 없다. ${A}가 아니다`)
   })
   it('O-05 ID 없이 친 롤백은 그새 카나리가 바뀌어도 지금 나가는 것을 끄고, 달랐다고 말한다', async () => {
     const ctx = makeCtx({ channel: live(A, 5) })
@@ -343,7 +351,7 @@ describe('본 것과 달라졌으면 하지 않는다 (R1)', () => {
     expect((await cli(ctx, `finish ${A} --yes`)).code).toBe(0)
     const twice = await cli(ctx, `finish ${A} --yes`)
     expect(twice.code).toBe(3)
-    expect(twice.err).toContain('카나리 없음')
+    expect(twice.err).toContain('지금은 카나리가 없다')
   })
   it('R1-07 CI에서는 set과 finish에 ID가 필요하다', async () => {
     const ctx = makeCtx({ channel: live(A, 5) })
