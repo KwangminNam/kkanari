@@ -5,198 +5,196 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>kkanari</title>
 <style>
-/* 한 장. 카드 없이 여백과 정렬로 나눈다. 주인공은 방문자 버킷 100칸 하나. 외부 글꼴을 받지 않는다 */
+/* 한 장. 카드 없이 여백과 정렬로 나눈다. 주인공은 방문자 100칸 하나. 외부 글꼴을 받지 않는다 */
 :root {
   --paper: #fbfbfa; --ink: #1e2226; --soft: #6a7178; --rule: #e3e5e7; --cell: #e6e8ea;
-  --canary: #f5c400; --canary-line: #a67c00; --stable-line: #46525e; --good: #23824f; --bad: #c2392e;
+  --canary: #f5c400; --canary-line: #a67c00; --good: #23824f; --bad: #c2392e;
   --text: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
   --hash: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #16191c; --ink: #e8eaec; --soft: #969da4; --rule: #2a2f34; --cell: #2a3036;
-    --canary-line: #f5c400; --stable-line: #a9b4bf; --good: #4cc286; --bad: #f06a5f;
-    color-scheme: dark;
-  }
+  :root { --paper: #16191c; --ink: #e8eaec; --soft: #969da4; --rule: #2a2f34; --cell: #2a3036; --canary-line: #f5c400; --good: #4cc286; --bad: #f06a5f; color-scheme: dark; }
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.5 var(--text); padding: 28px 20px 64px; }
-main { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 44px; }
-.hash { font-family: var(--hash); font-size: .92em; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.5 var(--text); padding: 28px 16px 64px; }
+main { max-width: 880px; margin: 0 auto; display: flex; flex-direction: column; gap: 36px; }
+.hash { font-family: var(--hash); font-size: .92em; overflow-wrap: anywhere; }
 .n { font-variant-numeric: tabular-nums; }
 .soft { color: var(--soft); }
-button { font: inherit; color: inherit; cursor: pointer; }
+h2 { font-size: 15px; font-weight: 700; margin: 0 0 10px; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; border: 1.5px solid var(--ink); background: transparent; border-radius: 8px; padding: 7px 14px; font-weight: 600; }
+button.fill { background: var(--ink); color: var(--paper); }
+button.danger { border-color: var(--bad); color: var(--bad); }
+button.danger.fill { background: var(--bad); color: #fff; }
+button:disabled { opacity: .35; cursor: not-allowed; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 4px; }
-h2 { font-size: 15px; font-weight: 700; margin: 0; }
+input[type=number], input[type=text] { border: 1.5px solid var(--rule); background: transparent; border-radius: 8px; padding: 7px 10px; }
+input[type=number] { width: 88px; }
 
 .top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .app { font-size: 22px; font-weight: 800; letter-spacing: -.02em; }
 .live { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--soft); }
 .live i { width: 8px; height: 8px; border-radius: 50%; background: var(--good); }
 .live.off i { background: var(--bad); }
+.live button { padding: 2px 10px; font-size: 13px; border-width: 1px; }
 
 .alerts { display: flex; flex-direction: column; gap: 6px; }
-.alert { color: var(--bad); font-weight: 600; }
-.alert .soft { font-weight: 400; }
+.alerts:empty { display: none; }
+.alert { border-left: 4px solid var(--bad); padding: 6px 12px; font-weight: 600; }
+.alert.calm { border-color: var(--canary); font-weight: 500; }
 
-.split-head { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; gap: 16px; }
+.visitors { font-size: 18px; font-weight: 700; }
+.split { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; gap: 16px; margin-top: 14px; }
 .side { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .side.right { text-align: right; align-items: flex-end; }
 .side .who { font-size: 13px; color: var(--soft); }
-.side .id { font-size: 20px; overflow-wrap: anywhere; }
-.segs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
-.segs:empty { display: none; }
-.seg { font-size: 13px; padding: 3px 9px; border-radius: 999px; border: 1.5px solid var(--canary-line); font-weight: 600; }
-.seg.fix { border-color: var(--line); color: var(--soft); font-weight: 500; }
-.seg.fix b { color: var(--ink); font-weight: 600; }
-.weight { font-weight: 800; font-size: clamp(56px, 11vw, 104px); line-height: .9; letter-spacing: -.04em; text-align: center; font-variant-numeric: tabular-nums; }
+.side .id { font-size: 19px; }
+.weight { font-weight: 800; font-size: clamp(56px, 13vw, 104px); line-height: .9; letter-spacing: -.04em; text-align: center; }
 .weight small { font-size: .42em; letter-spacing: 0; margin-left: 2px; }
-.buckets { display: grid; grid-template-columns: repeat(50, minmax(0, 1fr)); gap: 3px; margin-top: 18px; }
-.buckets b { aspect-ratio: 1 / 1.6; border-radius: 2px; background: var(--cell); transition: background .35s; }
+.buckets { display: grid; grid-template-columns: repeat(50, minmax(0, 1fr)); gap: 3px; margin-top: 16px; }
+.buckets b { aspect-ratio: 1 / 1.6; border-radius: 2px; background: var(--cell); transition: background .3s; }
 .buckets b.on { background: var(--canary); }
-/* 슬라이더로 고르는 중인 비율. 실행하기 전까지는 흐리게 */
 .buckets b.pre { background: var(--canary); opacity: .38; }
-.buckets b.drop { opacity: .38; }
-@media (max-width: 560px) { .buckets { grid-template-columns: repeat(25, minmax(0, 1fr)); } }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chips:empty { display: none; }
+.chip { font-size: 13px; padding: 3px 9px; border-radius: 999px; border: 1.5px solid var(--canary-line); font-weight: 600; }
+/* 읽은 지 오래됐으면 숫자를 믿지 않게 흐린다 */
+.stale .weight, .stale .buckets, .stale .visitors, .stale .facts { opacity: .35; }
 
-.track { display: flex; align-items: center; margin-top: 22px; }
-.track .node { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: none; }
-.track .dot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--soft); background: var(--paper); }
-.track .node.done .dot { background: var(--ink); border-color: var(--ink); }
-.track .node.now .dot { background: var(--canary); border-color: var(--canary-line); }
-.track .node span { font-size: 13px; }
-.track .node.now span { font-weight: 700; }
-.track .line { flex: 1; height: 2px; background: var(--rule); margin-bottom: 22px; }
-.track .line.done { background: var(--ink); }
-.next { margin-top: 10px; font-size: 13px; color: var(--soft); }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
+.facts dt { color: var(--soft); }
+.facts dd { margin: 0; }
 
-.judge { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 32px; align-items: start; border-top: 1px solid var(--rule); padding-top: 28px; }
-@media (max-width: 760px) { .judge { grid-template-columns: minmax(0, 1fr); } }
-.rates { display: flex; flex-direction: column; gap: 14px; }
-.rate { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-.rate .k { display: flex; align-items: center; gap: 8px; font-size: 14px; }
-.rate .k i { width: 14px; height: 3px; border-radius: 2px; }
-.rate .v { font-size: 30px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-.verdict { display: flex; align-items: center; gap: 8px; font-weight: 700; flex-wrap: wrap; }
-.verdict svg { flex: none; }
-.verdict.good { color: var(--good); }
-.verdict.bad { color: var(--bad); }
-.verdict.wait { color: var(--soft); }
-.verdict .soft { font-weight: 400; }
-.chart-wrap { position: relative; }
-.chart { display: block; width: 100%; height: auto; }
-.tip { position: absolute; top: 0; pointer-events: none; background: var(--ink); color: var(--paper); font-size: 12px; padding: 4px 8px; border-radius: 4px; white-space: nowrap; transform: translateX(-50%); }
+.controls { display: flex; flex-direction: column; gap: 14px; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+input[type=range] { flex: 1 1 220px; accent-color: var(--canary-line); }
 
-.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; border-top: 1px solid var(--rule); padding-top: 28px; }
-.controls .gap { flex: 1; }
-.btn { border: 1.5px solid var(--ink); background: transparent; border-radius: 6px; padding: 7px 14px; font-weight: 700; font-size: 14px; }
-.btn:hover:not(:disabled) { background: var(--ink); color: var(--paper); }
-.btn.fill { background: var(--ink); color: var(--paper); }
-.btn.fill:hover:not(:disabled) { opacity: .88; }
-.btn.red { border-color: var(--bad); color: var(--bad); }
-.btn.red:hover:not(:disabled) { background: var(--bad); color: var(--paper); }
-.btn:disabled { opacity: .3; cursor: not-allowed; }
-.fader { display: flex; align-items: center; gap: 10px; }
-.fader input { width: 180px; accent-color: var(--canary-line); }
-.fader output { font-weight: 700; min-width: 44px; font-variant-numeric: tabular-nums; }
-.confirm { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding-top: 12px; }
-.confirm .change { font-size: 17px; }
-.confirm input { font-family: var(--hash); width: 140px; padding: 6px 8px; border: 1.5px solid var(--rule); border-radius: 6px; background: var(--paper); color: var(--ink); }
-.error { flex-basis: 100%; color: var(--bad); font-weight: 600; }
-.info { flex-basis: 100%; color: var(--soft); font-size: 14px; }
-.linky { background: none; border: none; padding: 0; color: var(--soft); text-decoration: underline; text-underline-offset: 3px; font-size: 14px; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+td { padding: 6px 12px 6px 0; border-top: 1px solid var(--rule); vertical-align: top; }
+td.n, td:nth-child(2) { white-space: nowrap; }
+.cmd { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; padding: 4px 0; }
+.cmd code { font-family: var(--hash); font-size: .92em; }
+.cmd button { padding: 1px 9px; font-size: 12px; border-width: 1px; font-weight: 500; }
 
-.lower { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 40px; border-top: 1px solid var(--rule); padding-top: 28px; }
-@media (max-width: 760px) { .lower { grid-template-columns: minmax(0, 1fr); } }
-.list { list-style: none; margin: 14px 0 0; padding: 0; }
-.list li { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 12px; padding-block: 8px; border-bottom: 1px solid var(--rule); font-size: 14px; }
-.list li:last-child { border-bottom: none; }
-.list .t { color: var(--soft); font-variant-numeric: tabular-nums; }
-.list .bad { color: var(--bad); }
-.list .why { display: block; color: var(--soft); font-size: 13px; overflow-wrap: anywhere; }
-.rel li { grid-template-columns: minmax(0, 1fr) auto; }
-.role { font-size: 13px; color: var(--soft); }
-.role.c { color: var(--canary-line); font-weight: 700; }
-.role.s { font-weight: 700; }
-.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: var(--paper); padding: 9px 16px; border-radius: 6px; font-size: 14px; font-weight: 600; max-width: calc(100% - 40px); }
+dialog { border: 0; border-radius: 14px; padding: 22px; width: min(440px, calc(100vw - 32px)); background: var(--paper); color: var(--ink); box-shadow: 0 12px 48px rgba(0,0,0,.28); }
+dialog::backdrop { background: rgba(0,0,0,.4); }
+dialog h3 { margin: 0 0 8px; font-size: 17px; }
+dialog .change { font-size: 20px; font-weight: 800; margin: 10px 0; }
+dialog .warn { color: var(--bad); font-weight: 600; }
+dialog .row { justify-content: flex-end; margin-top: 16px; }
+footer { font-size: 13px; color: var(--soft); }
+@media (max-width: 520px) { .split { grid-template-columns: 1fr; } .side.right { text-align: left; align-items: flex-start; } .weight { text-align: left; } }
 @media (prefers-reduced-motion: reduce) { .buckets b { transition: none; } }
 </style>
 </head>
 <body>
-<main>
-  <header class="top">
+<main id="root">
+  <div class="top">
     <span class="app" id="app">kkanari</span>
-    <span class="live" id="live"><i aria-hidden="true"></i><span id="ago">읽는 중</span></span>
-  </header>
-
-  <div class="alerts" id="alerts"></div>
-
-  <section aria-label="지금 나가는 버전">
-    <div class="split-head">
-      <div class="side"><span class="who">stable</span><span class="id hash" id="sId">—</span></div>
-      <div class="weight" id="weight">0<small>%</small></div>
-      <div class="side right"><span class="who">canary</span><span class="id hash" id="cId">—</span></div>
-    </div>
-    <div class="buckets" id="buckets" role="img" aria-label="방문자 100칸"></div>
-    <div class="segs" id="segs" aria-label="대상"></div>
-    <div class="track" id="track"></div>
-    <div class="next" id="next"></div>
-  </section>
-
-  <section class="judge" aria-label="오류율">
-    <div class="rates">
-      <div class="rate"><span class="k"><i style="background:var(--canary-line)"></i>canary</span><span class="v" id="cRate">—</span></div>
-      <div class="rate"><span class="k"><i style="background:var(--stable-line)"></i>stable</span><span class="v" id="sRate">—</span></div>
-      <div class="rate"><span class="k soft">표본</span><span class="n" id="samples">—</span></div>
-      <div class="verdict" id="verdict"></div>
-    </div>
-    <div class="chart-wrap">
-      <svg class="chart" id="chart" viewBox="0 0 520 170" role="img" aria-label="오류율 추이"></svg>
-      <div class="tip" id="tip" hidden></div>
-    </div>
-  </section>
-
-  <section class="controls" aria-label="조작">
-    <div class="fader">
-      <label for="w" class="soft">비율</label>
-      <input type="range" id="w" min="0" max="100" value="0">
-      <output id="wOut" for="w">0%</output>
-    </div>
-    <button class="btn" id="setBtn">적용</button>
-    <button class="btn fill" id="approveBtn">승인</button>
-    <button class="btn" id="promoteBtn">전체 전환</button>
-    <button class="btn" id="pauseBtn">멈춤</button>
-    <span class="gap"></span>
-    <button class="btn red" id="rollbackBtn">롤백</button>
-    <button class="btn red" id="revertBtn">되돌리기</button>
-    <div id="confirm" class="confirm" hidden></div>
-    <div id="error" class="error" role="alert" hidden></div>
-    <div id="info" class="info" role="status" hidden></div>
-  </section>
-
-  <div class="lower">
-    <section aria-labelledby="h-log"><h2 id="h-log">기록</h2><ol class="list" id="log"></ol></section>
-    <section aria-labelledby="h-rel"><h2 id="h-rel">릴리스</h2><ul class="list rel" id="rels"></ul></section>
+    <span class="live" id="live"><i></i><span id="liveText">읽는 중</span> <button id="refresh" type="button">지금 다시 읽기</button></span>
   </div>
+
+  <div class="alerts" id="alerts" aria-live="polite"></div>
+
+  <section aria-label="방문자가 지금 보는 것">
+    <div class="visitors" id="visitors">읽는 중</div>
+    <div class="split">
+      <div class="side"><span class="who">사내 배포 (버킷 루트)</span><span class="id n" id="restPct">–</span></div>
+      <div class="weight n" id="weight">–</div>
+      <div class="side right"><span class="who">카나리</span><span class="id hash" id="canaryId">없음</span></div>
+    </div>
+    <div class="buckets" id="buckets" aria-hidden="true"></div>
+    <div class="chips" id="chips"></div>
+  </section>
+
+  <dl class="facts" id="facts"></dl>
+
+  <section class="controls" id="controls" aria-label="조작">
+    <div class="row" id="setRow">
+      <label for="slider">비율</label>
+      <input type="range" id="slider" min="0" max="100" step="1" value="0">
+      <input type="number" id="num" min="0" max="100" step="0.01" value="0" aria-label="비율(%)">
+      <button type="button" class="fill" id="apply" disabled>적용</button>
+    </div>
+    <div class="row">
+      <button type="button" class="fill" id="approve" hidden>승인</button>
+      <button type="button" id="pause" hidden>자동 진행 멈춤</button>
+      <button type="button" id="resume" hidden>자동 진행으로 돌아가기</button>
+      <button type="button" id="finish" hidden>카나리 끝내기 (finish)</button>
+    </div>
+    <div class="row">
+      <input type="text" id="reason" placeholder="롤백 사유 (선택)" maxlength="200" style="flex:1 1 220px">
+      <button type="button" class="danger fill" id="rollback">롤백</button>
+    </div>
+  </section>
+
+  <section id="linksBox" hidden>
+    <h2>직접 보기</h2>
+    <div class="cmd"><code id="linkOn"></code><button type="button" data-copy="linkOn">복사</button></div>
+    <div class="cmd"><span class="soft">그만 보기</span><code id="linkOff"></code><button type="button" data-copy="linkOff">복사</button></div>
+  </section>
+
+  <section>
+    <h2>터미널에서 할 수 있는 것</h2>
+    <div id="next"></div>
+  </section>
+
+  <section>
+    <h2>최근 기록</h2>
+    <div id="historyNote" class="soft"></div>
+    <table><tbody id="history"></tbody></table>
+  </section>
+
+  <footer id="cost"></footer>
 </main>
-<div class="toast" id="toast" hidden></div>
+
+<dialog id="dlg" aria-labelledby="dlgTitle">
+  <h3 id="dlgTitle"></h3>
+  <div class="hash" id="dlgId"></div>
+  <div class="change n" id="dlgChange"></div>
+  <div id="dlgNote" class="soft"></div>
+  <div id="dlgWarn" class="warn" aria-live="assertive"></div>
+  <div class="row">
+    <button type="button" id="dlgCancel">취소</button>
+    <button type="button" class="fill" id="dlgOk">실행</button>
+  </div>
+</dialog>
 
 <script>
-// 토큰은 메모리에만 두고 주소창에서 지운다 (방문 기록·화면 공유로 새지 않게)
-const TOKEN = new URLSearchParams(location.search).get('token') || ''
-history.replaceState(null, '', '/')
+// 토큰은 주소의 # 뒤로 온다. sessionStorage에 넣고 주소창에서 지운다(새로고침해도 이어지고, 방문 기록에 남지 않는다)
+let TOKEN = ''
+function absorbToken() {
+  const fromHash = new URLSearchParams(location.hash.slice(1)).get('token')
+  if (!fromHash) return false
+  try { sessionStorage.setItem('kkanari-token', fromHash) } catch {}
+  history.replaceState(null, '', '/')
+  TOKEN = fromHash
+  return true
+}
+absorbToken()
+try { TOKEN = TOKEN || sessionStorage.getItem('kkanari-token') || '' } catch {}
+// 열려 있는 화면에 같은 주소를 다시 붙여 넣으면 새로 읽지 않고 # 뒤만 바뀐다. 그때도 토큰을 주소창에서 지운다
+addEventListener('hashchange', () => { if (absorbToken()) load(true) })
+
 const $ = (id) => document.getElementById(id)
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
-const h = (id) => `<span class="hash">${esc(id)}</span>`
-const pct = (r) => `${(r * 100).toFixed(2)}%`
-const rateOf = (s) => (s && s.samples > 0 ? s.errored / s.samples : null)
-let S = null, lastOk = 0, series = [], editing = false
+const pad = (n) => String(n).padStart(2, '0')
+const when = (ms) => { const d = new Date(ms); return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` }
+const pct = (s) => (s && s.samples > 0 ? `${((s.errored / s.samples) * 100).toFixed(2)}%` : '–')
 
-function toast(m) { const t = $('toast'); t.textContent = m; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => (t.hidden = true), 2400) }
-function showError(m) { const e = $('error'); e.textContent = m; e.hidden = !m; if (m) showInfo('') }
-function showInfo(m) { const e = $('info'); e.textContent = m; e.hidden = !m }
+let S = null          // 마지막으로 읽은 상태
+let failed = ''       // 읽기에 실패한 이유. 비어 있으면 성공
+let pollMs = 5000
+let lastTouch = Date.now()
+let idle = false
+let editing = false   // 슬라이더를 만지는 중이면 읽은 값으로 덮지 않는다
+let pending = null    // 확인 창이 떠 있는 조작
+let busy = false
+
+$('buckets').innerHTML = '<b></b>'.repeat(100)
 
 async function api(path, body) {
   const res = await fetch(path, {
@@ -209,233 +207,211 @@ async function api(path, body) {
   return data
 }
 
-$('buckets').innerHTML = '<b></b>'.repeat(100)
+/** 읽은 지 오래됐는가. 읽는 간격의 세 배를 넘으면 숫자를 믿지 않는다 */
+const stale = () => !S || !!failed || Date.now() - S.readAt > Math.max(15000, pollMs * 3)
 
-function when(iso) {
-  const d = new Date(iso), now = new Date()
-  const p = (n) => String(n).padStart(2, '0')
-  return d.toDateString() === now.toDateString() ? `${p(d.getHours())}:${p(d.getMinutes())}` : `${p(d.getMonth() + 1)}-${p(d.getDate())}`
-}
-
-function threshold() {
-  const rule = S?.guard?.rules?.find((r) => r.metric === 'errorRate')
-  if (!rule) return null
-  if ('max' in rule) return rule.max
-  const sr = rateOf(S.status?.guard?.stable) ?? 0
-  return Math.max(sr * (1 + rule.maxIncrease), rule.minErrorRate ?? 0.005)
-}
-
-function chart() {
-  const W = 520, H = 170, L = 38, R = 64, T = 10, B = 24, svg = $('chart')
-  if (series.length < 2) { svg.innerHTML = `<text x="${L}" y="${H / 2}" font-size="12" fill="var(--soft)">값이 쌓이면 그린다</text>`; return }
-  const limit = threshold()
-  const max = Math.max(limit ?? 0, 0.002, ...series.map((p) => Math.max(p.c ?? 0, p.s ?? 0))) * 1.25
-  const x = (i) => L + (i / (series.length - 1)) * (W - L - R)
-  const y = (v) => T + (1 - v / max) * (H - T - B)
-  const line = (k) => series.map((p, i) => (p[k] == null ? '' : `${i && series[i - 1][k] != null ? 'L' : 'M'}${x(i).toFixed(1)} ${y(p[k]).toFixed(1)}`)).join('')
-  const last = series.length - 1, lc = series[last].c, ls = series[last].s
-  const grid = [0, max / 2].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--rule)"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="var(--soft)">${(v * 100).toFixed(1)}</text>`).join('')
-  // 오른쪽 끝 이름표(canary, stable, 롤백)가 겹치지 않게 위에서부터 14px씩 벌린다
-  const tags = [['c', lc], ['s', ls], ['l', limit]].filter(([, v]) => v != null).map(([k, v]) => ({ k, y: y(v) })).sort((a, b) => a.y - b.y)
-  for (let i = 1; i < tags.length; i++) if (tags[i].y - tags[i - 1].y < 14) tags[i].y = tags[i - 1].y + 14
-  const over = tags.length ? tags[tags.length - 1].y - (H - B) : 0
-  if (over > 0) tags.forEach((t) => (t.y -= over))
-  const tagY = Object.fromEntries(tags.map((t) => [t.k, t.y]))
-  const yc = tagY.c, ys = tagY.s
-  svg.innerHTML = `${grid}
-    ${limit != null ? `<line x1="${L}" x2="${W - R}" y1="${y(limit)}" y2="${y(limit)}" stroke="var(--bad)" stroke-dasharray="3 4" opacity=".7"/><text x="${W - R + 8}" y="${tagY.l + 4}" font-size="11" fill="var(--bad)">롤백 ${(limit * 100).toFixed(2)}</text>` : ''}
-    <path d="${line('s')}" fill="none" stroke="var(--stable-line)" stroke-width="2" stroke-linejoin="round"/>
-    <path d="${line('c')}" fill="none" stroke="var(--canary-line)" stroke-width="2" stroke-linejoin="round"/>
-    ${lc != null ? `<circle cx="${x(last)}" cy="${y(lc)}" r="4" fill="var(--canary-line)" stroke="var(--paper)" stroke-width="2"/><text x="${W - R + 8}" y="${yc + 4}" font-size="11" fill="var(--ink)">canary</text>` : ''}
-    ${ls != null ? `<text x="${W - R + 8}" y="${ys + 4}" font-size="11" fill="var(--soft)">stable</text>` : ''}
-    <line id="cross" y1="${T}" y2="${H - B}" stroke="var(--soft)" opacity="0"/>
-    <rect id="hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/>`
-  const tip = $('tip')
-  $('hit').onmousemove = (e) => {
-    const r = svg.getBoundingClientRect(), px = ((e.clientX - r.left) / r.width) * W
-    const i = Math.max(0, Math.min(last, Math.round(((px - L) / (W - L - R)) * last)))
-    const c = $('cross'); c.setAttribute('x1', x(i)); c.setAttribute('x2', x(i)); c.setAttribute('opacity', '.5')
-    const p = series[i]
-    tip.hidden = false; tip.style.left = `${(x(i) / W) * 100}%`
-    tip.textContent = `${p.t}  canary ${p.c == null ? '—' : pct(p.c)}  stable ${p.s == null ? '—' : pct(p.s)}`
-  }
-  $('hit').onmouseleave = () => { tip.hidden = true; $('cross').setAttribute('opacity', '0') }
-}
-
-const LOG = {
-  deploy: (e) => `${h(e.release)} 배포 ${e.weight}%`,
-  set: (e) => `${e.weight}%`,
-  advance: (e) => `${e.weight}% 자동`,
-  approve: (e) => `${e.weight}% 승인`,
-  promote: (e) => `${h(e.release)} 전환`,
-  rollback: (e) => `${h(e.release)} 롤백`,
-  revert: (e) => `${h(e.release)}로 되돌림`,
-  pause: () => '멈춤', resume: () => '재개',
-  retired: (e) => `${h(e.release)} 물러남`,
-  'preview-add': (e) => `${h(e.release)} 미리 보기`,
-  'preview-remove': (e) => `${h(e.release)} 미리 보기 해제`,
-  // 대상 이름은 아래 줄(reason)에 나온다
-  segment: (e) => `${h(e.release)} ${e.weight}%`,
-  fix: (e) => `${h(e.release)} 고정`,
-  unfix: (e) => `${h(e.release)} 고정 해제`,
-}
-
-/** 단계 이름: 비율만, 비율 + 새로 켠 대상, 대상만 */
-/** 남은 시간: 90분 미만은 분, 48시간 미만은 시간, 그 이상은 일 */
-function span(ms) {
-  const m = Math.ceil(ms / 60000)
-  if (m < 90) return `${m}분`
-  const hr = Math.round(m / 60)
-  return hr < 48 ? `${hr}시간` : `${Math.round(hr / 24)}일`
-}
-
-function stepLabel(s, prev) {
-  const added = (s.segments ?? []).filter((x) => !(prev?.segments ?? []).includes(x))
-  const w = s.weight === 0 ? '' : `${s.weight}%`
-  return [w, added.map(esc).join(', ')].filter(Boolean).join(' + ') + (s.approval ? ' 승인' : '')
+function paintBuckets(live, preview) {
+  const cells = $('buckets').children
+  for (let i = 0; i < 100; i++) cells[i].className = i < Math.round(live) ? 'on' : i < Math.round(preview) ? 'pre' : ''
 }
 
 function render() {
-  const st = S.status
-  if (!st) return
-  $('app').textContent = st.app
-  const live = !!st.canary, w = live ? st.weight : 0
-  $('sId').textContent = st.stable ?? '—'
-  $('cId').textContent = st.canary ?? '—'
-  $('weight').innerHTML = `${Number.isInteger(w) ? w : w.toFixed(2)}<small>%</small>`
-  ;[...$('buckets').children].forEach((b, i) => b.classList.toggle('on', i < Math.round(w)))
-  $('buckets').setAttribute('aria-label', `방문자 100칸 중 ${Math.round(w)}칸이 canary`)
-  // 켜진 대상은 비율과 상관없이 canary를 받는다. 고정은 카나리와 따로 간다
-  $('segs').innerHTML =
-    (live ? (st.segments ?? []).map((n) => `<span class="seg" title="비율과 상관없이 canary">+ ${esc(n)}</span>`).join('') : '') +
-    Object.entries(st.fixed ?? {}).map(([n, r]) => `<span class="seg fix" title="고정">${esc(n)} <b>${h(r)}</b></span>`).join('')
-
-  const steps = S.steps
-  $('track').innerHTML = steps.map((s, i) => {
-    const cls = !live || st.step === null ? '' : i < st.step ? 'done' : i === st.step ? 'now' : ''
-    const node = `<div class="node ${cls}"><span class="dot"></span><span class="n">${stepLabel(s, steps[i - 1])}</span></div>`
-    return i ? `<div class="line ${cls === 'done' || cls === 'now' ? 'done' : ''}"></div>${node}` : node
-  }).join('')
-  let next = '진행 중인 canary 없음'
-  if (live) {
-    const plus = (st.nextSegments ?? []).length ? ` + ${st.nextSegments.join(', ')}` : ''
-    if (st.phase === 'awaiting-approval') next = `${st.nextWeight ?? ''}%${plus} 승인 대기`
-    else if (st.phase === 'paused') next = '멈춤'
-    else if (st.step === null) next = '수동'
-    else {
-      const cur = steps[st.step]
-      const left = cur ? Date.parse(st.stepStartedAt) + cur.pauseMs - Date.parse(S.now) : 0
-      next = st.nextWeight == null ? '마지막 단계' : left > 0 ? `${st.nextWeight}%${plus}까지 ${span(left)}` : `곧 ${st.nextWeight}%${plus}`
-    }
-  }
-  $('next').textContent = next
-
-  const v = st.guard, cs = v.canary, ss = v.stable
-  $('cRate').textContent = live && rateOf(cs) != null ? pct(rateOf(cs)) : '—'
-  $('sRate').textContent = rateOf(ss) != null ? pct(rateOf(ss)) : '—'
-  $('samples').textContent = live && cs ? `${cs.samples.toLocaleString()}${S.guard ? ` / ${S.guard.minSamples}` : ''}` : '—'
-  const ok = '<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="m4.8 8.2 2.2 2.2 4.2-4.6" stroke="var(--paper)" stroke-width="1.8" fill="none"/></svg>'
-  const warn = '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 1 15 14H1Z" fill="currentColor"/><rect x="7.2" y="5.5" width="1.6" height="4.5" fill="var(--paper)"/><rect x="7.2" y="11" width="1.6" height="1.6" fill="var(--paper)"/></svg>'
-  const vd = $('verdict')
-  const map = {
-    pass: ['good', `${ok}정상`],
-    fail: ['bad', `${warn}기준 초과 <span class="soft">${esc(v.detail || '')}</span>`],
-    insufficient: ['wait', `표본 부족 <span class="soft">${v.samples}/${v.need}</span>`],
-    unavailable: ['bad', `${warn}지표를 못 읽음 <span class="soft">${esc(v.error || '')}</span>`],
-    disabled: ['wait', 'guard 없음'],
-    skipped: ['wait', ''],
-  }
-  const [cls, html] = live ? map[v.status] || ['wait', ''] : ['wait', '']
-  vd.className = `verdict ${cls}`; vd.innerHTML = html
-  if (live) {
-    series.push({ t: when(S.now) === when(new Date().toISOString()) ? new Date(S.now).toTimeString().slice(0, 8) : when(S.now), c: rateOf(cs), s: rateOf(ss) })
-    if (series.length > 120) series.shift()
-  }
-  chart()
+  const st = S ? S.status : null
+  const old = stale()
+  $('root').classList.toggle('stale', old)
+  $('live').classList.toggle('off', old)
+  const ago = S ? Math.max(0, Math.round((Date.now() - S.readAt) / 1000)) : null
+  $('liveText').textContent = idle ? '멈춤 (10분 동안 조작이 없었다)' : failed ? `읽지 못했다${ago !== null ? ` · 마지막으로 읽은 것은 ${ago}초 전` : ''}` : ago === null ? '읽는 중' : `${ago}초 전에 확인`
+  $('refresh').textContent = idle ? '계속 보기' : '지금 다시 읽기'
 
   const alerts = []
-  if (st.drift) alerts.push(['KVS와 진행 기록이 어긋남', st.drift])
-  if (st.stable && st.mirror !== st.stable) alerts.push(['stable 미러가 다름', `${st.mirror ?? '없음'} ≠ ${st.stable}`])
-  $('alerts').innerHTML = alerts.map(([a, b]) => `<div class="alert">${esc(a)} <span class="soft">${esc(b)}</span></div>`).join('')
+  if (!TOKEN) alerts.push(['bad', '토큰이 없다. 터미널에 나온 주소로 다시 연다'])
+  if (failed) alerts.push(['bad', `${failed}. 아래 숫자는 지난 값이다. 롤백만 할 수 있다`])
+  if (st) {
+    if (st.kvs === 'missing') alerts.push(['bad', 'KVS에 값이 없다. 지금 상태를 확인하지 못했다. 설정의 provider.kvsArn과 provider.key를 확인한다'])
+    if (st.kvs === 'broken') alerts.push(['bad', 'KVS 값을 읽을 수 없다. 엣지는 카나리를 내보내지 않는다. 터미널에서 kkanari rollback --force'])
+    if (st.canary && !st.live) alerts.push(['bad', `카나리 ${st.canary}는 유효 시간이 지나 꺼졌다. 방문자는 모두 사내 배포를 본다`])
+    if (st.live && st.phase === 'awaiting-approval') alerts.push(['calm', '다음 단계로 올리려면 승인이 필요하다'])
+    if (st.live && st.phase === 'paused') alerts.push(['calm', '자동 진행이 멈춰 있다. 지금 비율은 그대로 나간다'])
+    if (st.otherApp) alerts.push(['bad', `이 KVS 키는 앱 '${st.otherApp}'의 것이다`])
+    if (st.live && st.expires !== null && st.expires * 1000 - Date.now() < 12 * 60000) alerts.push(['bad', `유효 시간이 ${Math.max(0, Math.round((st.expires * 1000 - Date.now()) / 60000))}분 남았다. 자동 진행(스케줄러나 kkanari watch)이 돌고 있지 않으면 그 뒤 저절로 꺼진다`])
+  }
+  if (S && S.costNote) alerts.push(['calm', S.costNote])
+  $('alerts').innerHTML = alerts.map(([k, m]) => `<div class="alert ${k === 'calm' ? 'calm' : ''}">${esc(m)}</div>`).join('')
 
-  $('log').innerHTML = S.history.slice(0, 15).map((e) => {
-    const bad = e.action === 'rollback' || e.action === 'revert'
-    const text = (LOG[e.action] || ((x) => esc(x.action)))(e)
-    return `<li><span class="t">${when(e.at)}</span><span class="${bad ? 'bad' : ''}">${text}${e.reason ? `<span class="why">${esc(e.reason)}</span>` : ''}</span></li>`
-  }).join('') || '<li><span></span><span class="soft">없음</span></li>'
-  $('rels').innerHTML = S.releases.map((r) => {
-    const role = r.role.includes('stable') ? ['s', 'stable'] : r.role.includes('canary') ? ['c', 'canary'] : r.role.includes('previous') ? ['', '직전'] : r.role.includes('preview') ? ['', '미리 보기'] : ['', when(r.createdAt)]
-    return `<li><span class="hash">${esc(r.id)}</span><span class="role ${role[0]}">${role[1]}</span></li>`
-  }).join('')
+  if (!st) return
+  $('app').textContent = st.app
+  $('visitors').textContent = S.visitors
+  const live = st.live ? st.weight : 0
+  $('weight').innerHTML = `${esc(live)}<small>%</small>`
+  $('restPct').textContent = `${Math.round((100 - live) * 100) / 100}%`
+  $('canaryId').textContent = st.canary || '없음'
+  const preview = editing ? Number($('num').value) : live
+  paintBuckets(live, Math.max(live, preview))
+  $('chips').innerHTML = st.segments.map((n) => `<span class="chip">대상 ${esc(n)}</span>`).join('')
 
-  if (!editing) { $('w').value = Math.round(w); $('wOut').textContent = `${Math.round(w)}%` }
-  $('approveBtn').disabled = !(live && st.phase === 'awaiting-approval')
-  for (const id of ['setBtn', 'promoteBtn', 'pauseBtn']) $(id).disabled = !live
-  $('rollbackBtn').disabled = !live
-  $('revertBtn').disabled = !st.previousStable
-  $('pauseBtn').textContent = st.phase === 'paused' ? '재개' : '멈춤'
+  const facts = []
+  if (st.canary && st.startedAt) facts.push(['시작', `${when(st.startedAt * 1000)} · ${st.by || ''} · 처음 ${st.initialWeight}%`])
+  if (S.progress) facts.push(['진행', S.progress])
+  if (st.canary && st.startedAt) facts.push(['기준', st.guarded ? '지표가 나쁘면 자동으로 롤백한다 (자동 진행이 돌고 있을 때만)' : '롤백 기준 없음'])
+  if (D && D.verdict) {
+    const v = D.verdict
+    const text = v.status === 'unavailable' ? `읽지 못했다: ${v.error}`
+      : v.status === 'disabled' ? null
+      : `카나리 ${pct(v.canary)} (${v.canary.samples}개) · 나머지 ${pct(v.rest)} (${v.rest.samples}개) · ${v.status === 'pass' ? '정상' : v.status === 'fail' ? `나쁨: ${v.detail}` : `표본 부족 (${v.samples}/${v.need})`}`
+    if (text) facts.push(['오류율', text])
+  }
+  if (st.live && st.expires !== null) facts.push(['유효', `${when(st.expires * 1000)}까지`])
+  if (st.live && st.expires === null) facts.push(['유효', '끝없음. 저절로 꺼지지 않는다'])
+  $('facts').innerHTML = facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')
+
+  // 조작. 읽은 값이 낡았으면 롤백만 남긴다. 롤백은 화면이 낡아도 안전하고 가장 필요한 때다
+  const can = !old && st.kvs === 'ok' && st.live && !busy
+  const following = st.plan && st.step !== null ? st.plan[st.step + 1] : null
+  $('setRow').hidden = !st.live
+  if (!editing) { $('slider').value = live; $('num').value = live }
+  $('slider').disabled = $('num').disabled = !can
+  $('apply').disabled = !can || Number($('num').value) === live || !(Number($('num').value) >= 0 && Number($('num').value) <= 100)
+  $('approve').hidden = !(st.live && st.phase === 'awaiting-approval' && following)
+  $('approve').textContent = following ? `${following.weight}%로 승인` : '승인'
+  $('pause').hidden = !(st.live && st.phase !== 'paused' && st.plan && st.step !== null && following)
+  $('resume').hidden = !(st.live && st.phase === 'paused')
+  $('finish').hidden = !st.live
+  for (const id of ['approve', 'pause', 'resume', 'finish']) $(id).disabled = !can
+  $('rollback').disabled = busy || !TOKEN || (!st.canary && !old)
+  $('reason').disabled = $('rollback').disabled
+
+  $('linksBox').hidden = !(S.siteUrl && st.live)
+  if (S.siteUrl) { $('linkOn').textContent = `${S.siteUrl}/?__canary=canary`; $('linkOff').textContent = `${S.siteUrl}/?__canary=off` }
+  $('next').innerHTML = S.next.map((n, i) => `<div class="cmd"><code id="cmd${i}">${esc(n.command)}</code><button type="button" data-copy="cmd${i}">복사</button><span class="soft">${esc(n.why)}</span></div>`).join('') || '<span class="soft">없음</span>'
+  $('cost').textContent = `이 화면이 지금까지 부른 KVS API ${S.kvsCalls}번 (약 ${S.kvsUsd.toFixed(3)}달러). 화면이 가려져 있거나 10분 동안 조작이 없으면 읽기를 멈춘다`
+
+  // 확인 창을 연 사이에 달라졌으면 창에서 알리고 실행을 막는다
+  if (pending) {
+    const changed = pending.body.expect !== undefined && (pending.seen.canary !== st.canary || pending.seen.weight !== st.weight || pending.seen.phase !== st.phase)
+    $('dlgWarn').textContent = changed ? `창을 연 사이에 상태가 바뀌었다 (지금: ${S.visitors.replace('방문자: ', '')}). 닫고 다시 확인한다` : old && pending.body.type !== 'rollback' ? '지금 상태를 읽지 못하고 있다. 닫고 다시 확인한다' : ''
+    $('dlgOk').disabled = busy || changed || (old && pending.body.type !== 'rollback')
+  }
 }
 
-async function refresh() {
+let D = null
+async function loadDetail() {
   try {
-    S = await api('/api/state')
-    lastOk = Date.now()
-    $('live').classList.remove('off')
-    render()
+    D = await api('/api/detail')
+    $('historyNote').textContent = D.historyError || (D.history.length ? '' : '기록이 없다')
+    const label = { canary: '시작', set: '비율', rollback: '롤백', finish: '끝냄', approve: '승인', pause: '멈춤', resume: '재개', advance: '자동 올림', 'await-approval': '승인 대기', 'auto-rollback': '자동 롤백', 'auto-pause': '자동 멈춤', expire: '만료' }
+    $('history').innerHTML = D.history.map((h) => `<tr><td class="n soft">${esc(when(new Date(h.at).getTime()))}</td><td>${esc(label[h.action] || h.action)}</td><td class="hash">${esc(h.release)}</td><td class="n">${esc(h.weight)}%</td><td class="soft">${esc(h.actor)}${h.reason ? ` · ${esc(h.reason)}` : ''}</td></tr>`).join('')
+  } catch (e) { $('historyNote').textContent = `기록을 읽지 못했다: ${e.message}` }
+  render()
+}
+
+let lastKey = ''
+async function load(fresh) {
+  if (!TOKEN) return render()
+  try {
+    S = await api(`/api/now${fresh ? '?fresh=1' : ''}`)
+    failed = ''
+    pollMs = S.pollMs
+    const key = `${S.status.canary}|${S.status.weight}|${S.status.phase}|${S.status.live}`
+    if (key !== lastKey) { lastKey = key; loadDetail() }
+  } catch (e) { failed = e.message }
+  render()
+}
+
+let timer = null
+function schedule() {
+  clearTimeout(timer)
+  timer = setTimeout(async () => {
+    // 가려진 탭과 오래 만지지 않은 화면은 읽지 않는다. 켜 두고 잊어도 요금이 쌓이지 않게
+    if (Date.now() - lastTouch > 10 * 60000) idle = true
+    if (!document.hidden && !idle) await load(false)
+    else render()
+    schedule()
+  }, pollMs)
+}
+// "몇 초 전에 확인"을 계속 고쳐 쓴다
+setInterval(render, 1000)
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !idle) load(false) })
+for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => { lastTouch = Date.now() })
+$('refresh').onclick = () => { idle = false; lastTouch = Date.now(); load(true); loadDetail() }
+
+// 비율 고르기
+const syncEdit = (v) => { editing = true; $('slider').value = v; $('num').value = v; render() }
+$('slider').oninput = (e) => syncEdit(e.target.value)
+$('num').oninput = (e) => syncEdit(e.target.value)
+
+function ask(title, change, note, body) {
+  const st = S ? S.status : { canary: null, weight: 0, phase: null }
+  pending = { body, seen: { canary: st.canary, weight: st.weight, phase: st.phase } }
+  $('dlgTitle').textContent = title
+  $('dlgId').textContent = st.canary ? `카나리 ${st.canary}` : ''
+  $('dlgChange').textContent = change
+  $('dlgNote').textContent = note
+  $('dlgWarn').textContent = ''
+  $('dlgOk').disabled = false
+  $('dlgOk').className = body.type === 'rollback' ? 'danger fill' : 'fill'
+  $('dlg').showModal()
+  // Enter로 바로 실행되지 않게 취소에 포커스를 둔다
+  $('dlgCancel').focus()
+}
+$('dlgCancel').onclick = () => $('dlg').close()
+$('dlg').addEventListener('close', () => { pending = null; editing = false; render() })
+// 실행 중에는 Esc로 닫히지 않게 한다
+$('dlg').addEventListener('cancel', (e) => { if (busy) e.preventDefault() })
+$('dlgOk').onclick = async () => {
+  if (!pending || busy) return
+  busy = true
+  $('dlgOk').disabled = $('dlgCancel').disabled = true
+  $('dlgOk').textContent = '실행 중'
+  const body = pending.body
+  try {
+    const r = await api('/api/action', body)
+    $('dlg').close()
+    failed = ''
+    alertOnce([r.noop ? '바뀐 것이 없다' : '실행했다. 엣지 전체에 퍼지는 데 1~2분 걸린다', ...(r.notes || []), r.recordFailed ? `${r.recordFailed}. 방문자에게는 반영됐다` : ''].filter(Boolean).join(' · '))
+    if (body.type === 'rollback') $('reason').value = ''
   } catch (e) {
-    $('live').classList.add('off')
-    $('ago').textContent = `못 읽음: ${e.message}`
+    $('dlgWarn').textContent = e.message
+  } finally {
+    busy = false
+    $('dlgCancel').disabled = false
+    $('dlgOk').textContent = '실행'
+    await load(true)
+    loadDetail()
   }
 }
-setInterval(() => {
-  if (!lastOk) return
-  const s = Math.round((Date.now() - lastOk) / 1000)
-  if (!$('live').classList.contains('off')) $('ago').textContent = s < 3 ? '방금' : `${s}초 전`
-}, 1000)
-
-function ask(change, action, { red, type } = {}) {
-  const box = $('confirm'); showError(''); showInfo('')
-  box.hidden = false
-  box.innerHTML = `<span class="change">${change}</span>
-    ${type ? `<input id="typed" aria-label="${esc(type)} 입력" placeholder="${esc(type)}" autocomplete="off">` : ''}
-    <button class="btn ${red ? 'red' : 'fill'}" id="go" ${type ? 'disabled' : ''}>실행</button>
-    <button class="linky" id="no">취소</button>`
-  if (type) $('typed').oninput = (e) => ($('go').disabled = e.target.value.trim() !== type)
-  $('no').onclick = () => { box.hidden = true; editing = false; clearPreview() }
-  $('go').onclick = async () => {
-    $('go').disabled = true
-    try {
-      const r = await api('/api/action', action)
-      box.hidden = true; editing = false; clearPreview()
-      toast(r.noop ? '바뀐 것이 없다' : '반영했다. 모든 방문자에게는 1분 안팎')
-      showInfo((r.notes || []).join(' '))
-      await refresh()
-    } catch (e) {
-      box.hidden = true; editing = false; clearPreview()
-      showError(e.message)
-    }
-  }
-  ;(type ? $('typed') : $('go')).focus()
+function alertOnce(text) {
+  const el = document.createElement('div')
+  el.className = 'alert calm'
+  el.textContent = text
+  $('alerts').after(el)
+  setTimeout(() => el.remove(), 8000)
 }
 
-function preview(to) {
-  const now = Math.round(S?.status?.canary ? S.status.weight : 0)
-  ;[...$('buckets').children].forEach((b, i) => {
-    b.classList.toggle('pre', i >= now && i < to)
-    b.classList.toggle('drop', i < now && i >= to)
-  })
+$('apply').onclick = () => {
+  const st = S.status, to = Number($('num').value)
+  const leaving = st.plan && st.step !== null ? ' 일정은 더 따르지 않는다. 다시 따르려면 "자동 진행 멈춤" 뒤 "자동 진행으로 돌아가기"를 누른다.' : ''
+  ask('비율을 바꾼다', `${st.weight}% → ${to}%`, `${to === 100 ? '모든 방문자가 카나리를 보지만 사내 배포는 그대로다.' : ''}${leaving}`, { type: 'set', expect: st.canary, from: st.weight, weight: to })
 }
-function clearPreview() { for (const b of $('buckets').children) b.classList.remove('pre', 'drop') }
-$('w').oninput = (e) => { editing = true; $('wOut').textContent = `${e.target.value}%`; preview(+e.target.value) }
-$('setBtn').onclick = () => { const to = +$('w').value; ask(`canary <b>${S.status.weight}%</b> → <b>${to}%</b>`, { type: 'set', weight: to }) }
-$('approveBtn').onclick = () => ask(`${h(S.status.canary)} <b>${S.status.nextWeight}%</b>`, { type: 'approve' })
-$('promoteBtn').onclick = () => ask(`stable ${h(S.status.stable)} → ${h(S.status.canary)}`, { type: 'promote' }, { type: S.status.canary })
-$('rollbackBtn').onclick = () => ask(`${h(S.status.canary)} 중단, 모두 ${h(S.status.stable)}`, { type: 'rollback' }, { red: true })
-$('revertBtn').onclick = () => ask(`stable ${h(S.status.stable)} → ${h(S.status.previousStable)}`, { type: 'revert' }, { red: true, type: S.status.previousStable })
-$('pauseBtn').onclick = () => ask(S.status.phase === 'paused' ? '자동 진행 재개' : '자동 진행 멈춤', { type: S.status.phase === 'paused' ? 'resume' : 'pause' })
+$('approve').onclick = () => { const st = S.status, f = st.plan[st.step + 1]; ask('다음 단계로 올린다', `${st.weight}% → ${f.weight}%`, '', { type: 'approve', expect: st.canary, to: f.weight }) }
+$('pause').onclick = () => ask('자동 진행을 멈춘다', `${S.status.weight}% 유지`, '자동으로 올리는 것만 멈춘다. 지표가 나쁘면 자동 롤백은 계속된다.', { type: 'pause', expect: S.status.canary })
+$('resume').onclick = () => ask('자동 진행으로 돌아간다', `${S.status.weight}% 유지`, '비율은 바꾸지 않고, 맞는 단계에서 대기 시간을 다시 센다.', { type: 'resume', expect: S.status.canary })
+$('finish').onclick = () => ask('카나리를 끝낸다', `${S.status.weight}% → 사내 배포 100%`, '사내 배포가 이 기능을 이미 내보냈을 때만 한다. 그 배포에 이 기능이 들어 있는지 확인했는가? 시작한 뒤 사내 배포가 없었으면 거절된다.', { type: 'finish', expect: S.status.canary })
+$('rollback').onclick = () => {
+  const st = S ? S.status : null
+  const body = { type: 'rollback', reason: $('reason').value }
+  // 화면이 낡았으면 무엇이 나가는지 모른다. 그때는 ID를 묻지 않고 지금 나가는 것을 끈다
+  if (st && st.canary && !stale()) body.expect = st.canary
+  ask('롤백한다', st && st.canary ? `${st.live ? st.weight : 0}% → 0%` : '지금 나가는 카나리를 끈다', stale() ? '지금 상태를 읽지 못했다. 무엇이 나가고 있든 끈다.' : '모두 사내 배포로 돌아간다.', body)
+}
 
-refresh()
-setInterval(refresh, 5000)
+document.addEventListener('click', async (e) => {
+  const id = e.target && e.target.dataset ? e.target.dataset.copy : null
+  if (!id) return
+  try { await navigator.clipboard.writeText($(id).textContent); e.target.textContent = '복사됨'; setTimeout(() => (e.target.textContent = '복사'), 1200) } catch { e.target.textContent = '복사 실패' }
+})
+
+load(true).then(schedule)
 </script>
 </body>
 </html>

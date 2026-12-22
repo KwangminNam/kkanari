@@ -7,8 +7,9 @@ export async function status(ctx: Ctx): Promise<CommandResult<Status>> {
   return { ok: true, data: buildStatus(ctx, await ctx.store.read()), notes: [] }
 }
 
-export function set(ctx: Ctx, weight: number, id?: string): Promise<CommandResult<ActionResult>> {
-  return runAction(ctx, { type: 'set', weight }, id !== undefined ? { expect: id } : {})
+/** from: 화면에서 보고 있던 비율. 그새 달라졌으면 하지 않는다 */
+export function set(ctx: Ctx, weight: number, id?: string, from?: number): Promise<CommandResult<ActionResult>> {
+  return runAction(ctx, { type: 'set', weight }, { ...(id !== undefined ? { expect: id } : {}), ...(from !== undefined ? { expectWeight: from } : {}) })
 }
 
 /** 카나리를 끈다. S3나 진행 상태가 망가져 있어도 KVS만으로 끝난다 */

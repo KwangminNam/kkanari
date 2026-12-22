@@ -17,6 +17,7 @@ kkanari rollback            # turn it off. Everyone is back on your normal deplo
 kkanari finish              # after your normal deploy shipped the feature: end the canary
 kkanari watch               # step up on a schedule, roll back if the error rate is bad
 kkanari approve / pause / resume
+kkanari ui                  # the same controls in a browser, on this machine only
 kkanari status              # what visitors see right now
 kkanari history             # who did what, and when
 kkanari doctor              # check config, KVS, bucket, distribution and site against each other
@@ -64,9 +65,9 @@ This branch has the smallest working loop of the new structure. Progress is trac
 - a schedule of 5% → 25% → 50% (approval) → 100% advanced by itself under `canary --watch`, stopped for approval, and a bad error rate rolled the canary back on the next check (exit code 5)
 - with the KeyValueStore value corrupted, every visitor got the normal deploy; with it deleted, commands exited 1 without writing, and `terraform apply` restored it
 
-**Not on this branch yet** (being ported from `packages/cli/legacy/`): Slack and webhook alerts from the CLI, the local control screen (`ui`), previews and visitor segments, the CloudFormation quick start, GitHub Actions workflows. The `main` branch still has the previous structure, where every deploy went through kkanari.
+**Not on this branch yet** (being ported from `packages/cli/legacy/`): Slack and webhook alerts from the CLI, previews and visitor segments, the CloudFormation quick start, GitHub Actions workflows. The `main` branch still has the previous structure, where every deploy went through kkanari.
 
-420 local tests pass.
+444 local tests pass.
 
 ## Try it
 
@@ -171,6 +172,7 @@ The cost of kkanari is almost entirely **CloudFront KeyValueStore API calls**: $
 | A canary is live and being watched | 2 at first, then a lease renewal every 10 minutes and one check an hour | $0.6 a day |
 | `provider.publicStatus: false`, or no `siteUrl` | 2 per check | $3.5 a day at a 1-minute interval |
 | Commands you type | 2 to 6 | under a cent each |
+| `kkanari ui` left open | 2 when it opens, then it reads through the edge. It stops reading when the tab is hidden or untouched for 10 minutes | about a cent an hour |
 
 `kkanari watch` prints the expected daily cost when it starts and the number of calls it made when it ends.
 

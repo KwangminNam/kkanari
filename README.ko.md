@@ -15,6 +15,7 @@ kkanari rollback            # 끈다. 모두 사내 배포로 돌아간다
 kkanari finish              # 사내 배포가 이 기능을 내보낸 뒤 카나리를 끝낸다
 kkanari watch               # 일정대로 올리고, 오류율이 나쁘면 롤백한다
 kkanari approve / pause / resume
+kkanari ui                  # 같은 조작을 브라우저 화면에서 (이 컴퓨터에서만 열린다)
 kkanari status              # 지금 방문자가 무엇을 보는지
 kkanari history             # 언제 누가 무엇을 했는지
 kkanari doctor              # 설정·KVS·버킷·배포·사이트가 서로 맞는지 점검
@@ -62,9 +63,9 @@ kkanari doctor              # 설정·KVS·버킷·배포·사이트가 서로 �
 - 5% → 25% → 50%(승인) → 100% 일정이 `canary --watch`로 스스로 올라가다 승인에서 멈췄고, 오류율을 나쁘게 하자 다음 확인에서 롤백됐다(종료 코드 5)
 - KeyValueStore 값을 깨뜨리면 모든 방문자가 사내 배포를 받았다. 값을 지우면 명령이 쓰지 않고 1로 끝났고, `terraform apply`로 복구됐다
 
-**이 브랜치에 아직 없는 것** (`packages/cli/legacy/`에서 옮기는 중): CLI에서 보내는 Slack·웹훅 알림, 로컬 화면(`ui`), 미리 보기와 대상 지정, CloudFormation 빠른 시작, GitHub Actions. `main` 브랜치는 모든 배포를 kkanari로 하던 이전 구조다.
+**이 브랜치에 아직 없는 것** (`packages/cli/legacy/`에서 옮기는 중): CLI에서 보내는 Slack·웹훅 알림, 미리 보기와 대상 지정, CloudFormation 빠른 시작, GitHub Actions. `main` 브랜치는 모든 배포를 kkanari로 하던 이전 구조다.
 
-로컬 테스트 420개가 통과한다.
+로컬 테스트 444개가 통과한다.
 
 ## 써 보기
 
@@ -169,6 +170,7 @@ kkanari의 요금은 거의 전부 **CloudFront KeyValueStore API 호출**이다
 | 카나리가 나가고 지켜보는 중 | 처음 2번, 그 뒤 10분마다 유효 시간 연장과 한 시간에 한 번 확인 | 하루 약 $0.6 |
 | `provider.publicStatus: false`이거나 `siteUrl`이 없음 | 볼 때마다 2번 | 1분 간격이면 하루 약 $3.5 |
 | 사람이 치는 명령 | 2~6번 | 한 번에 1센트 미만 |
+| `kkanari ui`를 켜 둠 | 열 때 2번, 그 뒤로는 엣지로 읽는다. 탭이 가려지거나 10분 동안 조작이 없으면 읽기를 멈춘다 | 한 시간에 1센트 안팎 |
 
 `kkanari watch`는 시작할 때 하루 예상 요금을, 끝날 때 실제로 부른 횟수를 말한다.
 

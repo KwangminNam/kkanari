@@ -55,14 +55,14 @@ const PEEK_TIMEOUT_MS = 2_000
 /** KVS를 어디서 읽었나. edge는 "카나리가 없다"는 엣지의 답을 믿고 KVS API를 부르지 않은 것이다 */
 export type TickSource = 'kvs' | 'cache' | 'edge'
 
-type Peek = { use: 'api' } | { use: 'cache' } | { use: 'none'; rev: number }
+export type Peek = { use: 'api' } | { use: 'cache' } | { use: 'none'; rev: number }
 
 /**
  * 엣지의 상태 주소(`/<prefix>/_canary/now`)를 먼저 본다. KVS API 대신이다.
  * **확실할 때만** API를 건너뛴다: 200이고, JSON이고, 설정 확인값(h)이 내 것이고, 쓰기 번호(r)가 있을 때.
  * 그 밖에는(꺼 둠, 403, HTML, null, 시간 초과) 모두 API로 읽는다.
  */
-async function peek(ctx: Ctx, cache: TickCache): Promise<Peek> {
+export async function peek(ctx: Ctx, cache: TickCache): Promise<Peek> {
   const { siteUrl, publicStatus, prefix } = ctx.config.provider
   if (!siteUrl || !publicStatus) return { use: 'api' }
   const nowMs = ctx.clock.now().getTime()

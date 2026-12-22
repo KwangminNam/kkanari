@@ -24,6 +24,7 @@ export const COMMAND_FLAGS: Record<string, FlagSpec> = {
   rollback: { bool: ['force'], value: ['reason'] },
   finish: { bool: ['force'], value: ['reason'] },
   history: { bool: [], value: ['limit'] },
+  ui: { bool: ['no-open'], value: ['port'] },
   doctor: { bool: ['preflight', 'fix'], value: ['distribution'] },
 }
 

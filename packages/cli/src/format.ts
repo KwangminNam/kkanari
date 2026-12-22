@@ -81,7 +81,7 @@ export function progressLine(s: Status, nowSec: number): string | null {
   if (!following) return `${at}. 마지막 단계다`
   const current = s.step >= 0 ? s.plan[s.step] : undefined
   const left = (current ? current.pauseSec : 0) - (nowSec - (s.stepAt ?? nowSec))
-  const when = left > 0 ? `${span(left)} 뒤` : '다음 자동 진행 때'
+  const when = left >= 60 ? `${span(left)} 뒤` : left > 0 ? '1분 안에' : '다음 자동 진행 때'
   return `${at}. ${when} ${following.weight}%${following.approval ? ' (승인 필요)' : ''}`
 }
 

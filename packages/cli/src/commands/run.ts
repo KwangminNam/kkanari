@@ -57,6 +57,8 @@ export interface ActionResult {
 export interface RunOptions {
   /** 이 카나리일 때만 한다. 명령에 ID를 주었거나, 명령을 치기 전에 본 카나리다 */
   expect?: string
+  /** 이 비율일 때만 한다. 화면에서 본 비율이다. 그새 달라졌으면 하지 않는다 */
+  expectWeight?: number
 }
 
 /**
@@ -99,6 +101,10 @@ export async function runAction(ctx: Ctx, action: Action, opts: RunOptions = {})
         exitCode: 3,
         message: `${seen.canary ? `지금 나가는 것은 ${describe(seen)}이다` : '지금은 카나리가 없다'}. ${opts.expect}가 아니다. 아무것도 바꾸지 않았다`,
       }
+    }
+
+    if (opts.expectWeight !== undefined && view.channelState === 'ok' && seen.canary !== null && seen.weight !== opts.expectWeight) {
+      return { ok: false, exitCode: 3, message: `보고 있던 비율은 ${opts.expectWeight}%인데 지금은 ${seen.weight}%다. 아무것도 바꾸지 않았다. 지금 값을 확인한 뒤 다시 한다` }
     }
 
     const outcome = applyAction(view, action, { config: ctx.config, now: ctx.clock.now(), actor: ctx.actor })

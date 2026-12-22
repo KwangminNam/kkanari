@@ -1,7 +1,9 @@
+import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline/promises'
 import { createAwsContext } from './aws/context.js'
 import { approve, finish, history, pause, resume, rollback, set, status } from './commands/basic.js'
 import { doctor, formatFindings } from './commands/doctor.js'
+import { startUi } from './ui/server.js'
 import { canary } from './commands/canary.js'
 import type { CommandResult, Ctx, Status } from './commands/context.js'
 import { KVS_API_USD_PER_CALL, describeEvent, newTickCache, planDurationSec, tick, watch, watchCostPerDay, type WatchResult } from './commands/tick.js'
@@ -36,6 +38,8 @@ export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼�
                       카나리를 지켜보며 자동 진행을 돌린다: 단계 올리기, 지표가 나쁘면 롤백,
                       유효 시간 연장. canary --watch는 시작하고 바로 지켜본다
   tick                자동 진행을 한 번만 돌린다 (직접 만든 스케줄러에서 부를 때)
+  ui [--port <n>] [--no-open]
+                      같은 일을 브라우저 화면에서 한다 (이 컴퓨터에서만 열린다)
   doctor [--preflight] [--fix] [--distribution <배포 ID>]
                       설정·KVS·버킷·배포·사이트가 서로 맞는지 점검한다. 바꾸지 않는다
                       --preflight는 함수를 붙이기 전이나 뗀 뒤에 쓴다
@@ -62,7 +66,7 @@ const RENAMED: Record<string, string> = {
   revert: '평소 배포의 되돌리기는 사내 배포 방식으로 한다. 카나리를 끄는 것은 `kkanari rollback`이다',
 }
 /** 새 구조로 아직 옮기지 않은 명령 */
-const NOT_YET = ['ui', 'segment', 'fix', 'unfix', 'preview', 'list', 'prune', 'init', 'link', 'attach', 'detach', 'notify', 'simulate']
+const NOT_YET = ['segment', 'fix', 'unfix', 'preview', 'list', 'prune', 'init', 'link', 'attach', 'detach', 'notify', 'simulate']
 
 export function parseFlags(argv: string[]): { flags: Record<string, string | boolean | undefined>; positionals: string[] } {
   const flags: Record<string, string | boolean | undefined> = {}
@@ -248,6 +252,34 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
         else io.stdout(formatFindings(r.findings) + '\n')
         return r.ok ? 0 : 1
       }
+      case 'ui': {
+        if (rest.length) return fail(2, '사용법: kkanari ui [--port <n>] [--no-open]')
+        let port = 0
+        if (flags.port !== undefined) {
+          const n = number(flags.port, '--port')
+          if (n === null) return 2
+          if (!Number.isInteger(n) || n < 1 || n > 65535) return fail(2, '--port는 1~65535 사이의 정수여야 한다')
+          port = n
+        }
+        ctx = await createCtx()
+        const ui = await startUi(ctx, { port })
+        io.stderr(`화면: ${ui.url}\n이 컴퓨터에서만 열린다. 주소에 토큰이 들어 있으니 남에게 보내지 않는다. Ctrl+C로 끈다\n`)
+        if (flags['no-open'] !== true && io.interactive) {
+          const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open'
+          const args = process.platform === 'win32' ? ['/c', 'start', '', ui.url] : [ui.url]
+          try {
+            spawn(opener, args, { stdio: 'ignore', detached: true }).on('error', () => undefined).unref()
+          } catch {
+            // 브라우저를 못 열어도 주소는 위에 있다
+          }
+        }
+        await new Promise<void>((done) => {
+          process.once('SIGINT', done)
+          process.once('SIGTERM', done)
+        })
+        await ui.close()
+        return 0
+      }
       case 'history': {
         if (rest.length) return fail(2, '사용법: kkanari history [--limit <n>]')
         let limit = 30
@@ -399,7 +431,7 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
   } catch (e) {
     if (e instanceof ConfigLoadError) return fail(2, e.message)
     const app = ctx ? ctx.config.app : config ? config.app : null
-    const mutating = command !== 'status' && command !== 'history' && command !== 'doctor'
+    const mutating = command !== 'status' && command !== 'history' && command !== 'doctor' && command !== 'ui'
     // 도중에 실패했다. 썼는지 알 수 없으므로 "바뀌지 않았다"고 말하지 않는다
     return fail(
       1,
