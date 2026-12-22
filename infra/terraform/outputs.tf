@@ -53,3 +53,13 @@ output "edge_options" {
   value       = local.edge_options
   sensitive   = true
 }
+
+output "scheduler_function_name" {
+  description = "자동 진행 Lambda의 이름. scheduler를 켜지 않았으면 null"
+  value       = one(aws_lambda_function.scheduler[*].function_name)
+}
+
+output "alerts_topic_arn" {
+  description = "알림과 알람이 가는 SNS 주제. scheduler를 켜지 않았으면 null"
+  value       = one(aws_sns_topic.alerts[*].arn)
+}

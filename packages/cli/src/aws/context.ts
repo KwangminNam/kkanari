@@ -2,7 +2,7 @@ import { userInfo } from 'node:os'
 import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts'
 import type { Ctx } from '../commands/context.js'
 import type { ResolvedConfig } from '../core/config.js'
-import type { Logger, MetricProvider } from '../ports/index.js'
+import type { Logger, MetricProvider, SiteFetch } from '../ports/index.js'
 import { createMetrics } from '../providers/index.js'
 import { AwsInfra } from './infra.js'
 import { KvsChannelStore } from './kvs.js'
@@ -25,6 +25,18 @@ async function resolveActor(region: string): Promise<string> {
   return local
 }
 
+/** 방문자가 쓰는 주소로 요청한다. 리다이렉트는 따라가지 않는다 */
+export const siteFetch: SiteFetch = async (url, headers) => {
+  const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10_000), ...(headers ? { headers } : {}) })
+  const out: Record<string, string> = {}
+  res.headers.forEach((value, name) => {
+    out[name.toLowerCase()] = value
+  })
+  const cookies = res.headers.getSetCookie?.() ?? []
+  if (cookies.length) out['set-cookie'] = cookies.join('\n')
+  return { status: res.status, headers: out, body: Buffer.from(await res.arrayBuffer()) }
+}
+
 export async function createAwsContext(config: ResolvedConfig, opts: { log: Logger; dryRun: boolean; configPath?: string }): Promise<Ctx> {
   let metrics: Promise<MetricProvider> | undefined
   return {
@@ -40,15 +52,6 @@ export async function createAwsContext(config: ResolvedConfig, opts: { log: Logg
     log: opts.log,
     dryRun: opts.dryRun,
     infra: new AwsInfra(config.provider.region),
-    fetch: async (url, headers) => {
-      const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10_000), ...(headers ? { headers } : {}) })
-      const out: Record<string, string> = {}
-      res.headers.forEach((value, name) => {
-        out[name.toLowerCase()] = value
-      })
-      const cookies = res.headers.getSetCookie?.() ?? []
-      if (cookies.length) out['set-cookie'] = cookies.join('\n')
-      return { status: res.status, headers: out, body: Buffer.from(await res.arrayBuffer()) }
-    },
+    fetch: siteFetch,
   }
 }

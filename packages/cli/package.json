@@ -17,6 +17,10 @@
     "./testing": {
       "types": "./dist/testing/index.d.ts",
       "default": "./dist/testing/index.js"
+    },
+    "./lambda": {
+      "types": "./dist/aws/lambda.d.ts",
+      "default": "./dist/aws/lambda.js"
     }
   },
   "files": [

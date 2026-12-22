@@ -60,12 +60,13 @@ This branch has the smallest working loop of the new structure. Progress is trac
 - `rollback` reached every edge location we could see in about 51 seconds
 - a canary with a 5-minute limit stopped being served within one second of its expiry time, with no command run
 - `finish` was refused before the root deploy and accepted after it
+- with the scheduler installed and no terminal open, a canary stepped from 5% to 25% and then waited for approval; with no canary the function made zero KVS API calls
 - a schedule of 5% → 25% → 50% (approval) → 100% advanced by itself under `canary --watch`, stopped for approval, and a bad error rate rolled the canary back on the next check (exit code 5)
 - with the KeyValueStore value corrupted, every visitor got the normal deploy; with it deleted, commands exited 1 without writing, and `terraform apply` restored it
 
-**Not on this branch yet** (being ported from `packages/cli/legacy/`): alerts, the scheduler (Lambda) that runs automatic progression without a terminal open, the local control screen (`ui`), previews and visitor segments, the CloudFormation quick start, GitHub Actions workflows. The `main` branch still has the previous structure, where every deploy went through kkanari.
+**Not on this branch yet** (being ported from `packages/cli/legacy/`): Slack and webhook alerts from the CLI, the local control screen (`ui`), previews and visitor segments, the CloudFormation quick start, GitHub Actions workflows. The `main` branch still has the previous structure, where every deploy went through kkanari.
 
-400 local tests pass.
+420 local tests pass.
 
 ## Try it
 
@@ -137,6 +138,29 @@ kkanari rollback              # or: deploy the feature your normal way, then `kk
 
 Changes reach all visitors in about a minute. To see the canary yourself, open `https://<site>/?__canary=canary`; `?__canary=off` clears it.
 
+## Running it without a terminal
+
+`kkanari watch` only works while your terminal is open. The Terraform module can install a scheduler instead: EventBridge Scheduler invokes a Lambda function every minute, and that function runs the same `tick`.
+
+```hcl
+module "canary" {
+  # …
+  scheduler = {
+    enabled  = true
+    site_url = "https://shop.example.com"   # lets it skip the KVS API when there is no canary
+    email    = "oncall@example.com"         # confirm the subscription email
+    # metrics = { type = "cloudwatch", namespace = "Shop/Web", samplesMetric = "Sessions", errorsMetric = "ErrorSessions" }
+    # secrets = { SENTRY_AUTH_TOKEN = "/shop/sentry-token" }   # SSM parameter names, never values
+  }
+}
+```
+
+- It emails you when it rolls back, pauses, steps up, needs an approval, or cannot read metrics.
+- Two CloudWatch alarms watch the function from outside: it failed three times in five minutes, or it has not run for ten minutes. If the scheduler dies, the canary's lease runs out and the edge turns it off.
+- A rollback is a normal run, not a failure. The function only fails when it cannot read the KVS or cannot write a rollback.
+- The schedule and criteria come from the KeyValueStore (stored when the canary started). The function never reads your config file or anything from S3 to decide.
+- Set `rollout.lease: '30m'` in the config when the scheduler is on, so a canary cannot outlive a dead scheduler by more than half an hour.
+
 ## Cost
 
 The cost of kkanari is almost entirely **CloudFront KeyValueStore API calls**: $1 per 1,000 calls made from outside the function (confirmed on a real bill). Anything that polls that API adds up, so kkanari avoids polling it.
@@ -172,7 +196,8 @@ Caveats: your Terraform state contains the edge function's secret. Do not publis
 | `@kkanari/edge` | edge routing logic (pure functions) and the CloudFront Function sources |
 | `@kkanari/vite` | Vite plugin |
 | `@kkanari/runtime` | release ID and channel for your app. Zero dependencies |
-| `infra/terraform` | Terraform module: KeyValueStore, two functions, IAM |
+| `@kkanari/scheduler` | the Lambda entry point. Bundled into `infra/terraform/scheduler/index.mjs` |
+| `infra/terraform` | Terraform module: KeyValueStore, two functions, IAM, optional scheduler |
 
 Documents under `docs/` other than `restructure.md` still describe the previous structure.
 

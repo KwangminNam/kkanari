@@ -1,0 +1,17 @@
+{
+  "name": "@kkanari/scheduler",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "kkanari 자동 진행을 1분마다 돌리는 Lambda. Terraform 모듈이 이 패키지를 묶은 파일을 배포한다",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json --noEmit && node scripts/bundle.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@aws-sdk/client-sns": "^3.1195.0",
+    "@aws-sdk/client-ssm": "^3.1195.0",
+    "@kkanari/cli": "workspace:*"
+  }
+}

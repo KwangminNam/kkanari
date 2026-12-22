@@ -8,6 +8,10 @@ terraform {
       # aws_cloudfront_key_value_store, key_value_store_associations
       version = ">= 5.40"
     }
+    archive = {
+      source  = "hashicorp/archive"
+      version = ">= 2.4"
+    }
     random = {
       source  = "hashicorp/random"
       version = ">= 3.5"

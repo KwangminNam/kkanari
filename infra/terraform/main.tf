@@ -7,9 +7,9 @@ locals {
   # packages/edge의 EdgeOptions와 항목이 정확히 같아야 한다.
   # proto는 CLI가 맞춰 보는 버전이다. 손으로 바꾸지 않는다.
   edge_options = {
-    proto            = 3
-    key              = var.kvs_key
-    prefix           = var.prefix
+    proto  = 3
+    key    = var.kvs_key
+    prefix = var.prefix
     # 설정 확인값. CLI의 configId()와 같은 식이다: sha256("<앱>|<KVS ARN>|<키>")의 앞 8자
     id               = substr(sha256("${local.app}|${aws_cloudfront_key_value_store.this.arn}|${var.kvs_key}"), 0, 8)
     now              = var.public_status

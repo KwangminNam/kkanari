@@ -9,3 +9,6 @@ examples/vite-app/kkanari.poc*.config.ts
 examples/vite-app/poc-metrics.mjs
 poc/*.json
 .terraform.lock.hcl
+
+# Terraform이 Lambda zip을 만드는 곳
+.build

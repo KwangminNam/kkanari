@@ -125,3 +125,34 @@ variable "segments" {
   default     = {}
 }
 
+
+variable "scheduler" {
+  description = <<-EOT
+    자동 진행을 돌리는 스케줄러(EventBridge Scheduler + Lambda). 켜면 Lambda, 스케줄, SNS 주제, CloudWatch 알람 두 개를 만든다.
+    - site_url: 사이트 주소(https://shop.example.com). Lambda가 카나리가 없을 때 KVS API를 부르지 않게 한다.
+      KVS API는 1,000번에 1달러라서, 이것이 없으면 한 달 약 86달러가 든다(allow_kvs_polling으로만 켤 수 있다)
+    - email: 알림과 알람을 받을 주소. 구독 확인 메일의 링크를 눌러야 온다
+    - metrics: 지표 연결. kkanari.config.ts의 guard.provider와 같은 모양이다. custom은 쓸 수 없다
+    - secrets: 비밀값이 든 SSM 파라미터의 이름. { 환경변수 이름 = 파라미터 이름 }. 값은 받지 않는다(상태 파일에 남는다)
+  EOT
+  type = object({
+    enabled            = optional(bool, false)
+    site_url           = optional(string)
+    email              = optional(string)
+    interval_minutes   = optional(number, 1)
+    metrics            = optional(any)
+    secrets            = optional(map(string), {})
+    log_retention_days = optional(number, 14)
+    allow_kvs_polling  = optional(bool, false)
+  })
+  default = {}
+
+  validation {
+    condition     = var.scheduler.interval_minutes >= 1 && floor(var.scheduler.interval_minutes) == var.scheduler.interval_minutes
+    error_message = "scheduler.interval_minutes는 1 이상의 정수여야 한다."
+  }
+  validation {
+    condition     = var.scheduler.site_url == null || can(regex("^https://[^/\\s?#]+$", var.scheduler.site_url))
+    error_message = "scheduler.site_url은 'https://shop.example.com'처럼 경로 없이 적는다."
+  }
+}

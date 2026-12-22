@@ -58,12 +58,13 @@ kkanari doctor              # 설정·KVS·버킷·배포·사이트가 서로 �
 - `rollback`은 약 51초에 우리가 볼 수 있는 모든 엣지에 반영됐다
 - 유효 시간을 5분으로 둔 카나리는 명령 없이 만료 시각 1초 안에 나가지 않게 됐다
 - `finish`는 루트 배포 전에는 거절되고 뒤에는 됐다
+- 스케줄러를 설치하고 터미널을 닫은 상태에서 카나리가 5% → 25%로 올라간 뒤 승인을 기다렸다. 카나리가 없을 때 Lambda의 KVS API 호출은 0번이었다
 - 5% → 25% → 50%(승인) → 100% 일정이 `canary --watch`로 스스로 올라가다 승인에서 멈췄고, 오류율을 나쁘게 하자 다음 확인에서 롤백됐다(종료 코드 5)
 - KeyValueStore 값을 깨뜨리면 모든 방문자가 사내 배포를 받았다. 값을 지우면 명령이 쓰지 않고 1로 끝났고, `terraform apply`로 복구됐다
 
-**이 브랜치에 아직 없는 것** (`packages/cli/legacy/`에서 옮기는 중): 알림, 터미널 없이 자동 진행을 돌리는 스케줄러(Lambda), 로컬 화면(`ui`), 미리 보기와 대상 지정, CloudFormation 빠른 시작, GitHub Actions. `main` 브랜치는 모든 배포를 kkanari로 하던 이전 구조다.
+**이 브랜치에 아직 없는 것** (`packages/cli/legacy/`에서 옮기는 중): CLI에서 보내는 Slack·웹훅 알림, 로컬 화면(`ui`), 미리 보기와 대상 지정, CloudFormation 빠른 시작, GitHub Actions. `main` 브랜치는 모든 배포를 kkanari로 하던 이전 구조다.
 
-로컬 테스트 400개가 통과한다.
+로컬 테스트 420개가 통과한다.
 
 ## 써 보기
 
@@ -135,6 +136,29 @@ kkanari rollback              # 또는: 평소 방식으로 기능을 배포한 
 
 바꾼 것은 약 1분 안에 모든 방문자에게 반영된다. 카나리를 직접 보려면 `https://<사이트>/?__canary=canary`를 연다. `?__canary=off`로 푼다.
 
+## 터미널 없이 돌리기
+
+`kkanari watch`는 터미널을 켜 둔 동안만 돈다. Terraform 모듈로 스케줄러를 설치하면 EventBridge Scheduler가 1분마다 Lambda를 부르고, 그 Lambda가 같은 `tick`을 돌린다.
+
+```hcl
+module "canary" {
+  # …
+  scheduler = {
+    enabled  = true
+    site_url = "https://shop.example.com"   # 카나리가 없을 때 KVS API를 부르지 않게 한다
+    email    = "oncall@example.com"         # 구독 확인 메일의 링크를 눌러야 온다
+    # metrics = { type = "cloudwatch", namespace = "Shop/Web", samplesMetric = "Sessions", errorsMetric = "ErrorSessions" }
+    # secrets = { SENTRY_AUTH_TOKEN = "/shop/sentry-token" }   # SSM 파라미터의 이름. 값은 넣지 않는다
+  }
+}
+```
+
+- 롤백했을 때, 멈췄을 때, 단계를 올렸을 때, 승인이 필요할 때, 지표를 읽지 못할 때 이메일을 보낸다.
+- CloudWatch 알람 두 개가 Lambda를 밖에서 본다: 5분 동안 세 번 실패했다, 10분 동안 한 번도 돌지 않았다. 스케줄러가 죽으면 카나리의 유효 시간이 끝나 엣지가 스스로 끈다.
+- 롤백은 실패가 아니라 정상 실행이다. Lambda는 KVS를 읽지 못했거나 롤백을 쓰지 못했을 때만 실패한다.
+- 단계와 기준은 KeyValueStore에서 읽는다(카나리를 시작할 때 저장한 것). 판단에 설정 파일이나 S3의 파일을 쓰지 않는다.
+- 스케줄러를 켰으면 설정에 `rollout.lease: '30m'`을 준다. 스케줄러가 죽어도 카나리가 30분 넘게 남지 않는다.
+
 ## 요금
 
 kkanari의 요금은 거의 전부 **CloudFront KeyValueStore API 호출**이다. 함수 밖에서 부르면 1,000번에 1달러다(실제 청구서로 확인). 이 API를 주기적으로 부르면 쌓이므로 kkanari는 그러지 않는다.
@@ -170,7 +194,8 @@ kkanari의 요금은 거의 전부 **CloudFront KeyValueStore API 호출**이다
 | `@kkanari/edge` | 엣지 라우팅 로직(순수 함수)과 CloudFront Function 소스 |
 | `@kkanari/vite` | Vite 플러그인 |
 | `@kkanari/runtime` | 앱에서 쓰는 릴리스 ID와 채널. 의존성 없음 |
-| `infra/terraform` | Terraform 모듈: KeyValueStore, 함수 두 개, IAM |
+| `@kkanari/scheduler` | Lambda 진입점. 묶어서 `infra/terraform/scheduler/index.mjs`로 둔다 |
+| `infra/terraform` | Terraform 모듈: KeyValueStore, 함수 두 개, IAM, 선택으로 스케줄러 |
 
 `docs/` 아래에서 `restructure.md`를 뺀 문서는 아직 이전 구조를 설명한다.
 

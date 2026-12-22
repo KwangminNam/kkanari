@@ -292,7 +292,11 @@ const SECRET_LENGTH = 32
 /** 설정 파일에 자격증명을 적지 못하게 한다. 토큰은 환경변수 이름으로만 받는다 */
 const SECRET_KEY_RE = /(secret|password|token|accesskey|credential|apikey|privatekey)$/i
 
-export function validateConfig(raw: unknown): ValidateResult {
+/**
+ * skipEdgeSize: 엣지 함수를 실제로 만들어 크기를 재는 검사를 건너뛴다.
+ * 스케줄러(Lambda)는 함수를 만들지 않고, 묶인 코드에는 함수 틀 파일도 없다
+ */
+export function validateConfig(raw: unknown, opts: { skipEdgeSize?: boolean } = {}): ValidateResult {
   const errors: ConfigError[] = []
   const err = (path: string, message: string) => void errors.push({ path, message })
 
@@ -711,6 +715,7 @@ export function validateConfig(raw: unknown): ValidateResult {
 
   if (errors.length) return { ok: false, errors }
   const config: ResolvedConfig = { app, provider, build, routing, sticky, segments, rollout, guard, notify, retention }
+  if (opts.skipEdgeSize) return { ok: true, config }
   // 옵션은 함수 코드에 그대로 박힌다. 개수 제한만으로는 10KB를 넘을 수 있어 실제로 만들어 본다
   try {
     buildFunctionCode('viewer-request', toEdgeOptions(config, 'x'.repeat(SECRET_LENGTH)))

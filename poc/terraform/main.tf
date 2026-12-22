@@ -43,6 +43,14 @@ module "canary" {
   app         = "shop"
   # 실측용 대상 정의는 segments.auto.tfvars.json(gitignore)에 둔다. 사무실 IP 같은 값이 레포에 올라가지 않게
   segments = var.segments
+
+  # 자동 진행. 실측할 때만 켠다(scheduler.auto.tfvars.json, gitignore). 사이트 주소는 이 배포의 것이다
+  scheduler = merge(var.scheduler, { site_url = "https://${aws_cloudfront_distribution.web.domain_name}" })
+}
+
+variable "scheduler" {
+  type    = any
+  default = { enabled = false }
 }
 
 variable "attach" {
