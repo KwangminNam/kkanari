@@ -33,6 +33,7 @@ export function visitorsLine(s: Status): string {
   if (fixed.length) others.push(`고정된 대상 ${fixed.map(([name, id]) => `${name} → ${id}`).join(', ')}`)
   if (s.previews.length) others.push(`미리 보기 링크 ${s.previews.join(', ')}`)
   const tail = `${s.kvs === 'ok' && others.length ? `. 예외: ${others.join(' / ')}` : ''} (앱 ${s.app})`
+  if (s.unverified) return `방문자: 확인하지 못했다. ${s.unverified} (앱 ${s.app})`
   if (s.kvs === 'missing') return `방문자: 확인하지 못했다. KVS에 값이 없다${tail}`
   if (s.kvs === 'broken') return `방문자: 모두 사내 배포를 본다. KVS 값을 읽을 수 없어 엣지가 카나리를 내보내지 않는다${tail}`
   if (!s.canary) return `방문자: 모두 사내 배포를 본다${tail}`
@@ -41,6 +42,12 @@ export function visitorsLine(s: Status): string {
   if (s.weight >= 100) return `방문자: 모두 카나리 ${s.canary}를 본다${who}${tail}`
   const targets = s.segments.length ? ` + 대상 ${s.segments.join(', ')}` : ''
   return `방문자: ${s.weight}%${targets}가 카나리 ${s.canary}, 나머지는 사내 배포를 본다${who}${tail}`
+}
+
+/** 거절한 뒤의 마지막 줄. 카나리가 나가고 있으면 "아직"을 붙여, 바뀌지 않았음을 한눈에 알게 한다 */
+export function stillLine(s: Status): string {
+  const line = visitorsLine(s)
+  return s.kvs === 'ok' && s.live && !s.unverified ? line.replace('방문자: ', '방문자: 아직 ') : line
 }
 
 export interface NextCommand {

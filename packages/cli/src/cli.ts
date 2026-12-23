@@ -10,7 +10,7 @@ import { KVS_API_USD_PER_CALL, describeEvent, newTickCache, planDurationSec, tic
 import { planOf, unknownPlan } from './core/actions.js'
 import { parseDuration, type ResolvedConfig } from './core/config.js'
 import { BOOLEAN_FLAGS, checkFlags } from './flags.js'
-import { bytes, formatHistory, formatPrunePlan, formatReleases, formatStatus, nextCommands, visitorsLine } from './format.js'
+import { bytes, formatHistory, formatPrunePlan, formatReleases, formatStatus, nextCommands, stillLine, visitorsLine } from './format.js'
 import { list, prune, prunePlan } from './commands/releases.js'
 import { ConfigLoadError, findConfigPath, loadConfig } from './load-config.js'
 
@@ -142,10 +142,15 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
     return command || flags.help ? 0 : 2
   }
 
-  const fail = (exitCode: number, message: string, visitors?: string): number => {
-    if (json) io.stdout(JSON.stringify({ ok: false, exitCode, message, ...(visitors ? { visitors } : {}) }) + '\n')
+  const fail = (exitCode: number, message: string, visitors?: string, extra: Record<string, unknown> = {}): number => {
+    if (json) io.stdout(JSON.stringify({ ok: false, exitCode, message, ...extra, ...(visitors ? { visitors } : {}) }) + '\n')
     else io.stderr(`오류: ${message}\n${visitors ? visitors + '\n' : ''}`)
     return exitCode
+  }
+  /** 친 명령에서 ID만 바꾼 것. 옵션(--config 포함)은 그대로 둔다 */
+  const sameCommandFor = (given: string, actual: string): string => {
+    const at = argv.lastIndexOf(given)
+    return `kkanari ${argv.map((a, i) => (i === at ? actual : a)).join(' ')}`
   }
 
   if (RENAMED[command]) return fail(2, `'${command}' 명령은 없어졌다. ${RENAMED[command]}`)
@@ -176,17 +181,37 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
 
   /** 바꾸는 명령의 결과를 출력한다. 마지막 줄은 항상 방문자가 무엇을 보는지다 */
   const finishMutation = <T extends { status: Status }>(ctx: Ctx, r: CommandResult<T>, head: (data: T) => string | null, changed: (data: T) => boolean): number => {
-    if (!r.ok) return fail(r.exitCode, r.message, `방문자: 이 명령으로 바뀐 것이 없다 (앱 ${ctx.config.app})`)
+    if (!r.ok) {
+      // 읽은 상태가 있으면 "바뀐 것이 없다"가 아니라 지금 방문자가 보는 것을 말한다
+      const visitors = r.status ? stillLine(r.status) : `방문자: 이 명령으로 바뀐 것이 없다 (앱 ${ctx.config.app})`
+      const given = positionals.slice(1).find((a) => r.actual !== undefined && a !== r.actual && argv.includes(a) && r.message.includes(`${a}가 아니다`))
+      const retry = r.actual !== undefined && given !== undefined ? sameCommandFor(given, r.actual) : null
+      const message = retry ? `${r.message}\n${command === 'rollback' ? '이 카나리를 끄려면' : '이 카나리에 하려면'}: ${retry}` : r.message
+      return fail(r.exitCode, message, visitors, { ...(r.status ?? {}), ...(retry ? { retry } : {}) })
+    }
     const s = r.data.status
-    const code = r.recordFailed && ci ? 6 : 0
+    const would = (r.data as { would?: Status }).would
+    // 카나리가 없다고 말할 수 없으면 성공이 아니다. 스크립트가 0으로 읽고 넘어가지 않게 한다
+    const code = s.unverified ? 1 : r.recordFailed && ci ? 6 : 0
     if (json) {
-      io.stdout(JSON.stringify({ ok: true, ...s, next: nextCommands(s).map((n) => n.command), notes: r.notes, ...(r.recordFailed ? { recordFailed: r.recordFailed } : {}), visitors: visitorsLine(s) }) + '\n')
+      io.stdout(
+        JSON.stringify({
+          ok: code !== 1,
+          ...s,
+          next: nextCommands(s).map((n) => n.command),
+          notes: r.notes,
+          ...(r.recordFailed ? { recordFailed: r.recordFailed } : {}),
+          ...(would ? { wouldBe: { ...would, visitors: visitorsLine(would) } } : {}),
+          visitors: visitorsLine(s),
+        }) + '\n',
+      )
       return code
     }
     const lines: string[] = []
     const h = head(r.data)
     if (h) lines.push(h)
     for (const note of r.notes) lines.push(`참고: ${note}`)
+    if (would) lines.push(`실행하면: ${visitorsLine(would)}`)
     if (r.recordFailed) lines.push(`경고: ${r.recordFailed}. 방문자에게는 반영됐다`)
     if (changed(r.data)) lines.push('참고: 엣지 전체에 퍼지는 데 1~2분 걸린다')
     lines.push(formatStatus(s, Math.floor(ctx.clock.now().getTime() / 1000)))
@@ -254,7 +279,7 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
         if (json) io.stdout(JSON.stringify({ ok: true, ...r.data, next: nextCommands(r.data).map((n) => n.command), visitors: visitorsLine(r.data) }) + '\n')
         else io.stdout(formatStatus(r.data, Math.floor(ctx.clock.now().getTime() / 1000)) + '\n')
         // R2: 값이 없으면 "카나리 없음"이 아니라 "확인하지 못함"이다. 스크립트가 0으로 읽고 넘어가지 않게 한다
-        return r.data.kvs === 'missing' ? 1 : 0
+        return r.data.kvs === 'missing' || r.data.unverified ? 1 : 0
       }
       case 'doctor': {
         if (rest.length) return fail(2, '사용법: kkanari doctor [--preflight] [--fix] [--distribution <배포 ID>]')

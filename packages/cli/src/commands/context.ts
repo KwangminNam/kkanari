@@ -27,7 +27,15 @@ export type ExitCode = 1 | 2 | 3 | 4 | 6
 
 export type CommandResult<T> =
   | { ok: true; data: T; notes: string[]; /** 했지만 기록(이력)을 남기지 못했다 */ recordFailed?: string }
-  | { ok: false; exitCode: ExitCode; message: string }
+  | {
+      ok: false
+      exitCode: ExitCode
+      message: string
+      /** 거절할 때 읽은 지금 상태. 있으면 마지막 줄에 지금 방문자가 보는 것을 적는다 */
+      status?: Status
+      /** 명령에 적은 ID가 지금 나가는 카나리와 달랐다. 지금 나가는 것의 ID */
+      actual?: string
+    }
 
 /** 지금 상태. KVS만 읽어 만든다 */
 export interface Status {
@@ -64,4 +72,9 @@ export interface Status {
   planName: string | null
   /** 롤백 기준이 저장돼 있는지 */
   guarded: boolean
+  /**
+   * KVS API는 카나리가 없다고 하는데 사이트의 엣지는 다른 말을 한다. 그 이유.
+   * 있으면 "모두 사내 배포를 본다"고 말하지 않는다 (설정의 키나 KVS가 이 사이트의 것이 아닐 수 있다)
+   */
+  unverified: string | null
 }

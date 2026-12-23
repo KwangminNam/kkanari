@@ -1,10 +1,11 @@
 import type { HistoryEntry } from '../ports/index.js'
 import type { CommandResult, Ctx, Status } from './context.js'
-import { buildStatus, runAction, type ActionResult } from './run.js'
+import { buildStatus, crossCheck, runAction, type ActionResult } from './run.js'
 
 /** 지금 상태. KVS 읽기 두 번 */
 export async function status(ctx: Ctx): Promise<CommandResult<Status>> {
-  return { ok: true, data: buildStatus(ctx, await ctx.store.read()), notes: [] }
+  const view = await ctx.store.read()
+  return { ok: true, data: await crossCheck(ctx, buildStatus(ctx, view), view.channel ? view.channel.rev : null), notes: [] }
 }
 
 /** from: 화면에서 보고 있던 비율. 그새 달라졌으면 하지 않는다 */

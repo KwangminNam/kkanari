@@ -43,7 +43,7 @@ describe('한 바퀴 (알파의 목표)', () => {
     const early = await cli(ctx, `finish ${A} --yes`)
     expect(early.code).toBe(3)
     expect(early.err).toContain('사내 배포가 없었다')
-    expect(early.last).toBe('방문자: 이 명령으로 바뀐 것이 없다 (앱 shop)')
+    expect(early.last).toBe(`방문자: 아직 10%가 카나리 ${A}, 나머지는 사내 배포를 본다 (앱 shop)`)
     expect(ctx.store.channel!.canary).toBe(A)
 
     ctx.storage.deployRoot()

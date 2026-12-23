@@ -1,5 +1,6 @@
-import type { ChannelState } from '@kkanari/edge'
+import { serializeState, type ChannelState } from '@kkanari/edge'
 import { applyAction, liveCanary, type Action } from '../core/actions.js'
+import { configId } from '../core/config.js'
 import type { RunRead } from '../core/run.js'
 import { ConflictError, type KvsView } from '../ports/index.js'
 import type { CommandResult, Ctx, Status } from './context.js'
@@ -32,7 +33,52 @@ export function buildStatus(ctx: Pick<Ctx, 'config' | 'clock'>, view: Pick<KvsVi
     plan: mine ? mine.plan : null,
     planName: mine ? mine.planName : null,
     guarded: !!mine && mine.guard !== null,
+    unverified: null,
   }
+}
+
+const EDGE_CHECK_MS = 2_000
+
+/**
+ * "카나리가 없다"고 말하기 전에 사이트의 엣지에 묻는다 (R2).
+ *
+ * 설정의 키나 KVS가 이 사이트의 것이 아니면, KVS API는 "없다"고 하는데 방문자는 카나리를 보고 있을 수 있다.
+ * 엣지의 설정 확인값(h)이 내 것과 다르거나, 같은데 내가 읽은 것보다 낡지 않은 번호로 카나리를 내보내고 있으면
+ * 확인하지 못한 것이다. 사이트가 응답하지 않거나 상태 주소를 껐으면 알 수 없으므로 KVS의 값대로 둔다.
+ */
+export async function crossCheck(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, status: Status, rev: number | null): Promise<Status> {
+  if (status.kvs !== 'ok' || status.live) return status
+  const { siteUrl, publicStatus, prefix } = ctx.config.provider
+  if (!siteUrl || !publicStatus) return status
+  let body: { c?: unknown; e?: unknown; h?: unknown; r?: unknown } | null
+  try {
+    const res = await Promise.race([
+      ctx.fetch(`${siteUrl}/${prefix}/_canary/now`),
+      new Promise<null>((done) => {
+        const t = setTimeout(() => done(null), EDGE_CHECK_MS)
+        if (typeof t === 'object' && 'unref' in t) t.unref()
+      }),
+    ])
+    if (!res || res.status !== 200) return status
+    body = JSON.parse(res.body.toString('utf8')) as typeof body
+  } catch {
+    return status
+  }
+  if (!body || typeof body !== 'object' || typeof body.h !== 'string') return status
+  // 엣지는 만료된 카나리도 c에 그대로 적는다. 만료됐으면 내보내는 것이 아니다
+  const expired = typeof body.e === 'number' && body.e * 1000 <= ctx.clock.now().getTime()
+  const serving = typeof body.c === 'string' && body.c && !expired ? body.c : null
+  if (body.h !== configId(ctx.config)) {
+    return {
+      ...status,
+      unverified: `${siteUrl}의 엣지 함수는 이 설정(앱, kvsArn, key)으로 만든 것이 아니다. 엣지는 ${serving ? `카나리 ${serving}를 내보내고 있다` : '카나리가 없다고 한다'}. 설정이 이 사이트의 것인지 본다: kkanari doctor`,
+    }
+  }
+  // 방금 끈 것이 아직 퍼지지 않았으면 엣지의 번호가 내가 읽은 것보다 작다. 그것은 정상이다
+  if (serving && typeof body.r === 'number' && rev !== null && body.r >= rev) {
+    return { ...status, unverified: `KVS API는 카나리가 없다고 하는데 ${siteUrl}의 엣지는 카나리 ${serving}를 내보내고 있다. 함수에 연결된 KVS가 설정의 것인지 본다: kkanari doctor` }
+  }
+  return status
 }
 
 /** 사람이 보고 판단한 것. 다시 읽었을 때 이것이 달라졌으면 그 사람의 판단은 낡은 것이다 */
@@ -51,8 +97,11 @@ function describe(s: Seen): string {
 }
 
 export interface ActionResult {
+  /** 지금 방문자에게 나가는 상태. --dry-run이면 바꾸기 전의 것이다 */
   status: Status
   noop: boolean
+  /** --dry-run: 실행하면 될 상태 */
+  would?: Status
 }
 
 export interface RunOptions {
@@ -74,12 +123,37 @@ export async function runAction(ctx: Ctx, action: Action, opts: RunOptions = {})
   const rollback = action.type === 'rollback'
   let first: Seen | null = null
   const notes: string[] = []
+  /** 내가 쓰려고 한 값. 쓰기의 응답을 받지 못했을 때, 다시 읽은 값이 이것이면 내 쓰기가 들어간 것이다 */
+  let tried: { channel: ChannelState; status: Status; history: import('../ports/index.js').HistoryEntry | null; notes: string[] } | null = null
+  const revOf = (channel: ChannelState | null): number | null => (channel ? channel.rev : null)
+  const checked = (status: Status, channel: ChannelState | null): Promise<Status> => crossCheck(ctx, status, revOf(channel))
+  /** 방문자에게는 이미 반영됐다. 이력은 판단에 쓰지 않으므로 실패해도 명령은 성공이다 */
+  const record = async (history: import('../ports/index.js').HistoryEntry | null): Promise<string | undefined> => {
+    if (!history) return undefined
+    try {
+      await ctx.storage.appendHistory(history)
+      return undefined
+    } catch (e) {
+      return `이력을 남기지 못했다: ${(e as Error).message}`
+    }
+  }
+  const landed = async (t: NonNullable<typeof tried>): Promise<CommandResult<ActionResult>> => {
+    const recordFailed = await record(t.history)
+    return { ok: true, data: { status: await checked(t.status, t.channel), noop: false }, notes: t.notes, ...(recordFailed ? { recordFailed } : {}) }
+  }
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     // 롤백은 진행 상태를 읽지 않는다. 그것이 깨져 있어도 꺼야 한다
     const opened = rollback ? await ctx.store.openChannel() : await ctx.store.open()
     const view: Pick<KvsView, 'channel' | 'channelState'> & { run?: RunRead } = opened.view
     const seen = seenOf(view.channel)
+
+    // 지난 쓰기가 실은 들어가 있었다 (응답만 받지 못했고, SDK가 다시 시도하다 자기 쓰기와 충돌했다)
+    if (tried && view.channelState === 'ok' && view.channel && serializeState(view.channel) === serializeState(tried.channel)) return landed(tried)
+    // 롤백은 그 카나리가 꺼져 있으면 누가 껐든 성공이다
+    if (rollback && first !== null && first.canary !== null && view.channelState === 'ok' && seen.canary === null) {
+      return { ok: true, data: { status: await checked(buildStatus(ctx, view), view.channel), noop: true }, notes: [`카나리 ${first.canary}는 꺼져 있다 (그새 다른 곳에서 껐다)`] }
+    }
 
     if (first === null) first = seen
     else if (first.canary !== seen.canary || first.weight !== seen.weight || first.segments !== seen.segments) {
@@ -88,6 +162,7 @@ export async function runAction(ctx: Ctx, action: Action, opts: RunOptions = {})
           ok: false,
           exitCode: 3,
           message: `명령을 실행하는 사이에 상태가 바뀌었다 (${describe(first)} → ${describe(seen)}). 아무것도 바꾸지 않았다.\nkkanari status로 지금 상태를 본 뒤 다시 실행한다`,
+          status: buildStatus(ctx, view),
         }
       }
       notes.push(`명령을 실행하는 사이에 상태가 바뀌었다 (${describe(first)} → ${describe(seen)}). 지금 나가는 것을 껐다`)
@@ -95,32 +170,32 @@ export async function runAction(ctx: Ctx, action: Action, opts: RunOptions = {})
 
     if (opts.expect !== undefined && view.channelState === 'ok' && seen.canary !== opts.expect) {
       if (rollback && seen.canary === null) {
-        return { ok: true, data: { status: buildStatus(ctx, view), noop: true }, notes: [`카나리 ${opts.expect}는 이미 꺼져 있다. 바꾼 것이 없다`] }
+        return { ok: true, data: { status: await checked(buildStatus(ctx, view), view.channel), noop: true }, notes: [`카나리 ${opts.expect}는 이미 꺼져 있다. 바꾼 것이 없다`] }
       }
-      return {
-        ok: false,
-        exitCode: 3,
-        message: `${seen.canary ? `지금 나가는 것은 ${describe(seen)}이다` : '지금은 카나리가 없다'}. ${opts.expect}가 아니다. 아무것도 바꾸지 않았다`,
-      }
+      const now = await checked(buildStatus(ctx, view), view.channel)
+      if (seen.canary === null) return { ok: false, exitCode: 3, message: `지금은 카나리가 없다. ${opts.expect}가 아니다. 아무것도 바꾸지 않았다`, status: now }
+      return { ok: false, exitCode: 3, message: `지금 나가는 카나리는 ${seen.canary}이다. ${opts.expect}가 아니다. 아무것도 바꾸지 않았다`, status: now, actual: seen.canary }
     }
 
     if (opts.expectWeight !== undefined && view.channelState === 'ok' && seen.canary !== null && seen.weight !== opts.expectWeight) {
-      return { ok: false, exitCode: 3, message: `보고 있던 비율은 ${opts.expectWeight}%인데 지금은 ${seen.weight}%다. 아무것도 바꾸지 않았다. 지금 값을 확인한 뒤 다시 한다` }
+      return { ok: false, exitCode: 3, message: `보고 있던 비율은 ${opts.expectWeight}%인데 지금은 ${seen.weight}%다. 아무것도 바꾸지 않았다. 지금 값을 확인한 뒤 다시 한다`, status: buildStatus(ctx, view) }
     }
 
     const outcome = applyAction(view, action, { config: ctx.config, now: ctx.clock.now(), actor: ctx.actor })
     if (!outcome.ok) {
-      return { ok: false, exitCode: outcome.code === 'invalid' ? 2 : outcome.code === 'conflict' ? 3 : 1, message: outcome.message }
+      return { ok: false, exitCode: outcome.code === 'invalid' ? 2 : outcome.code === 'conflict' ? 3 : 1, message: outcome.message, ...(view.channelState === 'ok' ? { status: await checked(buildStatus(ctx, view), view.channel) } : {}) }
     }
     notes.push(...outcome.notes)
-    if (!outcome.channel) return { ok: true, data: { status: buildStatus(ctx, view), noop: true }, notes }
+    if (!outcome.channel) return { ok: true, data: { status: await checked(buildStatus(ctx, view), view.channel), noop: true }, notes }
 
     const after = { channel: outcome.channel, channelState: 'ok' as const, run: outcome.run ? ({ kind: 'run', rev: outcome.channel.rev, run: outcome.run } as const) : ({ kind: 'empty', rev: outcome.channel.rev } as const) }
     if (ctx.dryRun) {
-      notes.push('--dry-run: 아무것도 바꾸지 않았다. 아래는 실행하면 될 상태다')
-      return { ok: true, data: { status: buildStatus(ctx, after), noop: true }, notes }
+      // 마지막 줄은 지금 상태다. 될 상태를 지금인 것처럼 말하지 않는다
+      notes.push('--dry-run: 아무것도 바꾸지 않았다')
+      return { ok: true, data: { status: await checked(buildStatus(ctx, view), view.channel), noop: true, would: buildStatus(ctx, after) }, notes }
     }
 
+    tried = { channel: outcome.channel, status: buildStatus(ctx, after), history: outcome.history ?? null, notes: [...notes] }
     try {
       await ctx.store.write(outcome.channel, outcome.run, opened.etag)
     } catch (e) {
@@ -129,19 +204,17 @@ export async function runAction(ctx: Ctx, action: Action, opts: RunOptions = {})
         notes.length = 0
         continue
       }
+      // 응답을 받지 못했다. 써졌는지 다시 읽어 본다. 내 값이 들어가 있으면 된 것이다
+      let again: ChannelState | null = null
+      try {
+        again = (await ctx.store.openChannel()).view.channel
+      } catch {
+        throw e
+      }
+      if (again && serializeState(again) === serializeState(tried.channel)) return landed(tried)
       throw e
     }
-
-    // 방문자에게는 이미 반영됐다. 이력은 판단에 쓰지 않으므로 실패해도 명령은 성공이다
-    let recordFailed: string | undefined
-    if (outcome.history) {
-      try {
-        await ctx.storage.appendHistory(outcome.history)
-      } catch (e) {
-        recordFailed = `이력을 남기지 못했다: ${(e as Error).message}`
-      }
-    }
-    return { ok: true, data: { status: buildStatus(ctx, after), noop: false }, notes, ...(recordFailed ? { recordFailed } : {}) }
+    return landed(tried)
   }
   return { ok: false, exitCode: 4, message: '다른 변경과 계속 겹쳐 반영하지 못했다. 아무것도 바꾸지 않았다. 잠시 뒤 다시 시도한다' }
 }
