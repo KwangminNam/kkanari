@@ -5,6 +5,9 @@ import { buildFunctionCode } from '@kkanari/edge'
 import { describe, expect, it } from 'vitest'
 import { costFinding, metricsFindings, inspectBucketPolicy, scanRepository, type Finding } from '../src/commands/doctor.js'
 import { toEdgeOptions } from '../src/core/config.js'
+import { emptyChannel } from '../src/core/actions.js'
+import { MemoryChannelStore } from '../src/testing/index.js'
+import { FakeSite } from '../src/testing/site.js'
 import { A, DIST, REQ_ARN, RES_ARN, cli, live, makeCtx, makeDist, resolveConfig, type TestCtx } from './helpers.js'
 
 async function run(ctx: TestCtx, line = 'doctor', cwd?: string): Promise<{ code: number; out: string; findings: Finding[]; of: (id: string) => Finding | undefined }> {
@@ -161,6 +164,25 @@ describe('doctor: 사이트', () => {
     const f = (await run(ctx)).of('site.canary')!
     expect(f.level).toBe('fail')
     expect((await cli(ctx, f.fix!)).code).toBe(0)
+  })
+  it('D-28 카나리를 시작한 직후(엣지에 퍼지는 중)에는 카나리 화면이 안 와도 롤백을 권하지 않는다', async () => {
+    const ctx = makeCtx()
+    const { cwd } = makeDist(A)
+    await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
+    // 엣지는 아직 옛 값(카나리 없음)을 본다: 상태 주소도, 화면 요청도
+    const real = ctx.fetch
+    const old = new MemoryChannelStore('state', emptyChannel('shop', 1), null)
+    const oldSite = new FakeSite(ctx.config, old, ctx.storage, ctx.clock)
+    ctx.fetch = (url, h) => oldSite.fetch(url, h)
+    const r = await run(ctx)
+    expect(r.of('site.now')?.level).toBe('warn')
+    const f = r.of('site.canary')!
+    expect(f.level).toBe('unknown')
+    expect(f.message).toContain('퍼지는 중')
+    expect(f.fix ?? '').not.toContain('rollback')
+    // 퍼진 뒤에는 정상이다
+    ctx.fetch = real
+    expect((await run(ctx)).of('site.canary')?.level).toBe('ok')
   })
   it('D-26 siteUrl이 없으면 방문자 쪽은 "확인하지 못했다"다', async () => {
     const { siteUrl: _drop, ...provider } = resolveConfig().provider

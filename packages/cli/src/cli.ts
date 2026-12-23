@@ -618,6 +618,11 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
         ctx = await createCtx()
         // 끝내면 이 기능은 사내 배포에 들어 있는 만큼만 방문자에게 남는다. 사람이 확인해야 하는 것은 그것 하나다
         if (flags.force !== true && flags.yes !== true && !dryRun) {
+          // 어차피 거절될 것(사내 배포가 없었다, 카나리가 없다, 다른 카나리다)이면 묻기 전에 그 이유를 말한다.
+          // 먼저 물으면 "--yes를 붙인다"는 안내대로 쳤을 때 또 거절된다
+          const pre = await finish({ ...ctx, dryRun: true }, { ...(rest[0] ? { id: rest[0] } : {}), ...(typeof flags.reason === 'string' ? { reason: flags.reason } : {}) })
+          // 끝낼 카나리가 없으면 물을 것도 없다
+          if (!pre.ok || !pre.data.would) return finishMutation(ctx, pre, () => null, () => false)
           const question = '방금 사내 배포에 이 카나리의 기능이 들어 있는가? 들어 있지 않으면 끝낸 순간 방문자에게서 사라진다.'
           if (!io.interactive) {
             return fail(2, `${question}\n확인했으면 --yes를 붙인다: kkanari finish${rest[0] ? ` ${rest[0]}` : ''} --yes`, `방문자: 이 명령으로 바뀐 것이 없다 (앱 ${ctx.config.app})`)

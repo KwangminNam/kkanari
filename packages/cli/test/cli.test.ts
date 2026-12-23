@@ -73,6 +73,23 @@ describe('한 바퀴 (알파의 목표)', () => {
     expect(yes.code).toBe(0)
     expect(ctx.store.channel!.canary).toBeNull()
   })
+  it('L-04 finish: 어차피 거절될 것이면 묻기 전에 그 이유를 말한다 (안내대로 --yes를 붙였더니 또 거절되면 안 된다)', async () => {
+    const ctx = makeCtx({ channel: live(A, 50) })
+    // 시작한 뒤 사내 배포가 없었다
+    const noTty = await cli(ctx, `finish ${A}`)
+    expect(noTty.code).toBe(3)
+    expect(noTty.err).toContain('사내 배포가 없었다')
+    expect(noTty.err).not.toContain('--yes를 붙인다')
+    const asked: string[] = []
+    const tty = await cli(ctx, `finish ${A}`, { interactive: true, confirm: async (q) => (asked.push(q), true) })
+    expect(tty.code).toBe(3)
+    expect(asked).toEqual([])
+    // 카나리가 없을 때도 묻지 않는다
+    const none = await cli(makeCtx(), 'finish', { interactive: true, confirm: async (q) => (asked.push(q), true) })
+    expect(none.code).toBe(0)
+    expect(none.last).toContain('모두 사내 배포를 본다')
+    expect(asked).toEqual([])
+  })
 })
 
 describe('카나리 시작의 순서와 거절 (C)', () => {

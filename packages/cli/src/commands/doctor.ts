@@ -532,6 +532,8 @@ async function checkSite(ctx: Ctx, view: KvsView | null, preflight: boolean): Pr
     return [{ id: 'site.reach', level: 'unknown', message: `사이트(${site})에 요청하지 못해 방문자 쪽은 확인하지 못했다: ${probe.message}` }]
   }
   const functionAnswered = probe.status === 403 && probe.body.length === 0
+  /** 엣지가 KVS의 새 값을 아직 받지 못했다. 방금 바꾼 것이 퍼지는 중이다 */
+  let spreading = false
   let exposed = false
   if (probe.status === 200 && !looksLikeHtml(probe)) {
     exposed = true
@@ -602,9 +604,10 @@ async function checkSite(ctx: Ctx, view: KvsView | null, preflight: boolean): Pr
         findings.push({
           id: 'site.now',
           level: 'warn',
-          message: `엣지가 보는 값(${body.c ? `카나리 ${String(body.c)} ${Number(body.w) / 100}%` : '카나리 없음'})이 KVS(${ch.canary ? `카나리 ${ch.canary} ${ch.weight}%` : '카나리 없음'})와 다르다. 방금 바꿨다면 퍼지는 중이다`,
+          message: `엣지가 보는 값(${body.c ? `카나리 ${String(body.c)} ${Number(body.w) / 100}%` : '카나리 없음'})이 KVS(${ch.canary ? `카나리 ${ch.canary} ${ch.weight}%` : '카나리 없음'})와 다르다. 방금 바꿨다면 퍼지는 중이다(1~2분)`,
           fix: '2분 뒤에 kkanari doctor를 다시 실행한다',
         })
+        spreading = true
       } else {
         findings.push({ id: 'site.now', level: 'ok', message: '함수가 이 설정으로 만든 것이고, 엣지가 KVS와 같은 값을 본다' })
       }
@@ -658,6 +661,9 @@ async function checkSite(ctx: Ctx, view: KvsView | null, preflight: boolean): Pr
     const page = await get('/', { cookie: `${ctx.config.sticky.cookie}_pin=${liveId}` })
     if (page instanceof Error) {
       findings.push({ id: 'site.canary', level: 'unknown', message: `카나리 화면을 받지 못했다: ${page.message}` })
+    } else if (spreading && (page.status !== 200 || page.headers['x-canary-release'] !== liveId)) {
+      // 엣지가 아직 이 카나리를 모른다. 화면이 안 오는 것은 당연하고, 멀쩡한 카나리를 끄라고 하면 안 된다
+      findings.push({ id: 'site.canary', level: 'unknown', message: `카나리 ${liveId}의 화면은 아직 확인하지 못했다. 엣지에 퍼지는 중이다`, fix: '2분 뒤에 kkanari doctor를 다시 실행한다' })
     } else if (page.status !== 200 || page.headers['x-canary-release'] !== liveId) {
       findings.push({
         id: 'site.canary',
