@@ -7,6 +7,7 @@ import { parseState, serializeState, type ChannelState } from '@kkanari/edge'
 import { parseRun, serializeRun, type RunRead, type RunState } from '../core/run.js'
 import {
   ConflictError,
+  noCanary,
   ReleaseExistsError,
   type ChannelStore,
   type Clock,
@@ -25,6 +26,8 @@ export class MemoryChannelStore implements ChannelStore {
   private counter = 0
   /** KVS API 호출 수 (Describe, GetKey, UpdateKeys 각각 한 번) */
   calls = 0
+  /** 실패한 것까지 센 호출 수. 장애 때 호출이 불어나는지 볼 때 쓴다 */
+  attempts = 0
   log: string[] = []
   /** 다음 쓰기 직전에 한 번 실행된다. 그새 다른 사람이 쓴 상황을 흉내 낸다 */
   beforeWrite: (() => Promise<void> | void) | null = null
@@ -52,6 +55,7 @@ export class MemoryChannelStore implements ChannelStore {
   }
 
   private call(name: string): void {
+    this.attempts++
     if (this.down) throw this.down
     this.calls++
     this.log.push(name)
@@ -70,8 +74,10 @@ export class MemoryChannelStore implements ChannelStore {
     return parseRun(this.values.get(`${this.key}.run`) ?? null)
   }
 
-  async read(): Promise<KvsView> {
-    return { ...this.view(), run: this.readRun() }
+  async read(opts: { idleOnce?: boolean } = {}): Promise<KvsView> {
+    const view = this.view()
+    if (opts.idleOnce && noCanary(view)) return { ...view, run: { kind: 'empty', rev: view.channel.rev } }
+    return { ...view, run: this.readRun() }
   }
 
   async open(): Promise<{ etag: string; view: KvsView }> {

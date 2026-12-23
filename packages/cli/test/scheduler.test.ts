@@ -65,7 +65,7 @@ describe('스케줄러: 한 번 도는 것', () => {
     const ctx = makeCtx()
     const box = inbox()
     const run = await runScheduled(ctx, newSchedulerState(), box.notify)
-    expect(run).toEqual({ did: 'nothing', source: 'edge', events: [], notified: 0 })
+    expect(run).toEqual({ did: 'nothing', source: 'edge', events: [], notified: 0, kvsCalls: 0 })
     expect(ctx.store.log).toEqual([])
   })
   it('S-11 롤백은 실패가 아니다. 던지지 않고 알림을 한 번 보낸다', async () => {

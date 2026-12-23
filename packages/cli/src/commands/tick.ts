@@ -130,7 +130,8 @@ export async function tick(ctx: Ctx, opts: TickOptions = {}): Promise<TickResult
   let source: TickSource = 'kvs'
   const failed = (e: unknown): TickResult => ({ did: 'unknown', events: [], status: null, verdict: null, error: `KVS를 읽지 못했다: ${(e as Error).message}`, source: 'kvs' })
   const readApi = async (): Promise<KvsView> => {
-    const v = await ctx.store.read()
+    // 카나리가 없으면 진행 상태 키는 읽지 않는다. 엣지로 볼 수 없는 설치에서는 이것이 매분의 요금이다
+    const v = await ctx.store.read({ idleOnce: true })
     if (cache) {
       cache.view = v
       cache.apiAt = ctx.clock.now().getTime()

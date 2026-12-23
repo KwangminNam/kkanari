@@ -3,7 +3,7 @@
 #
 # 요금. KVS API는 함수 밖에서 부르면 1,000번에 1달러다. 그래서 Lambda는 먼저 사이트의 상태 주소
 # (/<prefix>/_canary/now)를 보고, 카나리가 없으면 KVS API를 부르지 않는다. site_url이 없으면 그럴 수 없어
-# 1분마다 두 번씩 읽게 되고 한 달 약 86달러가 든다. 그래서 site_url 없이 켜려면 allow_kvs_polling을 따로 켜야 한다.
+# 1분마다 읽게 되고 카나리가 없어도 한 달 약 43달러가 든다(카나리 중에는 하루 약 3.5달러). 그래서 site_url 없이 켜려면 allow_kvs_polling을 따로 켜야 한다.
 
 data "aws_region" "current" {}
 data "aws_caller_identity" "current" {}
@@ -172,7 +172,7 @@ resource "aws_lambda_function" "scheduler" {
     }
     precondition {
       condition     = (var.scheduler.site_url != null && var.public_status) || var.scheduler.allow_kvs_polling
-      error_message = "scheduler.site_url이 없거나 public_status가 꺼져 있으면 Lambda가 1분마다 KVS API를 두 번 부른다(한 달 약 86달러). 사이트 주소를 넣거나, 그 요금을 알고 쓰는 것이면 scheduler.allow_kvs_polling = true를 준다."
+      error_message = "scheduler.site_url이 없거나 public_status가 꺼져 있으면 Lambda가 1분마다 KVS API를 부른다(카나리가 없어도 한 달 약 43달러, 카나리 중에는 하루 약 3.5달러). 사이트 주소를 넣거나, 그 요금을 알고 쓰는 것이면 scheduler.allow_kvs_polling = true를 준다."
     }
   }
 }

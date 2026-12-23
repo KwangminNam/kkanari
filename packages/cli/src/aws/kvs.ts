@@ -8,7 +8,7 @@ import {
 } from '@aws-sdk/client-cloudfront-keyvaluestore'
 import { parseState, serializeState, type ChannelState } from '@kkanari/edge'
 import { parseRun, serializeRun, type RunRead, type RunState } from '../core/run.js'
-import { ConflictError, type ChannelStore, type KvsView } from '../ports/index.js'
+import { ConflictError, noCanary, type ChannelStore, type KvsView } from '../ports/index.js'
 
 function errorName(e: unknown): string {
   return (e as { name?: string })?.name ?? ''
@@ -89,7 +89,12 @@ export class KvsChannelStore implements ChannelStore {
     return { send: ((command: never) => (client.send(command) as Promise<unknown>).catch((e) => { throw explainKvsError(e) })) as typeof client.send }
   }
 
-  async read(): Promise<KvsView> {
+  async read(opts: { idleOnce?: boolean } = {}): Promise<KvsView> {
+    if (opts.idleOnce) {
+      const channel = await this.channel()
+      if (noCanary(channel)) return { ...channel, run: { kind: 'empty', rev: channel.channel.rev } }
+      return { ...channel, run: await this.run() }
+    }
     const [channel, run] = await Promise.all([this.channel(), this.run()])
     return { ...channel, run }
   }

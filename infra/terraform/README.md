@@ -78,7 +78,7 @@ resource "aws_cloudfront_distribution" "web" {
 ```hcl
 scheduler = {
   enabled  = true
-  site_url = "https://shop.example.com"   # 없으면 KVS API를 분마다 부른다(한 달 약 86달러). 그래서 필수다
+  site_url = "https://shop.example.com"   # 없으면 KVS API를 분마다 부른다(카나리가 없어도 한 달 약 43달러). 그래서 필수다
   email    = "oncall@example.com"         # 구독 확인 메일의 링크를 눌러야 온다
   metrics  = { type = "http", url = "https://metrics.internal/kkanari", headersEnv = { Authorization = "METRICS_TOKEN" } }
   secrets  = { METRICS_TOKEN = "/shop/metrics-token" }   # SSM 파라미터의 이름. 값은 받지 않는다

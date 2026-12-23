@@ -20,8 +20,12 @@ export interface KvsView {
 export interface ChannelStore {
   /** 지금까지 KVS API를 부른 횟수 (Describe, GetKey, UpdateKeys 각각 한 번) */
   readonly calls: number
-  /** 읽기만 할 때. GetKey 두 번. ETag를 얻는 Describe는 부르지 않는다 */
-  read(): Promise<KvsView>
+  /**
+   * 읽기만 할 때. GetKey 두 번. ETag를 얻는 Describe는 부르지 않는다.
+   * `idleOnce`를 주면 첫 키를 먼저 읽고, 카나리가 없으면 진행 상태 키는 읽지 않는다(GetKey 한 번).
+   * 매분 읽어야 하는 자동 진행이 쓴다.
+   */
+  read(opts?: { idleOnce?: boolean }): Promise<KvsView>
   /** 쓰려고 읽을 때. Describe(ETag) → GetKey 두 번. ETag를 먼저 얻으므로 그 뒤에 누가 쓰면 쓰기가 거절된다 */
   open(): Promise<{ etag: string; view: KvsView }>
   /** 롤백용. Describe → 첫 번째 키만. 진행 상태가 깨져 있어도 롤백은 된다 */
@@ -147,4 +151,9 @@ export interface MetricProvider {
    * 나머지는 전체에서 카나리를 빼서 구한다.
    */
   getStats(input: { release?: string; since: Date; until: Date }): Promise<Stats>
+}
+
+/** 읽을 수 있는 값이고 카나리가 없다. 이때는 진행 상태를 볼 일이 없다 */
+export function noCanary(view: Omit<KvsView, 'run'>): view is { channel: ChannelState; channelState: 'ok' } {
+  return view.channelState === 'ok' && !!view.channel && !view.channel.canary
 }

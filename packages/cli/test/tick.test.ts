@@ -421,10 +421,10 @@ describe('tick: 진행 상태를 읽을 수 없을 때', () => {
 })
 
 describe('KVS 호출 수 (24-3)', () => {
-  it('T-70 카나리가 없으면 읽기 두 번', async () => {
+  it('T-70 카나리가 없으면 읽기 한 번 (진행 상태 키는 읽지 않는다)', async () => {
     const ctx = makeCtx()
     await tick(ctx)
-    expect(ctx.store.log).toEqual(['GetKey', 'GetKey'])
+    expect(ctx.store.log).toEqual(['GetKey'])
   })
   it('T-71 카나리 중 할 일이 없으면 읽기 두 번, 쓸 때는 여섯 번 이하', async () => {
     const ctx = await started({ guard: false })

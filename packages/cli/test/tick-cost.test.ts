@@ -174,6 +174,71 @@ describe('확실하지 않으면 KVS API로 읽는다', () => {
   })
 })
 
+/**
+ * 가짜 시계로 하루(1,440분)를 돌려 KVS API 호출 수를 센다. 실패한 호출도 센다.
+ * 실제 SDK는 실패한 호출을 한 번 더 시도하므로(maxAttempts 2) 장애 때는 이 수의 두 배까지다.
+ */
+describe('하루를 통째로 (1분마다 1,440번)', () => {
+  const USD = 0.001
+  async function day(ctx: TestCtx, opts: { cold?: boolean; each?: () => void } = {}): Promise<{ calls: number; most: number; did: Record<string, number> }> {
+    let cache = newTickCache()
+    const did: Record<string, number> = {}
+    let most = 0
+    ctx.store.attempts = 0
+    for (let i = 0; i < 24 * 60; i++) {
+      ctx.clock.advance(MIN)
+      opts.each?.()
+      // Lambda가 매번 새로 뜨면 기억한 값이 없다
+      if (opts.cold) cache = newTickCache()
+      const before = ctx.store.attempts
+      const r = await tick(ctx, { cache, trustEmpty: true })
+      did[r.did] = (did[r.did] ?? 0) + 1
+      most = Math.max(most, ctx.store.attempts - before)
+    }
+    return { calls: ctx.store.attempts, most, did }
+  }
+
+  it('D-01 카나리 없는 날: 0번', async () => {
+    expect((await day(makeCtx())).calls).toBe(0)
+    // Lambda가 매번 새로 떠도 같다
+    expect((await day(makeCtx(), { cold: true })).calls).toBe(0)
+  })
+  it('D-02 카나리 없는 날, 엣지로 볼 수 없을 때: 분마다 1번 (한 달 약 43달러)', async () => {
+    const ctx = makeCtx()
+    ctx.site.down = new Error('ECONNREFUSED')
+    const r = await day(ctx)
+    expect(r.calls).toBe(1440)
+    expect(r.calls * 30 * USD).toBeCloseTo(43.2)
+  })
+  it('D-03 카나리가 나가는 날: 1달러 미만', async () => {
+    const r = await day(await started({ lease: '30m' }))
+    expect(r.did).toEqual({ nothing: 1296, renew: 144 })
+    expect(r.calls * USD).toBeLessThan(1)
+    expect(r.most).toBeLessThanOrEqual(6)
+  })
+  it('D-04 카나리가 나가는 날, 엣지로 볼 수 없거나 Lambda가 매번 새로 뜰 때: 3.5달러 안쪽', async () => {
+    const blind = await started({ lease: '30m' })
+    blind.site.down = new Error('ECONNREFUSED')
+    expect((await day(blind)).calls * USD).toBeLessThanOrEqual(3.5)
+    expect((await day(await started({ lease: '30m' }), { cold: true })).calls * USD).toBeLessThanOrEqual(3.5)
+  })
+  it('D-05 KVS가 하루 종일 응답하지 않아도 분마다 1번을 넘지 않는다 (다시 시도하며 불어나지 않는다)', async () => {
+    for (const cold of [false, true]) {
+      const ctx = await started({ lease: '30m' })
+      ctx.store.down = new Error('ServiceUnavailable')
+      const r = await day(ctx, { cold })
+      expect(r.did).toEqual({ unknown: 1440 })
+      expect(r.most).toBe(1)
+    }
+  })
+  it('D-06 쓸 때마다 다른 쓰기와 겹쳐도 한 번에 6번을 넘지 않는다', async () => {
+    const ctx = await started({ lease: '30m' })
+    const r = await day(ctx, { each: () => void (ctx.store.beforeWrite = () => ctx.store.put(ctx.store.channel!, null)) })
+    expect(r.did.changed).toBeGreaterThan(1000)
+    expect(r.most).toBeLessThanOrEqual(6)
+  })
+})
+
 describe('예상 요금을 미리 말한다', () => {
   it('C-30 엣지를 쓰면 하루 1달러 미만, 못 쓰면 간격에 비례한다', () => {
     const viaEdge = makeCtx({ config: { rollout: { lease: '30m' } } }).config

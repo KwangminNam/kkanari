@@ -149,6 +149,8 @@ export interface ScheduledRun {
   source: TickResult['source']
   events: TickEvent['type'][]
   notified: number
+  /** 이번 실행에서 부른 KVS API 횟수 (1,000번에 1달러). 로그에 남겨 실제 요금과 맞춰 본다 */
+  kvsCalls: number
 }
 
 /**
@@ -157,6 +159,7 @@ export interface ScheduledRun {
  */
 export async function runScheduled(ctx: Ctx, state: SchedulerState, notify: (n: Notice) => Promise<void>): Promise<ScheduledRun> {
   const app = ctx.config.app
+  const callsBefore = ctx.store.calls
   const result = await tick(ctx, { cache: state.cache, trustEmpty: true })
   const nowMs = ctx.clock.now().getTime()
   const notices = selectNotices(result, app, nowMs, state)
@@ -189,7 +192,7 @@ export async function runScheduled(ctx: Ctx, state: SchedulerState, notify: (n: 
     }
   }
 
-  const summary: ScheduledRun = { did: result.did, source: result.source, events: result.events.map((e) => e.type), notified }
+  const summary: ScheduledRun = { did: result.did, source: result.source, events: result.events.map((e) => e.type), notified, kvsCalls: ctx.store.calls - callsBefore }
   if (result.did === 'rollback-failed') throw new Error(`자동 롤백 실패: ${result.error ?? ''}`)
   if (result.did === 'unknown') throw new Error(result.error ?? 'KVS를 읽지 못했다')
   return summary
