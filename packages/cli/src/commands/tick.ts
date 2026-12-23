@@ -313,6 +313,20 @@ export function watchCostPerDay(config: Pick<Ctx['config'], 'provider' | 'rollou
   }
 }
 
+/** 단가를 AWS 요금 페이지에서 확인한 날 */
+export const KVS_PRICE_CHECKED = '2026-12-22'
+
+/**
+ * 자동 진행을 1분마다 돌릴 때의 KVS API 예상 요금. 하루 단위 테스트(tick-cost D-01~D-04)의 호출 수와 같은 식이다.
+ * 엣지의 상태 주소로 볼 수 있으면 카나리가 없는 동안은 0이고, 볼 수 없으면 분마다 한 번 읽는다.
+ */
+export function estimateCost(config: Pick<Ctx['config'], 'provider' | 'rollout'>, intervalMs = 60_000): { viaEdge: boolean; idleMonthUsd: number; canaryDayUsd: number; why: string } {
+  const day = watchCostPerDay(config, intervalMs)
+  const viaEdge = !!config.provider.siteUrl && config.provider.publicStatus
+  const idleMonthUsd = viaEdge ? 0 : (86_400_000 / intervalMs) * 30 * KVS_API_USD_PER_CALL
+  return { viaEdge, idleMonthUsd, canaryDayUsd: day.usd, why: day.why }
+}
+
 /** 일정의 대기 시간을 모두 더한 것(초). 마지막 단계 뒤의 대기는 뺀다 */
 export function planDurationSec(plan: { pauseSec: number }[] | null): number {
   if (!plan) return 0

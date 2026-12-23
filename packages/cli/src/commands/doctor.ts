@@ -6,6 +6,7 @@ import { configId, toEdgeOptions } from '../core/config.js'
 import { ConflictError, type KvsView, type SiteResponse } from '../ports/index.js'
 import type { BehaviorLike, CachePolicyLike, DeployedFunction, DistributionConfigLike } from '../ports/infra.js'
 import type { Ctx } from './context.js'
+import { KVS_PRICE_CHECKED, estimateCost } from './tick.js'
 
 /**
  * 점검 결과 한 줄.
@@ -762,6 +763,9 @@ export async function doctor(ctx: Ctx, args: DoctorArgs): Promise<DoctorResult> 
   findings.push(...scanRepository(collectRepoFiles(args.cwd), { prefix: config.provider.prefix }))
   findings.push({ id: 'note.page-patterns', level: 'info', message: "점이 든 화면 주소(/user/john.doe)가 있으면 설정의 routing.pagePatterns에 적는다. 적지 않으면 파일로 보고 카나리를 주지 않는다" })
 
+  // 요금. 계속 도는 비용은 KVS API뿐이다
+  findings.push(costFinding(config))
+
   // --fix: 첫 값만 넣는다. 아무 키에나 넣으면 "값이 없으면 확인하지 못했다"는 검사가 소용없어진다.
   // 그래서 이 사이트의 요청 함수가 이 앱·KVS·키로 만든 것임을 배포 설정에서 확인했을 때만 넣는다
   if (args.fix && view && view.channelState === 'missing') {
@@ -792,6 +796,15 @@ export async function doctor(ctx: Ctx, args: DoctorArgs): Promise<DoctorResult> 
   }
 
   return { ok: !findings.some((f) => f.level === 'fail'), findings }
+}
+
+/** 지금 설정으로 자동 진행을 돌릴 때의 KVS API 예상 요금 */
+export function costFinding(config: Ctx['config']): Finding {
+  const c = estimateCost(config)
+  const usd = (n: number): string => (n === 0 ? '0달러' : `약 ${n < 10 ? n.toFixed(2) : Math.round(n)}달러`)
+  const base = `예상 KVS API 요금(자동 진행을 1분마다 돌릴 때): 카나리가 없는 달 ${usd(c.idleMonthUsd)}, 카나리가 나가는 하루 ${usd(c.canaryDayUsd)}, ui는 ${c.viaEdge ? '열어 둬도 거의 0' : '보는 동안 분마다 2번'}. 단가는 1,000번에 1달러(${KVS_PRICE_CHECKED} 확인)이고 리전과 요금제에 따라 다를 수 있다`
+  if (c.viaEdge) return { id: 'cost', level: 'info', message: base }
+  return { id: 'cost', level: 'warn', message: `${base}. ${c.why}`, fix: '설정의 provider.siteUrl에 사이트 주소를 넣고 Terraform 모듈의 public_status를 켠다. 카나리가 없는 달이 0달러가 된다' }
 }
 
 const MARK: Record<Finding['level'], string> = { ok: '✓', info: '·', warn: '!', fail: '✗', unknown: '?' }

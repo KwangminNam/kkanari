@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { buildFunctionCode } from '@kkanari/edge'
 import { describe, expect, it } from 'vitest'
-import { inspectBucketPolicy, scanRepository, type Finding } from '../src/commands/doctor.js'
+import { costFinding, inspectBucketPolicy, scanRepository, type Finding } from '../src/commands/doctor.js'
 import { toEdgeOptions } from '../src/core/config.js'
 import { A, DIST, REQ_ARN, RES_ARN, cli, live, makeCtx, makeDist, resolveConfig, type TestCtx } from './helpers.js'
 
@@ -334,5 +334,27 @@ describe('canary: 올린 파일을 사이트 주소로 받아 내용까지 비�
     expect(r.err).toContain('내용이 다르다')
     expect(ctx.store.channel!.canary).toBe(null)
     expect(ctx.store.log).not.toContain('UpdateKeys')
+  })
+})
+
+describe('doctor: 예상 요금', () => {
+  it('D-90 엣지로 볼 수 있으면: 카나리 없는 달 0달러, 카나리 하루 1달러 미만', () => {
+    const f = costFinding(makeCtx({ config: { rollout: { lease: '30m' } } }).config)
+    expect(f.level).toBe('info')
+    expect(f.message).toContain('카나리가 없는 달 0달러')
+    expect(f.message).toContain('카나리가 나가는 하루 약 0.62달러')
+    expect(f.message).toContain('2026-12-22')
+  })
+  it('D-91 사이트 주소가 없으면 경고하고 고치는 법을 알려 준다: 한 달 약 43달러', () => {
+    const config = makeCtx({ config: { rollout: { lease: '30m' } } }).config
+    const f = costFinding({ ...config, provider: { ...config.provider, siteUrl: null } })
+    expect(f.level).toBe('warn')
+    expect(f.message).toContain('카나리가 없는 달 약 43달러')
+    expect(f.message).toContain('카나리가 나가는 하루 약 3.46달러')
+    expect(f.fix).toContain('siteUrl')
+  })
+  it('D-92 doctor 출력에 들어 있고, 경고여도 실패는 아니다', async () => {
+    const r = await cli(makeCtx(), 'doctor')
+    expect(r.out).toContain('예상 KVS API 요금')
   })
 })
