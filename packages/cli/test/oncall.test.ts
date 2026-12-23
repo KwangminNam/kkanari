@@ -78,7 +78,47 @@ describe('A3 엣지가 다른 말을 하면 "모두 사내 배포를 본다"고 
       url.endsWith('/_canary/now') ? { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ c: A, w: 10000, e: null, g: [], f: {}, h: ctx.site.options.id, r: 5 })) } : real(url, h)
     const r = await cli(ctx, 'rollback')
     expect(r.code).toBe(0)
-    expect(r.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+    expect(r.last).not.toContain('확인하지 못했다')
+    expect(r.last).toContain('퍼지는 중')
+  })
+  describe('퍼지는 중이면 마지막 줄이 그렇게 말한다', () => {
+    const lagging = (ctx: TestCtx, edge: { c: string | null; w: number; r: number }) => {
+      const real = ctx.fetch
+      ctx.fetch = async (url, h) =>
+        url.endsWith('/_canary/now') ? { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ ...edge, e: null, g: [], f: {}, h: ctx.site.options.id })) } : real(url, h)
+    }
+    it('O-16 롤백 직후: 엣지는 아직 카나리를 내보낸다. status도 rollback도 그것을 말하고, 종료 코드는 0이다', async () => {
+      const ctx = makeCtx({ channel: live(A, 100) })
+      lagging(ctx, { c: A, w: 10000, r: 5 })
+      const r = await cli(ctx, 'rollback')
+      expect(r.code).toBe(0)
+      expect(r.last).toContain('모두 사내 배포를 보게 된다')
+      expect(r.last).toContain(`아직 카나리 ${A} 100%`)
+      expect(r.last).toContain('1~2분')
+      const st = await cli(ctx, 'status')
+      expect(st.code).toBe(0)
+      expect(st.last).toContain(`아직 카나리 ${A} 100%`)
+      const json = JSON.parse((await cli(ctx, 'status --json')).out)
+      expect(json.spreading).toMatchObject({ canary: A, weight: 100 })
+    })
+    it('O-17 시작 직후: 엣지는 아직 카나리가 없다', async () => {
+      const ctx = makeCtx({ channel: live(A, 5) })
+      lagging(ctx, { c: null, w: 0, r: 4 })
+      const st = await cli(ctx, 'status')
+      expect(st.code).toBe(0)
+      expect(st.last).toContain(`5%가 카나리 ${A}`)
+      expect(st.last).toContain('아직 카나리 없음')
+    })
+    it('O-18 비율을 바꾼 직후: 엣지는 아직 옛 비율이다', async () => {
+      const ctx = makeCtx({ channel: live(A, 50) })
+      lagging(ctx, { c: A, w: 500, r: 4 })
+      expect((await cli(ctx, 'status')).last).toContain(`아직 카나리 ${A} 5%`)
+    })
+    it('O-19 엣지가 따라왔으면 아무 말도 붙이지 않는다', async () => {
+      const ctx = makeCtx({ channel: live(A, 5) })
+      const st = await cli(ctx, 'status')
+      expect(st.last).toBe(`방문자: 5%가 카나리 ${A}, 나머지는 사내 배포를 본다 (앱 shop)`)
+    })
   })
   it('O-13 사이트가 응답하지 않으면 KVS의 값대로 말한다 (롤백이 사이트 장애에 막히지 않는다)', async () => {
     const ctx = makeCtx({ channel: live(A, 100) })
@@ -169,6 +209,47 @@ describe('ID가 틀렸을 때: 맞는 명령과 지금 방문자가 보는 것�
     const r = await cli(makeCtx(), `set 25 ${B}`)
     expect(r.code).toBe(3)
     expect(r.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+  })
+})
+
+describe('입력이 틀려 아무것도 하지 않았을 때도 마지막 줄은 방문자가 보는 것이다', () => {
+  const lastOf = (r: { err: string }) => r.err.trim().split('\n').at(-1) ?? ''
+  it.each(['rollback --forse', `rollback ${A} extra`, 'set', 'set abc', 'approve', `finish ${A}`])('O-50 카나리가 나가는 중에 %s: 아직 5%%가 카나리를 본다', async (cmd) => {
+    const ctx = makeCtx({ channel: live(A, 5) })
+    const r = await cli(ctx, cmd)
+    expect(r.code).not.toBe(0)
+    expect(lastOf(r)).toContain(`방문자: 아직 5%가 카나리 ${A}`)
+    expect(ctx.store.channel!.weight).toBe(5)
+    // 엣지에만 묻는다. 요금이 드는 KVS API는 이 줄 때문에 부르지 않는다
+    expect(ctx.fetched.some((u) => u.endsWith('/_canary/now'))).toBe(true)
+  })
+  it('O-51 카나리가 없을 때 옵션 오타: 모두 사내 배포를 본다', async () => {
+    const r = await cli(makeCtx(), 'rollback --forse')
+    expect(r.code).toBe(2)
+    expect(lastOf(r)).toContain('방문자: 모두 사내 배포를 본다')
+  })
+  it('O-52 사이트에 물을 수 없으면 바뀐 것이 없다는 것만 말하고, 상태를 보는 명령을 알려 준다', async () => {
+    const ctx = makeCtx({ channel: live(A, 5) })
+    ctx.site.down = new Error('ENOTFOUND')
+    const r = await cli(ctx, 'rollback --forse')
+    expect(r.code).toBe(2)
+    expect(lastOf(r)).toContain('이 명령으로 바뀐 것이 없다')
+    expect(lastOf(r)).toContain('kkanari status')
+  })
+  it('O-53 엣지 함수가 이 설정의 것이 아니면 확인하지 못했다고 하고, 엣지가 내보내는 것을 알려 준다', async () => {
+    const ctx = makeCtx({ channel: live(A, 100) })
+    const real = ctx.fetch
+    ctx.fetch = async (url, h) =>
+      url.endsWith('/_canary/now') ? { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ c: A, w: 10000, e: null, g: [], f: {}, h: 'ffffffff', r: 9 })) } : real(url, h)
+    const r = await cli(ctx, 'rollback --forse')
+    expect(lastOf(r)).toContain('확인하지 못했다')
+    expect(lastOf(r)).toContain(`카나리 ${A}`)
+  })
+  it('O-54 --json이면 줄을 덧붙이지 않는다 (출력은 JSON 하나다)', async () => {
+    const ctx = makeCtx({ channel: live(A, 5) })
+    const r = await cli(ctx, 'rollback --forse --json')
+    expect(r.err).toBe('')
+    expect(() => JSON.parse(r.out)).not.toThrow()
   })
 })
 

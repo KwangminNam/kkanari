@@ -79,4 +79,6 @@ export interface Status {
    * 있으면 "모두 사내 배포를 본다"고 말하지 않는다 (설정의 키나 KVS가 이 사이트의 것이 아닐 수 있다)
    */
   unverified: string | null
+  /** 방금 바꾼 것이 엣지에 아직 퍼지지 않았다. 엣지가 지금 내보내는 것(카나리가 없으면 canary는 null) */
+  spreading: { canary: string | null; weight: number } | null
 }

@@ -34,6 +34,7 @@ export function buildStatus(ctx: Pick<Ctx, 'config' | 'clock'>, view: Pick<KvsVi
     planName: mine ? mine.planName : null,
     guarded: !!mine && mine.guard !== null,
     unverified: null,
+    spreading: null,
   }
 }
 
@@ -47,10 +48,10 @@ const EDGE_CHECK_MS = 2_000
  * 확인하지 못한 것이다. 사이트가 응답하지 않거나 상태 주소를 껐으면 알 수 없으므로 KVS의 값대로 둔다.
  */
 export async function crossCheck(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, status: Status, rev: number | null): Promise<Status> {
-  if (status.kvs !== 'ok' || status.live) return status
+  if (status.kvs !== 'ok') return status
   const { siteUrl, publicStatus, prefix } = ctx.config.provider
   if (!siteUrl || !publicStatus) return status
-  let body: { c?: unknown; e?: unknown; h?: unknown; r?: unknown } | null
+  let body: { c?: unknown; w?: unknown; e?: unknown; h?: unknown; r?: unknown } | null
   try {
     const res = await Promise.race([
       ctx.fetch(`${siteUrl}/${prefix}/_canary/now`),
@@ -68,6 +69,15 @@ export async function crossCheck(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, s
   // 엣지는 만료된 카나리도 c에 그대로 적는다. 만료됐으면 내보내는 것이 아니다
   const expired = typeof body.e === 'number' && body.e * 1000 <= ctx.clock.now().getTime()
   const serving = typeof body.c === 'string' && body.c && !expired ? body.c : null
+  // 엣지가 내가 읽은 것보다 앞선 번호를 아직 받지 못했다: 방금 바꾼 것이 퍼지는 중이다(1~2분).
+  // 그동안 방문자 일부는 바꾸기 전의 것을 본다. 마지막 줄이 그것을 말해야 한다
+  if (body.h === configId(ctx.config) && typeof body.r === 'number' && rev !== null && body.r < rev) {
+    const edgeWeight = serving && typeof body.w === 'number' ? body.w / 100 : 0
+    const mine = status.live ? status.canary : null
+    if (serving !== mine || (serving !== null && edgeWeight !== status.weight)) return { ...status, spreading: { canary: serving, weight: edgeWeight } }
+    return status
+  }
+  if (status.live) return status
   if (body.h !== configId(ctx.config)) {
     return {
       ...status,
@@ -79,6 +89,41 @@ export async function crossCheck(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, s
     return { ...status, unverified: `KVS API는 카나리가 없다고 하는데 ${siteUrl}의 엣지는 카나리 ${serving}를 내보내고 있다. 함수에 연결된 KVS가 설정의 것인지 본다: kkanari doctor` }
   }
   return status
+}
+
+/**
+ * 명령이 아무것도 하지 않고 끝났을 때의 마지막 줄. KVS API(요금이 든다)를 부르지 않고 사이트의 엣지에만 묻는다.
+ * 옵션 오타나 틀린 설정으로 끝나도 새벽의 온콜은 마지막 줄만 읽는다. 물을 수 없으면 null.
+ */
+export async function edgeLine(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>): Promise<string | null> {
+  const { siteUrl, publicStatus, prefix } = ctx.config.provider
+  if (!siteUrl || !publicStatus) return null
+  let body: { c?: unknown; w?: unknown; e?: unknown; h?: unknown } | null
+  try {
+    const res = await Promise.race([
+      ctx.fetch(`${siteUrl}/${prefix}/_canary/now`),
+      new Promise<null>((done) => {
+        const t = setTimeout(() => done(null), EDGE_CHECK_MS)
+        if (typeof t === 'object' && 'unref' in t) t.unref()
+      }),
+    ])
+    if (!res || res.status !== 200) return null
+    body = JSON.parse(res.body.toString('utf8')) as typeof body
+  } catch {
+    return null
+  }
+  if (!body || typeof body !== 'object' || typeof body.h !== 'string') return null
+  const expired = typeof body.e === 'number' && body.e * 1000 <= ctx.clock.now().getTime()
+  const serving = typeof body.c === 'string' && body.c && !expired ? body.c : null
+  const weight = serving && typeof body.w === 'number' ? body.w / 100 : 0
+  const app = ctx.config.app
+  if (body.h !== configId(ctx.config)) {
+    return `방문자: 확인하지 못했다. 이 사이트의 엣지는 ${serving ? `카나리 ${serving}를 내보내고 있다` : '카나리가 없다고 한다'}. 그런데 그 함수는 이 설정(앱, kvsArn, key)으로 만든 것이 아니다. 이 명령으로 바뀐 것은 없다 (앱 ${app})`
+  }
+  const tail = `이 명령으로 바뀐 것은 없다 (엣지에 물어본 값, 앱 ${app})`
+  if (!serving) return `방문자: 모두 사내 배포를 본다. ${tail}`
+  if (weight >= 100) return `방문자: 아직 모두 카나리 ${serving}를 본다. ${tail}`
+  return `방문자: 아직 ${weight}%가 카나리 ${serving}, 나머지는 사내 배포를 본다. ${tail}`
 }
 
 /** 사람이 보고 판단한 것. 다시 읽었을 때 이것이 달라졌으면 그 사람의 판단은 낡은 것이다 */

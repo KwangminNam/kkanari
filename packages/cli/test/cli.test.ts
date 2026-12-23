@@ -18,8 +18,8 @@ describe('한 바퀴 (알파의 목표)', () => {
     expect(ctx.storage.metas.get(A)).toMatchObject({ app: 'shop', files: 4 })
     // 방문자가 받을 주소로 실제로 받아 봤다
     // 올린 JS와 CSS를 모두 사이트 주소로 받아 본다
-    // 올린 JS·CSS를 받아 보고, 사내 배포에 없는 public 파일이 있는지 루트에서 한 번 본다
-    expect([...ctx.fetched].sort()).toEqual([`https://shop.example.com/_kk/${A}/assets/main.css`, `https://shop.example.com/_kk/${A}/assets/main.js`, 'https://shop.example.com/favicon.ico'])
+    // 올린 JS·CSS를 받아 보고, 사내 배포에 없는 public 파일이 있는지 루트에서 한 번 보고, 시작한 뒤 엣지에 퍼졌는지 한 번 묻는다
+    expect([...ctx.fetched].sort()).toEqual(['https://shop.example.com/_kk/_canary/now', `https://shop.example.com/_kk/${A}/assets/main.css`, `https://shop.example.com/_kk/${A}/assets/main.js`, 'https://shop.example.com/favicon.ico'])
 
     const up = await cli(ctx, `set 30 ${A}`)
     expect(up.code).toBe(0)

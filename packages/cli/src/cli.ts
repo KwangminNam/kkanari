@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline/promises'
-import { createAwsContext } from './aws/context.js'
+import { createAwsContext, siteFetch } from './aws/context.js'
+import { edgeLine } from './commands/run.js'
 import { approve, finish, fix, history, pause, previewAdd, previewRemove, resume, rollback, segment, set, status, unfix } from './commands/basic.js'
 import { doctor, formatFindings } from './commands/doctor.js'
 import { startUi } from './ui/server.js'
@@ -133,8 +134,62 @@ async function terminalConfirm(question: string): Promise<boolean> {
   }
 }
 
-/** 명령 하나를 실행하고 종료 코드를 돌려준다. 프로세스를 끝내지 않는다(테스트가 그대로 부른다) */
+/** 아무것도 읽지 못한 채 끝날 때의 마지막 줄. runCli가 엣지에 물어 더 나은 줄로 바꾼다 */
+const GENERIC_VISITORS = '방문자: 이 명령으로 바뀐 것이 없다'
+/** 방문자가 보는 것을 바꾸는(또는 보여 주는) 명령. 이 명령이 실패로 끝나면 마지막 줄은 방문자가 보는 것이어야 한다 (R3) */
+const VISITOR_COMMANDS = new Set(['canary', 'set', 'approve', 'pause', 'resume', 'rollback', 'finish', 'segment', 'fix', 'unfix', 'preview', 'status', 'tick', 'watch'])
+
+/**
+ * 명령 하나를 실행하고 종료 코드를 돌려준다. 프로세스를 끝내지 않는다(테스트가 그대로 부른다).
+ *
+ * 실패로 끝났는데 마지막 줄에 방문자가 보는 것이 없으면(옵션 오타, 틀린 사용법, 읽기 전에 난 오류),
+ * 사이트의 엣지에 물어 그 줄을 붙인다. 요금이 드는 KVS API는 부르지 않는다.
+ */
 export async function runCli(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Promise<number> {
+  const { flags, positionals } = parseFlags(argv)
+  if (flags.json === true) return runCommand(argv, rawIo, deps)
+  let said = false
+  let generic: string | null = null
+  const io: CliIo = {
+    ...rawIo,
+    stderr: (text) => {
+      const kept: string[] = []
+      for (const line of text.split('\n')) {
+        if (line.startsWith(GENERIC_VISITORS)) generic = line
+        else {
+          if (line.startsWith('방문자:')) said = true
+          kept.push(line)
+        }
+      }
+      const out = kept.join('\n')
+      if (out) rawIo.stderr(out)
+    },
+    stdout: (text) => {
+      if (/(^|\n)방문자:/.test(text)) said = true
+      rawIo.stdout(text)
+    },
+  }
+  const code = await runCommand(argv, io, deps)
+  const command = positionals[0]
+  if (generic === null && (code === 0 || said || !command || !VISITOR_COMMANDS.has(command))) return code
+  const configFlag = typeof flags.config === 'string' ? flags.config : undefined
+  let line: string | null = null
+  try {
+    const quiet = { info: () => undefined, warn: () => undefined }
+    const at = deps.createCtx
+      ? await deps.createCtx({ dryRun: flags['dry-run'] === true, log: quiet })
+      : { config: await loadConfig(findConfigPath(rawIo.cwd, configFlag), { essentialsOnly: () => undefined }), fetch: siteFetch, clock: { now: () => new Date(), sleep: async () => undefined } }
+    line = await edgeLine(at)
+  } catch {
+    // 설정을 읽지 못했다. 아래의 일반 문구로 간다
+  }
+  const fallback = `${generic ?? GENERIC_VISITORS}. 지금 방문자가 보는 것은 kkanari status로 본다`
+  const last = line ?? fallback
+  rawIo.stderr((configFlag ? withConfig(last, configFlag) : last) + '\n')
+  return code
+}
+
+async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Promise<number> {
   const { flags, positionals } = parseFlags(argv)
   const configFlag = typeof flags.config === 'string' ? flags.config : undefined
   const io: CliIo = configFlag ? { ...rawIo, stdout: (t) => rawIo.stdout(withConfig(t, configFlag)), stderr: (t) => rawIo.stderr(withConfig(t, configFlag)) } : rawIo

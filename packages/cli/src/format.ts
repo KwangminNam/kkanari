@@ -36,12 +36,15 @@ export function visitorsLine(s: Status): string {
   if (s.unverified) return `방문자: 확인하지 못했다. ${s.unverified} (앱 ${s.app})`
   if (s.kvs === 'missing') return `방문자: 확인하지 못했다. KVS에 값이 없다${tail}`
   if (s.kvs === 'broken') return `방문자: 모두 사내 배포를 본다. KVS 값을 읽을 수 없어 엣지가 카나리를 내보내지 않는다${tail}`
-  if (!s.canary) return `방문자: 모두 사내 배포를 본다${tail}`
-  if (!s.live) return `방문자: 모두 사내 배포를 본다. 카나리 ${s.canary}는 유효 시간이 지나 꺼졌다${tail}`
+  // 방금 바꾼 것이 엣지에 퍼지는 중이면, 지금 이 순간 방문자 일부는 바꾸기 전의 것을 본다
+  const edge = s.spreading ? `. 퍼지는 중(1~2분): 엣지 일부는 아직 ${s.spreading.canary ? `카나리 ${s.spreading.canary} ${s.spreading.weight}%` : '카나리 없음'}` : ''
+  const all = s.spreading ? '모두 사내 배포를 보게 된다' : '모두 사내 배포를 본다'
+  if (!s.canary) return `방문자: ${all}${edge}${tail}`
+  if (!s.live) return `방문자: ${all}. 카나리 ${s.canary}는 유효 시간이 지나 꺼졌다${edge}${tail}`
   const who = s.otherApp ? ` (앱 ${s.otherApp}의 카나리)` : ''
-  if (s.weight >= 100) return `방문자: 모두 카나리 ${s.canary}를 본다${who}${tail}`
+  if (s.weight >= 100) return `방문자: 모두 카나리 ${s.canary}를 본다${who}${edge}${tail}`
   const targets = s.segments.length ? ` + 대상 ${s.segments.join(', ')}` : ''
-  return `방문자: ${s.weight}%${targets}가 카나리 ${s.canary}, 나머지는 사내 배포를 본다${who}${tail}`
+  return `방문자: ${s.weight}%${targets}가 카나리 ${s.canary}, 나머지는 사내 배포를 본다${who}${edge}${tail}`
 }
 
 /** 거절한 뒤의 마지막 줄. 카나리가 나가고 있으면 "아직"을 붙여, 바뀌지 않았음을 한눈에 알게 한다 */
