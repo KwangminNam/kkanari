@@ -140,6 +140,29 @@ export async function publicProblem(ctx: Pick<Ctx, 'config' | 'fetch'>, release:
   return null
 }
 
+/**
+ * 이 빌드에는 있는데 사내 배포(사이트 루트)에는 없는 파일. `public/`에 새로 넣은 파일이 이렇게 된다.
+ * 코드가 `/new-banner.svg`처럼 루트 주소로 부르면 카나리 방문자에게만 깨진다. 루트는 사내 배포의 것이기 때문이다.
+ * 막지는 않고 알리기만 한다. JS·CSS와 이름에 해시가 든 파일은 빌드 도구가 주소를 고쳐 주므로 보지 않는다.
+ */
+export async function onlyInCanary(ctx: Pick<Ctx, 'config' | 'fetch'>, files: { path: string }[]): Promise<string[]> {
+  const { siteUrl } = ctx.config.provider
+  if (!siteUrl) return []
+  const plain = files.filter((f) => !/\.(html?|map|m?js|css)$/i.test(f.path) && !/[-.][A-Za-z0-9_]{8,}\.[A-Za-z0-9]+$/.test(f.path)).slice(0, PUBLIC_CHECK_MAX)
+  const missing: string[] = []
+  for (const file of plain) {
+    try {
+      const res = await ctx.fetch(`${siteUrl}/${file.path}`)
+      const html = /^\s*<(!doctype|html)/i.test(res.body.subarray(0, 200).toString('utf8'))
+      if (res.status !== 200 || html) missing.push(`/${file.path}`)
+    } catch {
+      // 확인하지 못했다. 알림일 뿐이라 넘어간다
+      return missing
+    }
+  }
+  return missing
+}
+
 /** AWS 자격 증명을 담거나 그것을 얻는 데 쓰는 환경변수. 빌드 명령에는 넘기지 않는다 */
 const AWS_SECRET_ENV = /^(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_SECURITY_TOKEN|AWS_WEB_IDENTITY_TOKEN_FILE|AWS_ROLE_ARN|AWS_CONTAINER_CREDENTIALS_(RELATIVE|FULL)_URI|AWS_CONTAINER_AUTHORIZATION_TOKEN(_FILE)?|ACTIONS_ID_TOKEN_REQUEST_(TOKEN|URL))$/
 
@@ -351,5 +374,13 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
     const resume = args.release === undefined ? `\n릴리스 ${release}는 올라가 있다. 상태를 본 뒤 이어 가려면: ${again(release)}` : ''
     return { ...result, message: result.message + resume }
   }
-  return { ok: true, data: { release, uploaded, skipped, status: result.data.status }, notes: result.notes, ...(result.recordFailed ? { recordFailed: result.recordFailed } : {}) }
+  const notes = [...result.notes]
+  if (!ctx.dryRun && published.length) {
+    const only = await onlyInCanary(ctx, published)
+    if (only.length) {
+      const shown = only.slice(0, 5).join(', ') + (only.length > 5 ? ` 외 ${only.length - 5}개` : '')
+      notes.push(`사내 배포에 없는 파일이 이 빌드에 있다: ${shown}. 코드에서 '${only[0]}'처럼 사이트 루트 주소로 부르면 카나리 방문자에게만 깨진다. import로 부르거나 빌드의 base를 앞에 붙인다`)
+    }
+  }
+  return { ok: true, data: { release, uploaded, skipped, status: result.data.status }, notes, ...(result.recordFailed ? { recordFailed: result.recordFailed } : {}) }
 }

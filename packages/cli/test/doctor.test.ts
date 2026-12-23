@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { buildFunctionCode } from '@kkanari/edge'
 import { describe, expect, it } from 'vitest'
-import { costFinding, inspectBucketPolicy, scanRepository, type Finding } from '../src/commands/doctor.js'
+import { costFinding, metricsFindings, inspectBucketPolicy, scanRepository, type Finding } from '../src/commands/doctor.js'
 import { toEdgeOptions } from '../src/core/config.js'
 import { A, DIST, REQ_ARN, RES_ARN, cli, live, makeCtx, makeDist, resolveConfig, type TestCtx } from './helpers.js'
 
@@ -334,6 +334,69 @@ describe('canary: 올린 파일을 사이트 주소로 받아 내용까지 비�
     expect(r.err).toContain('내용이 다르다')
     expect(ctx.store.channel!.canary).toBe(null)
     expect(ctx.store.log).not.toContain('UpdateKeys')
+  })
+})
+
+describe('canary: 사내 배포에 없는 public 파일을 알린다', () => {
+  it('D-75 빌드에만 있는 파일은 참고로 알리고, 시작은 한다', async () => {
+    const ctx = makeCtx()
+    const { cwd } = makeDist(A, { 'new-banner.svg': '<svg/>', 'assets/chunk-a1b2c3d4.js': 'x' })
+    const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('사내 배포에 없는 파일')
+    expect(r.out).toContain('/new-banner.svg')
+    // 이름에 해시가 든 파일과 사내 배포에도 있는 파일은 알리지 않는다
+    expect(r.out).not.toContain('chunk-a1b2c3d4')
+    expect(r.out).not.toContain('/favicon.ico')
+    expect(ctx.store.channel!.canary).toBe(A)
+  })
+  it('D-76 다 있으면 아무 말도 하지 않는다', async () => {
+    const ctx = makeCtx()
+    const { cwd } = makeDist(A)
+    const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
+    expect(r.code).toBe(0)
+    expect(r.out).not.toContain('사내 배포에 없는 파일')
+  })
+})
+
+describe('doctor: 지표 연결', () => {
+  const guard = { provider: { type: 'http' as const, url: 'https://metrics.example.com/k' }, rules: [{ metric: 'errorRate' as const, max: 0.05 }] }
+  it('D-80 가드가 없으면 아무 말도 하지 않는다', async () => {
+    expect(await metricsFindings(makeCtx())).toEqual([])
+  })
+  it('D-81 읽히고 표본이 있으면 정상', async () => {
+    const ctx = makeCtx({ config: { guard } })
+    ctx.stats.total = { samples: 1200, errored: 3 }
+    const [f] = await metricsFindings(ctx)
+    expect(f).toMatchObject({ id: 'metrics', level: 'ok' })
+    expect(f!.message).toContain('1200')
+    // 전체(릴리스 조건 없음)의 지난 24시간을 본다
+    expect(ctx.stats.calls[0]!.release).toBeUndefined()
+    expect(ctx.stats.calls[0]!.until.getTime() - ctx.stats.calls[0]!.since.getTime()).toBe(24 * 3600_000)
+  })
+  it('D-82 표본이 0이면 경고한다. 이름이 틀려도 오류 없이 0으로 오는 도구가 있다', async () => {
+    const [f] = await metricsFindings(makeCtx({ config: { guard } }))
+    expect(f).toMatchObject({ id: 'metrics', level: 'warn' })
+    expect(f!.message).toContain('표본이 0')
+  })
+  it('D-83 읽지 못하면 이유를 붙여 경고한다', async () => {
+    const ctx = makeCtx({ config: { guard } })
+    ctx.stats.down = new Error('Sentry 401 Unauthorized')
+    const [f] = await metricsFindings(ctx)
+    expect(f).toMatchObject({ id: 'metrics', level: 'warn' })
+    expect(f!.message).toContain('401')
+  })
+  it('D-84 실제 계정에서 확인하지 못한 연결은 그렇다고 알린다', async () => {
+    const ctx = makeCtx({ config: { guard: { ...guard, provider: { type: 'datadog-rum' as const, applicationId: 'app' } } } })
+    ctx.stats.total = { samples: 10, errored: 0 }
+    const fs = await metricsFindings(ctx)
+    expect(fs.map((f) => f.id)).toEqual(['metrics', 'metrics.unverified'])
+    expect(fs[1]).toMatchObject({ level: 'warn' })
+  })
+  it('D-85 doctor 출력에 들어 있다', async () => {
+    const ctx = makeCtx({ config: { guard } })
+    ctx.stats.total = { samples: 50, errored: 1 }
+    expect((await cli(ctx, 'doctor')).out).toContain('지표를 읽었다')
   })
 })
 

@@ -79,12 +79,14 @@ guard: {
 | 도구 | `type` | 확인한 정도 |
 |---|---|---|
 | Sentry | `sentry` | 실제 Sentry와 실제 AWS에서 `watch`와 스케줄러(토큰은 SSM) 둘 다 자동 진행(5% → 25%)과 자동 롤백까지 |
-| Datadog RUM | `datadog-rum` | 단위 테스트만 |
+| Datadog RUM (실험) | `datadog-rum` | 단위 테스트만. 실제 계정에서 돌려 보지 못했다 |
 | 직접 만든 HTTP 주소 | `http` | 실제 AWS에서 자동 진행과 자동 롤백까지 (`custom`으로 감싼 가짜 지표) |
 | 레포의 파일 | `custom` | `kkanari watch`에서만. 스케줄러에서는 쓸 수 없다 |
 | CloudWatch 지표 (이미 브라우저 지표를 CloudWatch에 쌓는 팀만) | `cloudwatch` | 실제 AWS에서 `watch`로 자동 진행(5% → 25%)과 자동 롤백까지. 스케줄러로는 새 구조에서 확인하지 못함 |
 
 처음이면 Sentry를 권한다. 앱에 SDK 한 줄을 넣으면 끝난다. 위에서 아래로 손이 더 간다.
+
+`kkanari doctor`가 연결을 한 번 읽어 본다. 읽지 못하거나, 읽히는데 지난 24시간 표본이 0이면 경고한다. Datadog RUM은 실제 계정에서 끝까지 돌려 보지 못해 **실험**으로 표시한다.
 
 ### Sentry
 

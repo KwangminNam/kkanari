@@ -32,6 +32,7 @@ export class FakeSite {
   rootFiles = new Map<string, RootFile>([
     ['/index.html', { body: '<!doctype html><title>root</title>', cacheControl: 'public,max-age=60' }],
     ['/assets/root.js', { body: 'console.log("root")', cacheControl: 'public,max-age=31536000,immutable' }],
+    ['/favicon.ico', { body: 'ico', cacheControl: 'public,max-age=60' }],
   ])
   /** 도구 폴더 안의 내부 파일. 함수를 뗐고 버킷 Deny도 없으면 이것이 보인다 */
   internal = new Map<string, string>([['_canary/owner.json', '{"app":"shop"}']])

@@ -766,6 +766,9 @@ export async function doctor(ctx: Ctx, args: DoctorArgs): Promise<DoctorResult> 
   // 요금. 계속 도는 비용은 KVS API뿐이다
   findings.push(costFinding(config))
 
+  // 지표 연결. 붙이기 전 점검(--preflight)에서는 보지 않는다
+  if (!args.preflight) findings.push(...(await metricsFindings(ctx)))
+
   // --fix: 첫 값만 넣는다. 아무 키에나 넣으면 "값이 없으면 확인하지 못했다"는 검사가 소용없어진다.
   // 그래서 이 사이트의 요청 함수가 이 앱·KVS·키로 만든 것임을 배포 설정에서 확인했을 때만 넣는다
   if (args.fix && view && view.channelState === 'missing') {
@@ -796,6 +799,52 @@ export async function doctor(ctx: Ctx, args: DoctorArgs): Promise<DoctorResult> 
   }
 
   return { ok: !findings.some((f) => f.level === 'fail'), findings }
+}
+
+/** 실제 계정에서 끝까지 돌려 보지 못한 지표 연결. 확인하면 여기서 뺀다 */
+const UNVERIFIED_PROVIDERS: Record<string, string> = { 'datadog-rum': 'Datadog RUM' }
+
+/**
+ * 지표 연결이 살아 있는지. 전체(릴리스 조건 없음)의 지난 24시간을 한 번 읽는다.
+ * 이름이 틀려도 오류 없이 0으로 오는 도구가 있다(CloudWatch). 그러면 카나리는 "표본이 모자라 기다린다"에서 멈춘다.
+ */
+export async function metricsFindings(ctx: Pick<Ctx, 'config' | 'metrics' | 'clock'>): Promise<Finding[]> {
+  const guard = ctx.config.guard
+  if (!guard) return []
+  const findings: Finding[] = []
+  const type = guard.provider.type
+  const until = new Date(ctx.clock.now())
+  const since = new Date(until.getTime() - 24 * 3_600_000)
+  try {
+    const provider = await ctx.metrics()
+    const total = await provider.getStats({ since, until })
+    if (total.samples > 0) {
+      findings.push({ id: 'metrics', level: 'ok', message: `지표를 읽었다 (${type}): 지난 24시간 전체 표본 ${total.samples}, 오류 ${total.errored}` })
+    } else {
+      findings.push({
+        id: 'metrics',
+        level: 'warn',
+        message: `지표는 읽히지만 지난 24시간 전체 표본이 0이다 (${type}). 이름(프로젝트, 환경, 네임스페이스, 지표 이름)이 틀렸거나 앱이 아직 보내지 않는다. 이대로면 카나리는 "표본이 모자라 기다린다"에서 멈춘다`,
+        fix: '설정의 guard.provider와 앱이 보내는 값을 맞춘다. 사내 배포도 릴리스 ID를 넘겨야 전체에 들어간다 (docs/metrics.md)',
+      })
+    }
+  } catch (e) {
+    findings.push({
+      id: 'metrics',
+      level: 'warn',
+      message: `지표를 읽지 못했다 (${type}): ${message(e)}. 이대로면 자동으로 올리지도 롤백하지도 않는다`,
+      fix: '토큰이 든 환경변수와 설정의 guard.provider를 확인한다 (docs/metrics.md)',
+    })
+  }
+  const name = UNVERIFIED_PROVIDERS[type]
+  if (name) {
+    findings.push({
+      id: 'metrics.unverified',
+      level: 'warn',
+      message: `${name} 연결은 실험이다. 실제 계정에서 끝까지 돌려 보지 못했다. 처음에는 낮은 비율로 시작하고, 읽은 표본과 오류 수가 ${name} 화면의 값과 맞는지 비교한다`,
+    })
+  }
+  return findings
 }
 
 /** 지금 설정으로 자동 진행을 돌릴 때의 KVS API 예상 요금 */
