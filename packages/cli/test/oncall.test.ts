@@ -86,6 +86,16 @@ describe('A3 엣지가 다른 말을 하면 "모두 사내 배포를 본다"고 
   })
 })
 
+describe('읽지 못했을 때도 마지막 줄이 있다', () => {
+  it.each(['status', 'rollback', `set 30 ${A}`])('O-15 KVS가 답하지 않을 때 %s: 확인하지 못했다, 1', async (cmd) => {
+    const ctx = makeCtx({ channel: live(A, 5) })
+    ctx.store.down = Object.assign(new Error('timeout'), { name: 'TimeoutError' })
+    const r = await cli(ctx, cmd)
+    expect(r.code).toBe(1)
+    expect(r.last).toContain('방문자: 확인하지 못했다')
+  })
+})
+
 describe('A4 쓰기는 됐는데 응답을 받지 못했을 때', () => {
   it.each(['conflict', 'timeout'] as const)('O-20 rollback <id> (%s): 다시 읽어 꺼져 있으면 성공이다', async (how) => {
     const ctx = makeCtx({ channel: live(A, 100) })

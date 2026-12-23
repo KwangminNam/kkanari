@@ -40,6 +40,32 @@ describe('A8 --release도 사이트 주소로 받아 본 뒤에만 나간다', (
   })
 })
 
+describe('--release: 버킷에서 파일이 빠진 릴리스는 내보내지 않는다 (실제 AWS에서 찾음)', () => {
+  it('G-03 올릴 때 적어 둔 파일 수와 지금 있는 파일 수가 다르면 멈춘다', async () => {
+    const ctx = makeCtx()
+    expect((await cli(ctx, `canary --id ${A} --skip-build --weight 5`, { cwd: makeDist(A).cwd })).code).toBe(0)
+    await cli(ctx, `rollback ${A}`)
+    // 누가 JS 하나를 지웠다(사내 배포의 sync --delete 등). 있는 파일만 받아 보면 이것을 놓친다
+    ctx.storage.releases.get(A)!.delete('assets/main.js')
+    const r = await cli(ctx, `canary --release ${A} --weight 50`)
+    expect(r.code).toBe(3)
+    expect(r.err).toContain('파일 4개 중 3개만 있다')
+    expect(r.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+    expect(ctx.store.channel!.canary).toBe(null)
+  })
+  it('G-04 fix와 preview add도 같은 릴리스를 거절한다', async () => {
+    const ctx = makeCtx({ config: { segments: { qa: { header: { name: 'x-qa', value: '1' } } } } })
+    expect((await cli(ctx, `canary --id ${A} --skip-build --weight 5`, { cwd: makeDist(A).cwd })).code).toBe(0)
+    await cli(ctx, `rollback ${A}`)
+    ctx.storage.releases.get(A)!.delete('assets/main.js')
+    for (const cmd of [`fix qa ${A}`, `preview add ${A}`]) {
+      const r = await cli(ctx, cmd)
+      expect(r.code, cmd).toBe(3)
+      expect(r.err, cmd).toContain('3개만 있다')
+    }
+  })
+})
+
 describe('A11 안내가 처음 준 옵션을 빠뜨리지 않는다', () => {
   it('G-10 내용이 달라 거절되면: 새 이름으로 올리는 안내에 --weight가 있다', async () => {
     const ctx = makeCtx()

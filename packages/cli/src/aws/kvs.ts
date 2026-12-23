@@ -25,6 +25,8 @@ export function explainKvsError(e: unknown): unknown {
       'AWS_REGION을 정하거나 AWS_STS_REGIONAL_ENDPOINTS=regional을 준다. GitHub Actions의 configure-aws-credentials는 aws-region을 주면 된다. ' +
       '그래도 같으면 역할의 정책에 cloudfront-keyvaluestore:DescribeKeyValueStore, GetKey, UpdateKeys가 이 KVS에 허용돼 있는지 본다'
   }
+  // SDK의 문구는 영어이고 무엇이 답하지 않았는지 없다
+  if (e instanceof Error && e.name === 'TimeoutError') e.message = `KVS가 제한 시간 안에 답하지 않았다 (${e.message.replace(/^@smithy\/node-http-handler - \[ERROR\] /, '')})`
   return e
 }
 

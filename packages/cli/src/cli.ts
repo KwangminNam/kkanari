@@ -565,7 +565,8 @@ export async function runCli(argv: string[], rawIo: CliIo, deps: CliDeps = {}): 
   } catch (e) {
     if (e instanceof ConfigLoadError) return fail(2, e.message)
     const app = ctx ? ctx.config.app : config ? config.app : null
-    const mutating = command !== 'status' && command !== 'history' && command !== 'doctor' && command !== 'ui'
+    // status도 마지막 줄을 낸다. 급할 때 읽는 줄이 실패했을 때만 없으면 안 된다
+    const mutating = command !== 'history' && command !== 'doctor' && command !== 'ui' && command !== 'list'
     // 도중에 실패했다. 썼는지 알 수 없으므로 "바뀌지 않았다"고 말하지 않는다
     return fail(
       1,

@@ -101,6 +101,16 @@ export async function resolveReleaseId(
   return { id, note: `커밋하지 않은 변경이 있어 릴리스 ID를 ${id}로 정했다 (커밋하면 ${head} 같은 해시만 쓴다)` }
 }
 
+/**
+ * 올라가 있는 릴리스가 올릴 때 그대로인지. 파일이 빠졌으면 그 설명, 온전하면 null.
+ * 올릴 때 적어 둔 파일 수(`_release.json`)와 지금 버킷에 있는 파일 수를 비교한다.
+ * 사이트 주소로 받아 보는 확인은 버킷에 **있는** 파일만 보므로, 지워진 파일은 이것이 잡는다
+ */
+export function missingFiles(release: string, meta: Pick<ReleaseMeta, 'files'>, present: { path: string }[]): string | null {
+  if (present.length >= meta.files) return null
+  return `릴리스 ${release}는 올릴 때의 파일 ${meta.files}개 중 ${present.length}개만 있다. 버킷에서 파일이 지워졌다(사내 배포의 sync --delete 등). 이 릴리스는 쓸 수 없다. 새로 올린다`
+}
+
 /** 한 번에 받아 볼 파일 수. 화면이 처음 읽는 JS와 CSS는 대개 이 안에 든다 */
 const PUBLIC_CHECK_MAX = 20
 
@@ -225,6 +235,8 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
       return { ok: false, exitCode: 3, message: `릴리스 ${release}는 앱 '${meta.app}'이 올린 것이다. 아무것도 바꾸지 않았다` }
     }
     published = await ctx.storage.listFiles(release)
+    const gone = missingFiles(release, meta, published)
+    if (gone) return { ok: false, exitCode: 3, message: `${gone}: ${canaryCommand({ id: '<새 이름>', ...given })}. 아무것도 바꾸지 않았다`, ...(before.channelState === 'ok' ? { status: buildStatus(ctx, before) } : {}) }
   } else {
     const chosen = await resolveReleaseId(ctx, args)
     release = chosen.id

@@ -1,5 +1,6 @@
 import type { HistoryEntry } from '../ports/index.js'
 import type { CommandResult, Ctx, Status } from './context.js'
+import { missingFiles } from './canary.js'
 import { buildStatus, crossCheck, runAction, type ActionResult } from './run.js'
 
 /** 지금 상태. KVS 읽기 두 번 */
@@ -83,6 +84,15 @@ async function releaseProblem(ctx: Ctx, release: string): Promise<CommandResult<
   }
   if (!meta) return { ok: false, exitCode: 3, message: `릴리스 ${release}가 없거나 업로드가 끝나지 않았다. 아무것도 바꾸지 않았다` }
   if (meta.app !== ctx.config.app) return { ok: false, exitCode: 3, message: `릴리스 ${release}는 앱 '${meta.app}'이 올린 것이다. 아무것도 바꾸지 않았다` }
+  // 파일이 빠진 릴리스를 대상이나 링크에 걸면 그 사람들이 깨진 화면을 본다
+  let present
+  try {
+    present = await ctx.storage.listFiles(release)
+  } catch (e) {
+    return { ok: false, exitCode: 1, message: `릴리스 ${release}의 파일을 확인하지 못했다: ${(e as Error).message}. 아무것도 바꾸지 않았다` }
+  }
+  const gone = missingFiles(release, meta, present)
+  if (gone) return { ok: false, exitCode: 3, message: `${gone}. 아무것도 바꾸지 않았다` }
   return null
 }
 

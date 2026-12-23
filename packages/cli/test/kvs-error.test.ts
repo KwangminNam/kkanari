@@ -21,6 +21,13 @@ describe('KVS 오류에 원인을 붙인다', () => {
     expect(err!.name).toBe('AccessDeniedException')
     expect(store.calls).toBeGreaterThan(0)
   })
+  it('K-04 응답이 없어 끊긴 것은 KVS가 답하지 않았다고 말한다', () => {
+    const e = explainKvsError(named('TimeoutError', '@smithy/node-http-handler - [ERROR] a request has exceeded the configured 8000 ms requestTimeout.')) as Error
+    expect(e.message).toContain('KVS가 제한 시간 안에 답하지 않았다')
+    expect(e.message).toContain('8000 ms')
+    expect(e.message).not.toContain('@smithy')
+    expect(e.name).toBe('TimeoutError')
+  })
   it('K-02 다른 오류의 문구는 건드리지 않는다', () => {
     const throttled = named('ThrottlingException', 'Rate exceeded')
     expect((explainKvsError(throttled) as Error).message).toBe('Rate exceeded')

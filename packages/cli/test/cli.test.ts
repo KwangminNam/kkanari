@@ -405,6 +405,7 @@ describe('안내하는 명령은 그대로 쳐도 된다 (R5)', () => {
       for (const cmd of cmds) {
         const ctx = make()
         ctx.storage.metas.set(A, { id: A, app: 'shop', createdAt: '', actor: 'x', files: 1, bytes: 1 })
+        ctx.storage.releases.set(A, new Map([['index.html', 'x']]))
         ctx.storage.deployRoot()
         const { cwd } = makeDist('zzz0000')
         ctx.config.build.releaseId = () => 'zzz0000'
