@@ -242,6 +242,30 @@ describe('ui: 켜 둬도 요금이 쌓이지 않는다', () => {
     expect((await u.get('/api/now?fresh=1')).body.source).toBe('kvs')
     expect(ctx.store.log.length).toBe(4)
   })
+  it('U-36 비율이 그대로인 채 지표만 나빠지면: 간격이 지난 뒤의 오류율은 새 값이고, 읽은 시각이 따로 온다', async () => {
+    const ctx = makeCtx({ config: { rollout: { lease: '24h' as never }, guard: { provider: { type: 'http', url: 'https://m.example.com' }, rules: [{ metric: 'errorRate', max: 0.2 }] } } })
+    const { cwd } = makeDist(A)
+    expect((await cli(ctx, `canary --id ${A} --skip-build --weight 5`, { cwd })).code).toBe(0)
+    ctx.stats.byRelease.set(A, { samples: 300, errored: 3 })
+    ctx.stats.total = { samples: 9000, errored: 90 }
+    const u = await ui(ctx)
+    await u.get('/api/now')
+    const first = (await u.get('/api/detail')).body
+    expect(first.verdict.status).toBe('pass')
+    expect(first.metricsEveryMs).toBeGreaterThan(0)
+    // 지표만 나빠진다. 비율은 5% 그대로다
+    ctx.stats.byRelease.set(A, { samples: 300, errored: 200 })
+    ctx.stats.total = { samples: 9000, errored: 290 }
+    ctx.clock.advance(20_000)
+    const soon = (await u.get('/api/detail')).body
+    expect(soon.verdict.status).toBe('pass')
+    expect(soon.metricsAt).toBe(first.metricsAt)
+    ctx.clock.advance(first.metricsEveryMs)
+    const later = (await u.get('/api/detail')).body
+    expect(later.verdict.status).toBe('fail')
+    expect(later.metricsAt).toBeGreaterThan(first.metricsAt)
+    expect(ctx.store.channel!.weight).toBe(5)
+  })
   it('U-35 이력과 지표를 읽는 것은 KVS API를 부르지 않는다', async () => {
     const ctx = await started()
     const u = await ui(ctx)
@@ -263,6 +287,21 @@ describe('ui: 화면 파일', () => {
   it('U-41 토큰을 주소창에서 지우고 sessionStorage에 둔다', () => {
     expect(html).toContain("sessionStorage.setItem('kkanari-token'")
     expect(html).toContain("history.replaceState(null, '', '/')")
+  })
+  it('U-43 오류율은 비율이 그대로여도 서버의 간격마다 다시 읽는다 (낡은 오류율을 보고 비율을 올리지 않게)', () => {
+    const src = /function detailDue\([^)]*\) \{[^}]*\}/.exec(html)![0]
+    const detailDue = new Function(`${src}; return detailDue`)() as (now: number, lastAt: number, everyMs: number, watching: boolean) => boolean
+    expect(detailDue(100_000, 30_000, 60_000, true)).toBe(true)
+    expect(detailDue(100_000, 70_000, 60_000, true)).toBe(false)
+    // 롤백 기준이 없거나 카나리가 없으면 읽을 오류율이 없다
+    expect(detailDue(100_000, 0, 60_000, false)).toBe(false)
+    // 읽는 길(load)에서 실제로 쓴다. 가려졌거나 멈춘 화면은 load를 부르지 않으므로 함께 멈춘다
+    expect(html).toMatch(/else if \(detailDue\(Date\.now\(\), detailAt, [^)]*\)\) loadDetail\(\)/)
+    expect(html).toContain('전에 읽음')
+  })
+  it('U-44 "사내 배포로 보기" 링크는 ?__canary=stable이다 (off는 고정만 풀어 다시 카나리로 뽑힐 수 있다)', () => {
+    expect(html).toContain('/?__canary=stable`')
+    expect(html).not.toContain('/?__canary=off')
   })
   it('U-42 가려진 탭과 오래 만지지 않은 화면은 읽지 않는다', () => {
     expect(html).toContain('document.hidden')

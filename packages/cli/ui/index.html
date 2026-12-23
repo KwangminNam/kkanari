@@ -134,7 +134,7 @@ footer { font-size: 13px; color: var(--soft); }
   <section id="linksBox" hidden>
     <h2>직접 보기</h2>
     <div class="cmd"><code id="linkOn"></code><button type="button" data-copy="linkOn">복사</button></div>
-    <div class="cmd"><span class="soft">그만 보기</span><code id="linkOff"></code><button type="button" data-copy="linkOff">복사</button></div>
+    <div class="cmd"><span class="soft">사내 배포로 보기</span><code id="linkOff"></code><button type="button" data-copy="linkOff">복사</button></div>
   </section>
 
   <section>
@@ -259,7 +259,8 @@ function render() {
     const text = v.status === 'unavailable' ? `읽지 못했다: ${v.error}`
       : v.status === 'disabled' ? null
       : `카나리 ${pct(v.canary)} (${v.canary.samples}개) · 나머지 ${pct(v.rest)} (${v.rest.samples}개) · ${v.status === 'pass' ? '정상' : v.status === 'fail' ? `나쁨: ${v.detail}` : `표본 부족 (${v.samples}/${v.need})`}`
-    if (text) facts.push(['오류율', text])
+    const age = D.metricsAt ? Math.max(0, Math.round((Date.now() - D.metricsAt) / 1000)) : null
+    if (text) facts.push(['오류율', `${text}${age === null ? '' : ` · ${age < 90 ? `${age}초` : `${Math.round(age / 60)}분`} 전에 읽음`}`])
   }
   if (st.live && st.expires !== null) facts.push(['유효', `${when(st.expires * 1000)}까지`])
   if (st.live && st.expires === null) facts.push(['유효', '끝없음. 저절로 꺼지지 않는다'])
@@ -282,7 +283,7 @@ function render() {
   $('reason').disabled = $('rollback').disabled
 
   $('linksBox').hidden = !(S.siteUrl && st.live)
-  if (S.siteUrl) { $('linkOn').textContent = `${S.siteUrl}/?__canary=canary`; $('linkOff').textContent = `${S.siteUrl}/?__canary=off` }
+  if (S.siteUrl) { $('linkOn').textContent = `${S.siteUrl}/?__canary=canary`; $('linkOff').textContent = `${S.siteUrl}/?__canary=stable` }
   $('next').innerHTML = S.next.map((n, i) => `<div class="cmd"><code id="cmd${i}">${esc(n.command)}</code><button type="button" data-copy="cmd${i}">복사</button><span class="soft">${esc(n.why)}</span></div>`).join('') || '<span class="soft">없음</span>'
   $('cost').textContent = `이 화면이 지금까지 부른 KVS API ${S.kvsCalls}번 (약 ${S.kvsUsd.toFixed(3)}달러). 화면이 가려져 있거나 10분 동안 조작이 없으면 읽기를 멈춘다`
 
@@ -295,7 +296,15 @@ function render() {
 }
 
 let D = null
+let detailAt = 0
+/**
+ * 오류율을 다시 읽을 때가 됐는가. 비율과 단계가 그대로여도 오류율은 바뀐다.
+ * 다시 읽지 않으면 화면은 "3초 전에 확인"이라고 하는데 오류율은 한참 전 값이고, 그것을 보고 비율을 올리게 된다.
+ * 롤백 기준이 있는 카나리가 나가는 동안에만, 서버가 지표를 다시 읽는 간격으로 읽는다.
+ */
+function detailDue(now, lastAt, everyMs, watching) { return !!watching && now - lastAt >= everyMs }
 async function loadDetail() {
+  detailAt = Date.now()
   try {
     D = await api('/api/detail')
     $('historyNote').textContent = D.historyError || (D.history.length ? '' : '기록이 없다')
@@ -314,6 +323,7 @@ async function load(fresh) {
     pollMs = S.pollMs
     const key = `${S.status.canary}|${S.status.weight}|${S.status.phase}|${S.status.live}`
     if (key !== lastKey) { lastKey = key; loadDetail() }
+    else if (detailDue(Date.now(), detailAt, D ? D.metricsEveryMs : 60000, S.status.live && S.status.guarded)) loadDetail()
   } catch (e) { failed = e.message }
   render()
 }

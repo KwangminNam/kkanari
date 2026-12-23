@@ -177,7 +177,7 @@ export function startUi(ctx: Ctx, opts: UiOptions): Promise<UiServer> {
   }
 
   /** 늦어도 되는 것: 이력과 지표. KVS API를 부르지 않는다 */
-  const detail = async (): Promise<{ ok: true; history: unknown[]; historyError: string | null; verdict: unknown }> => {
+  const detail = async (): Promise<{ ok: true; history: unknown[]; historyError: string | null; verdict: unknown; metricsAt: number | null; metricsEveryMs: number }> => {
     let history: unknown[] = []
     let historyError: string | null = null
     try {
@@ -192,7 +192,8 @@ export function startUi(ctx: Ctx, opts: UiOptions): Promise<UiServer> {
       metricsAt = at
       lastVerdict = await measure(ctx, target.release, target.run, target.guard)
     }
-    return { ok: true, history, historyError, verdict: lastVerdict }
+    // 오류율을 읽은 시각을 따로 준다. 화면의 "몇 초 전에 확인"은 KVS 상태의 것이라 오류율의 나이와 다르다
+    return { ok: true, history, historyError, verdict: lastVerdict, metricsAt: lastVerdict ? metricsAt : null, metricsEveryMs: METRICS_EVERY_MS }
   }
 
   const server = createServer(async (req, res) => {
