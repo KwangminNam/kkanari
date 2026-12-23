@@ -25,6 +25,7 @@ export interface SentryOptions {
  * - 구간 ÷ 간격이 너무 크면 400을 준다 (865개는 되고 1440개는 안 됐다).
  * - release가 없는 빌드는 SDK가 세션을 보내지 않는다. 사내 배포도 release를 넣어야 "전체"에 들어간다.
  * - 처리한 오류가 errored로 반영되기까지 1~2분 걸렸다.
+ * - environment를 파라미터로 주면 오류 이벤트가 없던 환경에서 404가 난다. 검색어(environment:"…")로 주면 된다.
  * - 토큰(Bearer) 인증은 Personal Token의 org:read, project:read로 된다.
  */
 const INTERVALS: [string, number][] = [
@@ -58,13 +59,16 @@ export class SentryMetricProvider implements MetricProvider {
 
   async getStats(input: { release?: string; since: Date; until: Date }): Promise<Stats> {
     const { org, environment } = this.opts
+    const quote = (v: string): string => `"${v.replace(/["\\]/g, '\\$&')}"`
+    // 환경은 검색어에 넣는다. environment 파라미터로 주면 Sentry가 "환경 목록"에서 찾는데,
+    // 이 목록은 오류 이벤트가 와야 생긴다. 세션만 있는 환경은 404(Unknown environments)가 된다
+    const query = [environment ? `environment:${quote(environment)}` : '', input.release !== undefined ? `release:${quote(input.release)}` : ''].filter(Boolean).join(' ')
     const sessions = (await this.get(`api/0/organizations/${org}/sessions/`, {
       start: input.since.toISOString(),
       end: input.until.toISOString(),
-      ...(environment ? { environment } : {}),
       field: 'sum(session)',
       groupBy: 'session.status',
-      ...(input.release !== undefined ? { query: `release:"${input.release}"` } : {}),
+      ...(query ? { query } : {}),
       project: await this.projectId(),
       interval: sentryInterval(input.until.getTime() - input.since.getTime()),
     })) as { groups?: { by?: Record<string, string>; totals?: Record<string, number> }[] }

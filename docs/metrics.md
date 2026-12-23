@@ -80,7 +80,7 @@ guard: {
 |---|---|---|
 | 직접 만든 HTTP 주소 | `http` | 실제 AWS에서 자동 진행과 자동 롤백까지 (`custom`으로 감싼 가짜 지표) |
 | CloudWatch 지표 | `cloudwatch` | 단위 테스트만 (새 구조에서) |
-| Sentry | `sentry` | 실제 Sentry에서 토큰으로 조회 확인 (브라우저 SDK 8로 세션을 보내고 카나리, 사내 배포, 전체를 조회). 자동 진행까지는 확인하지 못함 |
+| Sentry | `sentry` | 실제 Sentry와 실제 AWS에서 `watch`로 자동 진행(5% → 25%)과 자동 롤백까지. 스케줄러(SSM 토큰)로는 확인하지 못함 |
 | Datadog RUM | `datadog-rum` | 단위 테스트만 |
 | 레포의 파일 | `custom` | `kkanari watch`에서만. 스케줄러에서는 쓸 수 없다 |
 

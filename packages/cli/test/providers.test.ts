@@ -134,14 +134,16 @@ describe('Sentry 공급자', () => {
     const { p, urls } = fake()
     expect(await p.getStats(canary)).toEqual({ samples: 1000, errored: 10 })
     const sessions = urls.find((u) => u.pathname.endsWith('/sessions/'))!
-    expect(Object.fromEntries(sessions.searchParams)).toMatchObject({ query: 'release:"c3d4e5f"', project: '42', environment: 'production', start: since.toISOString(), end: until.toISOString() })
+    expect(Object.fromEntries(sessions.searchParams)).toMatchObject({ query: 'environment:"production" release:"c3d4e5f"', project: '42', start: since.toISOString(), end: until.toISOString() })
+    // environment 파라미터로 주면, 오류 이벤트가 한 번도 없던 환경에서 Sentry가 404를 준다 (실제 Sentry에서 확인)
+    expect(sessions.searchParams.has('environment')).toBe(false)
   })
   it('P-31 전체는 release 조건 없이 조회한다', async () => {
     const { p, urls } = fake()
     await p.getStats(total)
     const sessions = urls.find((u) => u.pathname.endsWith('/sessions/'))!
-    expect(sessions.searchParams.has('query')).toBe(false)
-    expect(sessions.searchParams.get('environment')).toBe('production')
+    expect(sessions.searchParams.get('query')).toBe('environment:"production"')
+    expect(sessions.searchParams.has('environment')).toBe(false)
   })
   it('P-33 조회 간격은 구간이 작을수록 잘게 잡는다. 1d로 물으면 Sentry가 구간을 하루 단위로 넓힌다 (실제 Sentry에서 확인)', async () => {
     const until = new Date('2026-12-23T11:50:30Z')
