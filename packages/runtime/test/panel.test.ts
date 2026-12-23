@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { decidePanel } from '../src/panel-gate.js'
+import { decidePanel, takeMissingPin } from '../src/panel-gate.js'
 import { pinUrl, readView, renderPanel } from '../src/panel.js'
 
 function memory(init: Record<string, string> = {}) {
@@ -8,6 +8,16 @@ function memory(init: Record<string, string> = {}) {
 }
 
 describe('패널을 띄울지 (P)', () => {
+  it('열려던 버전이 없다는 표시(쿠키)가 있으면 닫아 둔 패널도 띄운다. 표시는 읽고 지운다', () => {
+    const doc = { cookie: 'a=1; __cv_pin=-; b=2' }
+    expect(takeMissingPin(doc)).toBe(true)
+    expect(doc.cookie).toBe('__cv_pin=; Path=/; Max-Age=0')
+    expect(takeMissingPin({ cookie: 'a=1; __cv_pin=c3d4e5f' })).toBe(false)
+    expect(takeMissingPin({ cookie: '' })).toBe(false)
+    expect(takeMissingPin({ cookie: 'shop_pin=-' })).toBe(true)
+    expect(decidePanel({ search: '', storage: memory({ __kkanari_panel: '0' }), pinned: false, missing: true })).toBe(true)
+    expect(decidePanel({ search: '', storage: memory(), pinned: false, missing: false })).toBe(false)
+  })
   it('일반 방문자에게는 뜨지 않는다', () => {
     expect(decidePanel({ search: '', storage: memory(), pinned: false })).toBe(false)
     expect(decidePanel({ search: '?q=1', storage: null, pinned: false })).toBe(false)
@@ -54,7 +64,7 @@ describe('패널 화면', () => {
 
   it('채널·릴리스·고정 여부', () => {
     const v = readView({ ...base, channel: 'canary', pinned: true })
-    expect(v).toEqual({ channel: 'canary', release: 'c3d4e5f', pinned: true, segment: null, unknown: null, noCanary: false })
+    expect(v).toEqual({ channel: 'canary', release: 'c3d4e5f', pinned: true, segment: null, unknown: null, noCanary: false, assumed: false, missing: false })
     const html = renderPanel(v)
     expect(html).toContain('data-t="canary" aria-pressed="true"')
     expect(html).toContain('고정됐다')
@@ -69,7 +79,25 @@ describe('패널 화면', () => {
       unknown: 'restored',
       release: 'local',
     })
-    expect(renderPanel(readView({ ...base, channel: null, timingRelease: null }))).toContain('엣지 응답 헤더가 없다')
+    // 카나리 빌드인데 헤더가 없으면 모른다고 한다
+    expect(renderPanel(readView({ ...base, channel: null, timingRelease: null, buildRelease: 'c3d4e5f' }))).toContain('엣지 응답 헤더가 없다')
+  })
+  it('사내 배포 빌드는 헤더가 없어도 stable이다 (깊은 주소는 오류 응답으로 나가 엣지가 헤더를 못 붙인다)', () => {
+    const v = readView({ ...base, channel: null, timingRelease: null })
+    expect(v).toMatchObject({ channel: 'stable', release: 'local', unknown: null, assumed: true })
+    const html = renderPanel(v)
+    expect(html).toContain('data-ch="stable"')
+    expect(html).not.toContain('알 수 없음')
+    expect(html).toContain('사내 배포 빌드')
+    // canary로 고정하려 했는데 사내 배포가 왔으면 canary가 없다는 것도 말한다
+    expect(renderPanel(readView({ ...base, channel: null, timingRelease: null, want: 'canary' }))).toContain('지금 canary가 없다')
+  })
+  it('열려던 버전이 지금 없으면 그렇게 말하고, 접지 않은 채로 보여 준다', () => {
+    const html = renderPanel(readView({ ...base, channel: null, timingRelease: null, missing: true }))
+    expect(html).toContain('열려던 버전은 지금 없다')
+    expect(html).toContain('<div class="card" role="dialog"')
+    expect(html).toContain('aria-expanded="true"')
+    expect(renderPanel(readView({ ...base, channel: 'stable' }))).toContain('<div class="card" hidden')
   })
   it('canary로 고정하려 했는데 canary가 없으면 알려 준다', () => {
     expect(renderPanel(readView({ ...base, channel: 'stable', want: 'canary' }))).toContain('지금 canary가 없다')

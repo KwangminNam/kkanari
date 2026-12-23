@@ -16,9 +16,30 @@ export interface GateEnv {
   search: string
   storage: Pick<Storage, 'getItem' | 'setItem'> | null
   pinned: boolean
+  /** 열려던 버전이 지금 없다는 표시가 있었다. 닫아 둔 패널도 띄워 알려야 한다 */
+  missing?: boolean
+}
+
+/** 패널 본체에 "열려던 버전이 없다"를 넘기는 자리. 로더와 패널이 따로 묶여 있어 모듈 변수로는 못 넘긴다 */
+export const MISSING_FLAG = '__kkanariMissing'
+
+/**
+ * 엣지가 남긴 "그 버전은 지금 없다"는 표시를 읽고 지운다.
+ * 끝났거나 아직 퍼지지 않은 버전의 링크(`?__canary=<id>`)를 열면, 엣지는 말없이 사내 배포를 주는 대신
+ * 고정 쿠키에 60초짜리 표시(`-`)를 남긴다. 이것을 읽지 않으면 옛 버전을 새 버전인 줄 알고 확인하게 된다.
+ */
+export function takeMissingPin(doc: { cookie: string }): boolean {
+  try {
+    const m = /(\w+_pin)=-(;|$)/.exec(doc.cookie)
+    if (m) doc.cookie = m[1] + '=; Path=/; Max-Age=0'
+    return !!m
+  } catch {
+    return false
+  }
 }
 
 export function decidePanel(env: GateEnv): boolean {
+  if (env.missing) return true
   let q: string | null = null
   try {
     q = new URLSearchParams(env.search).get(DEBUG_QUERY)
@@ -52,5 +73,7 @@ export function shouldShowPanel(): boolean {
   } catch {
     storage = null
   }
-  return decidePanel({ search: window.location.search, storage, pinned: serverTiming('canary-pinned') === '1' })
+  const missing = takeMissingPin(document)
+  ;(window as unknown as Record<string, unknown>)[MISSING_FLAG] = missing
+  return decidePanel({ search: window.location.search, storage, pinned: serverTiming('canary-pinned') === '1', missing })
 }

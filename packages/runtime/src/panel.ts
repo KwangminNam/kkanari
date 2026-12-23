@@ -8,7 +8,7 @@
  *   if (shouldShowPanel()) mountPanel()
  */
 import { getChannel, getSegment, release as buildRelease, type Channel } from './index.js'
-import { PANEL_KEY, shouldShowPanel } from './panel-gate.js'
+import { MISSING_FLAG, PANEL_KEY, shouldShowPanel, takeMissingPin } from './panel-gate.js'
 import { serverTiming } from './timing.js'
 
 export { shouldShowPanel, decidePanel } from './panel-gate.js'
@@ -42,6 +42,10 @@ export interface PanelView {
   unknown: 'restored' | 'no-header' | null
   /** 방금 canary 고정을 눌렀는데 canary가 없었다 */
   noCanary: boolean
+  /** 엣지 헤더는 없지만 사내 배포 빌드라서 stable로 본 것이다 */
+  assumed: boolean
+  /** 열려던 버전(`?__canary=<id>`)이 지금은 없다 */
+  missing: boolean
 }
 
 export function readView(env: {
@@ -52,15 +56,36 @@ export function readView(env: {
   navigationType: string | null
   want: string | null
   segment?: string | null
+  missing?: boolean
 }): PanelView {
-  const unknown = env.channel ? null : env.navigationType === 'back_forward' ? 'restored' : 'no-header'
+  // 깊은 주소(/products/1)의 사내 배포는 CloudFront의 오류 응답으로 나가고, 그 응답에는 엣지가 헤더를 붙이지 못한다.
+  // 그래도 이 빌드가 카나리 빌드가 아니라는 것은 빌드에 적힌 릴리스 ID('local')로 안다
+  const assumed = !env.channel && env.buildRelease === 'local' && env.navigationType !== 'back_forward'
+  const channel: Channel | null = env.channel ?? (assumed ? 'stable' : null)
+  const unknown = channel ? null : env.navigationType === 'back_forward' ? 'restored' : 'no-header'
   return {
-    channel: env.channel,
+    channel,
     release: env.timingRelease || env.buildRelease,
     pinned: env.channel ? env.pinned : false,
     segment: env.channel ? (env.segment ?? null) : null,
     unknown,
-    noCanary: env.want === 'canary' && env.channel !== null && env.channel !== 'canary',
+    noCanary: env.want === 'canary' && channel !== null && channel !== 'canary',
+    assumed,
+    missing: env.missing === true,
+  }
+}
+
+/** 로더가 남긴 "열려던 버전이 없다" 표시를 읽고 지운다. 번들러로 직접 붙인 앱은 쿠키를 바로 읽는다 */
+function takeMissingFlag(): boolean {
+  try {
+    const w = window as unknown as Record<string, unknown>
+    if (w[MISSING_FLAG]) {
+      delete w[MISSING_FLAG]
+      return true
+    }
+    return takeMissingPin(document)
+  } catch {
+    return false
   }
 }
 
@@ -145,19 +170,21 @@ export function renderPanel(view: PanelView): string {
   const seg = (t: PinTarget, text: string) =>
     `<button type="button" data-t="${t}" aria-pressed="${active === t}">${text}</button>`
   const notes: string[] = []
+  if (view.missing) notes.push('<p class="note warn">열려던 버전은 지금 없다. 끝났거나 아직 퍼지는 중이다(1~2분). 지금 보는 것은 위에 적힌 버전이다</p>')
   if (view.noCanary) notes.push('<p class="note warn">지금 canary가 없다</p>')
+  if (view.assumed) notes.push('<p class="note">사내 배포 빌드다 (엣지 헤더는 없다. 깊은 주소이거나 로컬 개발이다)</p>')
   if (view.unknown === 'restored') notes.push('<p class="note">뒤로 가기로 복원된 화면이다. 새로고침하면 보인다</p>')
   if (view.unknown === 'no-header') notes.push('<p class="note">엣지 응답 헤더가 없다. 로컬 개발이거나 엣지 함수가 옛 버전이다</p>')
   if (view.segment && !view.pinned) notes.push(`<p class="note">대상 지정: ${escape(view.segment)}</p>`)
   if (view.pinned) notes.push(`<p class="note">이 브라우저, 이 도메인만 ${escape(label)}로 고정됐다</p>`)
   return `<style>${CSS}</style>
-<div class="card" hidden role="dialog" aria-label="kkanari">
+<div class="card"${view.missing ? '' : ' hidden'} role="dialog" aria-label="kkanari">
   <div class="head"><span class="ch">${escape(label)}</span><button type="button" class="x" aria-label="패널 닫기">×</button></div>
   <div class="full">${escape(view.release)}</div>
   ${notes.join('')}
   <div class="seg" role="group" aria-label="이 브라우저에서 볼 버전">${seg('canary', 'canary')}${seg('stable', 'stable')}${seg('off', '자동')}</div>
 </div>
-<button type="button" class="badge" data-ch="${ch}" aria-expanded="false" title="kkanari">
+<button type="button" class="badge" data-ch="${ch}" aria-expanded="${view.missing}" title="kkanari">
   <span class="dot"></span><span>${escape(label)}</span><span class="id">${escape(short)}</span>${view.pinned ? PIN_SVG : ''}
 </button>`
 }
@@ -176,6 +203,7 @@ export function mountPanel(options: PanelOptions = {}): HTMLElement | null {
     navigationType: navigationType(),
     want: takeWant(),
     segment: getSegment(),
+    missing: takeMissingFlag(),
   })
 
   const host = document.createElement(TAG)
