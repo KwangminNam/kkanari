@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { tick, watch } from '../src/commands/tick.js'
-import { A, B, HOUR, MIN, cli, makeCtx, makeDist, type TestCtx } from './helpers.js'
+import { A, B, HOUR, MIN, cli, makeCtx, makeDist, type TestCtx, justChanged } from './helpers.js'
 
 /** 5% 10분 → 25% 10분 → 50% (승인) → 100% */
 const STEPS = [{ weight: 5, pause: '10m' }, { weight: 25, pause: '10m' }, { weight: 50, approval: true, pause: '10m' }, { weight: 100 }]
@@ -622,7 +622,7 @@ describe('명령줄: canary --watch, watch, tick', () => {
     const { cwd } = makeDist(A)
     const r = await cli(ctx, `canary --id ${A} --skip-build --watch`, { cwd })
     expect(r.code).toBe(5)
-    expect(r.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+    expect(r.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
   })
   it('T-102 --json에는 outcome이 있다', async () => {
     const ctx = makeCtx({ config: { rollout: { steps: [{ weight: 5, pause: '5m' }, { weight: 50, approval: true }] } } })

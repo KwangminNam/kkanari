@@ -426,6 +426,8 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
         : freshRun(channel.canary)
       const next: ChannelState = { ...channel, weight: action.weight, expires: lease === null ? null : nowSec + lease, rev }
       if (action.weight === channel.weight) notes.push('비율은 그대로다. 유효 시간만 다시 늘렸다')
+      // 보던 값과 지금 값이 달랐을 수 있다(자동 진행이 그새 올렸다). 얼마에서 얼마로 바꿨는지 적는다
+      else notes.push(`비율을 ${channel.weight}%에서 ${action.weight}%로 ${action.weight < channel.weight ? '내렸다' : '올렸다'}`)
       if (action.weight === 100) notes.push('모든 방문자가 카나리를 보지만 사내 배포는 그대로다. 유효 시간이 지나거나 롤백하면 사내 배포로 돌아간다')
       return done(next, run, { action: 'set', release: channel.canary, weight: action.weight, ...(action.reason ? { reason: action.reason } : {}) }, notes)
     }

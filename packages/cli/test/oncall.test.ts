@@ -135,7 +135,10 @@ describe('읽지 못했을 때도 마지막 줄이 있다', () => {
     ctx.store.down = Object.assign(new Error('timeout'), { name: 'TimeoutError' })
     const r = await cli(ctx, cmd)
     expect(r.code).toBe(1)
-    expect(r.last).toContain('방문자: 확인하지 못했다')
+    // KVS는 못 읽었지만 엣지에 물어 방문자가 지금 보는 것을 말한다. 명령이 반영됐는지는 모른다고 한다
+    expect(r.last).toContain('확인하지 못했다')
+    expect(r.last).toContain(`카나리 ${A}`)
+    expect(r.last).not.toContain('바뀐 것은 없다')
   })
 })
 
@@ -172,7 +175,10 @@ describe('A4 쓰기는 됐는데 응답을 받지 못했을 때', () => {
     }
     const r = await cli(ctx, `set 30 ${A}`)
     expect(r.code).toBe(1)
-    expect(r.last).toContain('방문자: 확인하지 못했다')
+    // KVS는 못 읽었지만 엣지에 물어 방문자가 지금 보는 것을 말한다. 명령이 반영됐는지는 모른다고 한다
+    expect(r.last).toContain('확인하지 못했다')
+    expect(r.last).toContain(`카나리 ${A}`)
+    expect(r.last).not.toContain('바뀐 것은 없다')
   })
 })
 
@@ -244,6 +250,29 @@ describe('입력이 틀려 아무것도 하지 않았을 때도 마지막 줄은
     const r = await cli(ctx, 'rollback --forse')
     expect(lastOf(r)).toContain('확인하지 못했다')
     expect(lastOf(r)).toContain(`카나리 ${A}`)
+  })
+  it.each(['rollback', 'status', `set 30 ${A}`])('O-55 KVS가 답하지 않을 때 %s: 엣지에 물어 방문자가 지금 보는 것을 말하고, 반영됐는지는 모른다고 한다', async (cmd) => {
+    const ctx = makeCtx({ channel: live(A, 20) })
+    ctx.store.down = new Error('TimeoutError')
+    const r = await cli(ctx, cmd)
+    expect(r.code).toBe(1)
+    expect(lastOf(r)).toContain(`20%가 카나리 ${A}`)
+    expect(lastOf(r)).toContain('확인하지 못했다')
+    expect(lastOf(r)).not.toContain('바뀐 것은 없다')
+  })
+  it('O-56 KVS도 사이트도 답하지 않으면 확인하지 못했다고만 한다', async () => {
+    const ctx = makeCtx({ channel: live(A, 20) })
+    ctx.store.down = new Error('TimeoutError')
+    ctx.site.down = new Error('ENOTFOUND')
+    const r = await cli(ctx, 'rollback')
+    expect(r.code).toBe(1)
+    expect(lastOf(r)).toContain('방문자: 확인하지 못했다')
+  })
+  it('O-57 명령 이름을 틀려도 마지막 줄은 방문자가 보는 것이다', async () => {
+    const r = await cli(makeCtx({ channel: live(A, 20) }), 'rolback')
+    expect(r.code).toBe(2)
+    expect(r.err).toContain('모르는 명령이다')
+    expect(lastOf(r)).toContain(`방문자: 아직 20%가 카나리 ${A}`)
   })
   it('O-54 --json이면 줄을 덧붙이지 않는다 (출력은 JSON 하나다)', async () => {
     const ctx = makeCtx({ channel: live(A, 5) })

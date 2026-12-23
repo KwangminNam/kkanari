@@ -136,6 +136,10 @@ async function terminalConfirm(question: string): Promise<boolean> {
 
 /** 아무것도 읽지 못한 채 끝날 때의 마지막 줄. runCli가 엣지에 물어 더 나은 줄로 바꾼다 */
 const GENERIC_VISITORS = '방문자: 이 명령으로 바뀐 것이 없다'
+/** KVS를 읽지 못해 방문자가 보는 것을 말하지 못할 때의 마지막 줄. runCli가 엣지에 물어 더 나은 줄로 바꾼다 */
+const UNKNOWN_VISITORS = '방문자: 확인하지 못했다. kkanari status로 다시 본다'
+/** 방문자와 상관없는 명령. 이것들 말고는(모르는 명령 포함) 실패로 끝날 때 마지막 줄이 방문자가 보는 것이어야 한다 */
+const OTHER_COMMANDS = new Set(['doctor', 'list', 'history', 'prune', 'ui', 'help'])
 /** 방문자가 보는 것을 바꾸는(또는 보여 주는) 명령. 이 명령이 실패로 끝나면 마지막 줄은 방문자가 보는 것이어야 한다 (R3) */
 const VISITOR_COMMANDS = new Set(['canary', 'set', 'approve', 'pause', 'resume', 'rollback', 'finish', 'segment', 'fix', 'unfix', 'preview', 'status', 'tick', 'watch'])
 
@@ -149,29 +153,26 @@ export async function runCli(argv: string[], rawIo: CliIo, deps: CliDeps = {}): 
   const { flags, positionals } = parseFlags(argv)
   if (flags.json === true) return runCommand(argv, rawIo, deps)
   let said = false
-  let generic: string | null = null
-  const io: CliIo = {
-    ...rawIo,
-    stderr: (text) => {
-      const kept: string[] = []
-      for (const line of text.split('\n')) {
-        if (line.startsWith(GENERIC_VISITORS)) generic = line
-        else {
-          if (line.startsWith('방문자:')) said = true
-          kept.push(line)
-        }
+  /** 붙잡아 둔 마지막 줄. 엣지에 물어 더 나은 줄이 나오면 그것으로 바꾼다 */
+  let held: { line: string; did: 'nothing' | 'unknown'; to: 'stdout' | 'stderr' } | null = null
+  const sift = (to: 'stdout' | 'stderr') => (text: string) => {
+    const kept: string[] = []
+    for (const line of text.split('\n')) {
+      if (line.startsWith(GENERIC_VISITORS)) held = { line, did: 'nothing', to }
+      else if (line.startsWith(UNKNOWN_VISITORS)) held = { line, did: 'unknown', to }
+      else {
+        if (line.startsWith('방문자:')) said = true
+        kept.push(line)
       }
-      const out = kept.join('\n')
-      if (out) rawIo.stderr(out)
-    },
-    stdout: (text) => {
-      if (/(^|\n)방문자:/.test(text)) said = true
-      rawIo.stdout(text)
-    },
+    }
+    const out = kept.join('\n')
+    if (out) rawIo[to](out)
   }
+  const io: CliIo = { ...rawIo, stderr: sift('stderr'), stdout: sift('stdout') }
   const code = await runCommand(argv, io, deps)
   const command = positionals[0]
-  if (generic === null && (code === 0 || said || !command || !VISITOR_COMMANDS.has(command))) return code
+  const h = held as { line: string; did: 'nothing' | 'unknown'; to: 'stdout' | 'stderr' } | null
+  if (h === null && (code === 0 || said || !command || OTHER_COMMANDS.has(command))) return code
   const configFlag = typeof flags.config === 'string' ? flags.config : undefined
   let line: string | null = null
   try {
@@ -179,13 +180,13 @@ export async function runCli(argv: string[], rawIo: CliIo, deps: CliDeps = {}): 
     const at = deps.createCtx
       ? await deps.createCtx({ dryRun: flags['dry-run'] === true, log: quiet })
       : { config: await loadConfig(findConfigPath(rawIo.cwd, configFlag), { essentialsOnly: () => undefined }), fetch: siteFetch, clock: { now: () => new Date(), sleep: async () => undefined } }
-    line = await edgeLine(at)
+    line = await edgeLine(at, h ? h.did : 'nothing')
   } catch {
     // 설정을 읽지 못했다. 아래의 일반 문구로 간다
   }
-  const fallback = `${generic ?? GENERIC_VISITORS}. 지금 방문자가 보는 것은 kkanari status로 본다`
+  const fallback = h && h.did === 'unknown' ? h.line : `${h ? h.line : GENERIC_VISITORS}. 지금 방문자가 보는 것은 kkanari status로 본다`
   const last = line ?? fallback
-  rawIo.stderr((configFlag ? withConfig(last, configFlag) : last) + '\n')
+  rawIo[h ? h.to : 'stderr']((configFlag ? withConfig(last, configFlag) : last) + '\n')
   return code
 }
 
@@ -321,7 +322,8 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
         if (t.recordFailed) io.stderr(`${clockNow(c)}  경고: ${t.recordFailed}\n`)
       },
     })
-    const visitors = r.status ? visitorsLine(r.status) : `방문자: 확인하지 못했다. kkanari status로 다시 본다 (앱 ${c.config.app})`
+    // 자동 롤백 직후에는 엣지 일부가 아직 카나리를 내보낸다
+    const visitors = r.status ? visitorsLine(r.outcome === 'rolled-back' ? { ...r.status, justChanged: true } : r.status) : `${UNKNOWN_VISITORS} (앱 ${c.config.app})`
     if (json) io.stdout(JSON.stringify({ ok: r.exitCode === 0, outcome: r.outcome, exitCode: r.exitCode, detail: r.detail, kvsApiCalls: c.store.calls - callsBefore, ...(r.status ?? {}), visitors: r.status ? visitors : null }) + '\n')
     else {
       io.stderr(`지켜보는 동안 KVS API를 ${c.store.calls - callsBefore}번 불렀다 (약 ${((c.store.calls - callsBefore) * KVS_API_USD_PER_CALL).toFixed(3)}달러)\n`)
@@ -480,7 +482,9 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
         ctx = await createCtx()
         // 카나리가 없으면 엣지의 답만 보고 끝낸다. KVS API를 부르지 않는다
         const t = await tick(ctx, { cache: newTickCache(), trustEmpty: true })
-        const visitors = t.status ? visitorsLine(t.status) : `방문자: 확인하지 못했다. kkanari status로 다시 본다 (앱 ${ctx.config.app})`
+        // 방금 올리거나 롤백했으면 퍼지는 데 1~2분 걸린다. 손으로 한 명령과 같게 적는다
+        const wrote = !dryRun && (t.did === 'rollback' || t.did === 'advance')
+        const visitors = t.status ? visitorsLine(wrote ? { ...t.status, justChanged: true } : t.status) : `${UNKNOWN_VISITORS} (앱 ${ctx.config.app})`
         const failed = t.did === 'unknown' || t.did === 'rollback-failed'
         if (json) {
           io.stdout(JSON.stringify({ ok: !failed, did: t.did, source: t.source, events: t.events, ...(t.error ? { error: t.error } : {}), ...(t.status ?? {}), visitors: t.status ? visitors : null }) + '\n')
@@ -617,13 +621,17 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
         if (ci && !rest[0]) return fail(2, 'CI에서는 어느 카나리인지 적어야 한다: kkanari finish <id>')
         ctx = await createCtx()
         // 끝내면 이 기능은 사내 배포에 들어 있는 만큼만 방문자에게 남는다. 사람이 확인해야 하는 것은 그것 하나다
+        // 질문에 적은 카나리와 비율. 답하는 사이에 달라졌으면 끝내지 않는다
+        let sawFinish: { id?: string; from?: number; salt?: string } = {}
         if (flags.force !== true && flags.yes !== true && !dryRun) {
           // 어차피 거절될 것(사내 배포가 없었다, 카나리가 없다, 다른 카나리다)이면 묻기 전에 그 이유를 말한다.
           // 먼저 물으면 "--yes를 붙인다"는 안내대로 쳤을 때 또 거절된다
           const pre = await finish({ ...ctx, dryRun: true }, { ...(rest[0] ? { id: rest[0] } : {}), ...(typeof flags.reason === 'string' ? { reason: flags.reason } : {}) })
           // 끝낼 카나리가 없으면 물을 것도 없다
           if (!pre.ok || !pre.data.would) return finishMutation(ctx, pre, () => null, () => false)
-          const question = '방금 사내 배포에 이 카나리의 기능이 들어 있는가? 들어 있지 않으면 끝낸 순간 방문자에게서 사라진다.'
+          const seen = pre.data.status
+          sawFinish = { id: seen.canary ?? undefined, from: seen.weight, ...(seen.salt ? { salt: seen.salt } : {}) }
+          const question = `카나리 ${seen.canary}(${seen.weight}%)를 끝낸다. 방금 사내 배포에 이 카나리의 기능이 들어 있는가? 들어 있지 않으면 끝낸 순간 방문자에게서 사라진다.`
           if (!io.interactive) {
             return fail(2, `${question}\n확인했으면 --yes를 붙인다: kkanari finish${rest[0] ? ` ${rest[0]}` : ''} --yes`, `방문자: 이 명령으로 바뀐 것이 없다 (앱 ${ctx.config.app})`)
           }
@@ -632,6 +640,7 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
         }
         const r = await finish(ctx, {
           ...(rest[0] ? { id: rest[0] } : {}),
+          ...sawFinish,
           force: flags.force === true,
           ...(typeof flags.reason === 'string' ? { reason: flags.reason } : {}),
         })
@@ -649,7 +658,7 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
     return fail(
       1,
       `${(e as Error).message || String(e)}`,
-      mutating ? `방문자: 확인하지 못했다. kkanari status로 다시 본다${app ? ` (앱 ${app})` : ''}` : undefined,
+      mutating ? `${UNKNOWN_VISITORS}${app ? ` (앱 ${app})` : ''}` : undefined,
     )
   }
 }

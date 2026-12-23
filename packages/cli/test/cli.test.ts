@@ -249,7 +249,9 @@ describe('고장 나도 롤백은 된다 (온콜)', () => {
     const r = await cli(ctx, 'rollback')
     expect(r.code).toBe(1)
     expect(r.err).toContain('8초')
-    expect(r.last).toBe('방문자: 확인하지 못했다. kkanari status로 다시 본다 (앱 shop)')
+    // 엣지에 물어 지금 보는 것을 말하되, 이 명령이 반영됐는지는 모른다고 한다
+    expect(r.last).toContain('이 명령이 반영됐는지는 확인하지 못했다')
+    expect(r.last).not.toContain('바뀐 것은 없다')
   })
   it('O-04 설정의 KVS 키가 틀리면 "이미 롤백됐다"고 하지 않는다. 아무것도 쓰지 않는다', async () => {
     // 실제 카나리는 'state' 키에 있고, 이 설정은 'stat'을 본다
@@ -374,6 +376,42 @@ describe('본 것과 달라졌으면 하지 않는다 (R1)', () => {
       const r = await cli(ctx, `set 50 ${A}`)
       expect(r.code).toBe(3)
       expect(ctx.store.channel!.weight).toBe(5)
+    })
+    it('R1-18 finish: 묻는 사이에 다른 카나리로 바뀌거나 비율이 바뀌었으면 끝내지 않는다. 질문에 무엇을 끝내는지 적는다', async () => {
+      const ctx = makeCtx({ channel: live(A, 20) })
+      ctx.storage.deployRoot()
+      const asked: string[] = []
+      const swapped = await cli(ctx, 'finish', {
+        interactive: true,
+        confirm: async (q) => {
+          asked.push(q)
+          const ch = live(B, 20, { rev: 7 })
+          ctx.store.put(ch, runOf(ch))
+          return true
+        },
+      })
+      expect(asked[0]).toContain(`카나리 ${A}`)
+      expect(swapped.code).toBe(3)
+      expect(ctx.store.channel!.canary).toBe(B)
+      const ctx2 = makeCtx({ channel: live(A, 20) })
+      ctx2.storage.deployRoot()
+      const moved = await cli(ctx2, 'finish', {
+        interactive: true,
+        confirm: async () => {
+          const ch = live(A, 30, { rev: 7 })
+          ctx2.store.put(ch, runOf(ch))
+          return true
+        },
+      })
+      expect(moved.code).toBe(3)
+      expect(ctx2.store.channel).toMatchObject({ canary: A, weight: 30 })
+    })
+    it('R1-19 set: 비율이 얼마에서 얼마로 바뀌었는지 출력에 적는다 (보던 값과 달랐으면 여기서 안다)', async () => {
+      const ctx = makeCtx({ channel: live(A, 25) })
+      const r = await cli(ctx, `set 10 ${A}`)
+      expect(r.code).toBe(0)
+      expect(r.out).toContain('25%에서 10%로 내렸다')
+      expect((await cli(ctx, `set 40 ${A}`)).out).toContain('10%에서 40%로 올렸다')
     })
     it('R1-13 내릴 때, ID를 붙였을 때, --yes를 붙였을 때는 묻지 않는다', async () => {
       const never = { interactive: true, confirm: async () => { throw new Error('묻지 않아야 한다') } }
