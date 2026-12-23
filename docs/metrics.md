@@ -79,7 +79,7 @@ guard: {
 | 도구 | `type` | 확인한 정도 |
 |---|---|---|
 | 직접 만든 HTTP 주소 | `http` | 실제 AWS에서 자동 진행과 자동 롤백까지 (`custom`으로 감싼 가짜 지표) |
-| CloudWatch 지표 | `cloudwatch` | 단위 테스트만 (새 구조에서) |
+| CloudWatch 지표 | `cloudwatch` | 실제 AWS에서 `watch`로 자동 진행(5% → 25%)과 자동 롤백까지. 스케줄러로는 새 구조에서 확인하지 못함 |
 | Sentry | `sentry` | 실제 Sentry와 실제 AWS에서 `watch`와 스케줄러(토큰은 SSM) 둘 다 자동 진행(5% → 25%)과 자동 롤백까지 |
 | Datadog RUM | `datadog-rum` | 단위 테스트만 |
 | 레포의 파일 | `custom` | `kkanari watch`에서만. 스케줄러에서는 쓸 수 없다 |
@@ -102,6 +102,10 @@ provider: { type: 'cloudwatch', namespace: 'Shop/Web', samplesMetric: 'Sessions'
 ```
 
 같은 지표를 **두 벌** 남겨야 한다. 릴리스 차원(기본 이름 `Release`)이 붙은 것과 붙지 않은 것이다. CloudWatch는 "이 차원을 뺀 나머지"를 조회할 수 없다. CloudWatch RUM의 기본 지표에는 버전 차원이 없어서 직접 남긴 지표를 쓴다.
+
+- 구간의 시작은 분 단위로 내려 맞춰진다. 시작 직전 최대 1분의 값이 들어올 수 있다.
+- 네임스페이스나 지표 이름이 틀리면 오류가 아니라 0으로 온다. "표본이 모자라 기다린다 (0/…)"가 계속되면 이름부터 본다.
+- 넣은 값이 조회되기까지 30초쯤 걸렸다.
 
 ### Sentry
 
