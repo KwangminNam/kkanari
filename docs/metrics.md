@@ -80,7 +80,7 @@ guard: {
 |---|---|---|
 | 직접 만든 HTTP 주소 | `http` | 실제 AWS에서 자동 진행과 자동 롤백까지 (`custom`으로 감싼 가짜 지표) |
 | CloudWatch 지표 | `cloudwatch` | 단위 테스트만 (새 구조에서) |
-| Sentry | `sentry` | 실제 Sentry에서 조회 확인 (브라우저 SDK 8로 세션을 보내고 카나리, 사내 배포, 전체를 조회). 토큰 인증과 자동 진행까지는 확인하지 못함 |
+| Sentry | `sentry` | 실제 Sentry에서 토큰으로 조회 확인 (브라우저 SDK 8로 세션을 보내고 카나리, 사내 배포, 전체를 조회). 자동 진행까지는 확인하지 못함 |
 | Datadog RUM | `datadog-rum` | 단위 테스트만 |
 | 레포의 파일 | `custom` | `kkanari watch`에서만. 스케줄러에서는 쓸 수 없다 |
 
@@ -110,6 +110,8 @@ provider: { type: 'sentry', org: 'acme', project: 'shop-web', environment: 'prod
 ```
 
 앱에서 `Sentry.init({ release })`로 릴리스 ID를 넘긴다.
+
+- 토큰은 Sentry의 Personal Token이고 권한은 `org:read`, `project:read`면 된다(이 둘로 확인했다. 하나만으로 되는지는 보지 않았다).
 
 - **사내 배포도 `release`를 넣어야 한다.** Sentry SDK는 `release`가 없으면 세션을 보내지 않는다. 사내 배포가 빠지면 "전체"가 카나리뿐이라 비교할 대상이 없다.
   `@kkanari/runtime`의 `release`를 그대로 넣으면 따로 할 일이 없다. 사내 빌드에서는 이 값이 `'local'`이라 세션이 나간다. 로컬 개발과 섞이지 않게 `environment`를 꼭 준다.

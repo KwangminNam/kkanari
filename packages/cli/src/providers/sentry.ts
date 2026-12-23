@@ -25,7 +25,7 @@ export interface SentryOptions {
  * - 구간 ÷ 간격이 너무 크면 400을 준다 (865개는 되고 1440개는 안 됐다).
  * - release가 없는 빌드는 SDK가 세션을 보내지 않는다. 사내 배포도 release를 넣어야 "전체"에 들어간다.
  * - 처리한 오류가 errored로 반영되기까지 1~2분 걸렸다.
- * 확인하지 못한 것: 토큰(Bearer) 인증. 로그인한 브라우저의 쿠키로 조회했다.
+ * - 토큰(Bearer) 인증은 Personal Token의 org:read, project:read로 된다.
  */
 const INTERVALS: [string, number][] = [
   ['1m', 60_000],
