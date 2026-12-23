@@ -127,20 +127,25 @@ describe('Vite 플러그인으로 빌드한 결과 (B)', () => {
   it('P-05 panel: true → 로더를 <script src>로 부르고, 패널 파일이 릴리스 폴더에 함께 들어간다', async () => {
     const out = await buildExample({ base: BASE, release: RELEASE, panel: true })
     const panelHtml = readFileSync(join(out, 'index.html'), 'utf8')
-    expect(panelHtml).toContain(`<script type="module" src="${BASE}kkanari/loader.js"></script>`)
+    // 파일 이름에 내용의 해시가 들어간다. 사내 배포가 정적 파일을 오래 캐시해도, 패널 코드가 바뀌면 새 이름으로 받는다
+    const src = new RegExp(`<script type="module" src="${BASE}(kkanari/loader\\.[0-9a-f]{8}\\.js)"></script>`).exec(panelHtml)
+    expect(src).not.toBeNull()
+    const loaderFile = src![1] as string
     // CSP가 인라인 스크립트를 막는 앱에서도 동작하도록 인라인 스크립트가 없다
     expect(panelHtml).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/)
-    const loader = readFileSync(join(out, 'kkanari/loader.js'), 'utf8')
+    const loader = readFileSync(join(out, loaderFile), 'utf8')
     // 모든 방문자가 받는 파일. 패널 본체는 켤 때만 받는다
     expect(Buffer.byteLength(loader)).toBeLessThanOrEqual(1024)
-    expect(loader).toContain('./panel.js')
+    const panelFile = /\.\/(panel\.[0-9a-f]{8}\.js)/.exec(loader)
+    expect(panelFile).not.toBeNull()
     expect(loader).not.toContain('kkanari-panel')
-    expect(existsSync(join(out, 'kkanari/panel.js'))).toBe(true)
+    expect(existsSync(join(out, 'kkanari', panelFile![1] as string))).toBe(true)
+    expect(existsSync(join(out, 'kkanari/loader.js'))).toBe(false)
     // 배포 전 검사도 통과하고, 엣지는 패널 파일을 릴리스 폴더에서 그대로 준다
     expect(await verifyOutput(out, await collectFiles(out), RELEASE, '_kk')).toEqual({ ok: true })
     const deps = { sha256: (s: string) => createHash('sha256').update(s).digest('hex') }
     const r = route(
-      { uri: `${BASE}kkanari/panel.js`, pinQuery: undefined, cookies: {}, ip: '1.1.1.1', userAgent: 'x', acceptLanguage: 'ko', now: 1_800_000_000 },
+      { uri: `${BASE}kkanari/${panelFile![1] as string}`, pinQuery: undefined, cookies: {}, ip: '1.1.1.1', userAgent: 'x', acceptLanguage: 'ko', now: 1_800_000_000 },
       null,
       defaultEdgeOptions('secret'),
       deps,

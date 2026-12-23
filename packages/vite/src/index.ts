@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import type { Plugin } from 'vite'
@@ -18,12 +19,20 @@ export interface CanaryPluginOptions {
 /** 빌드 결과 안의 패널 파일 경로. base 아래에 놓인다 */
 const PANEL_DIR = 'kkanari'
 
-function panelFiles(): Record<string, string> {
+const hash8 = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 8)
+
+/**
+ * 패널 파일. 이름에 내용의 해시를 넣는다.
+ * 사내 배포는 버킷 루트의 정적 파일을 오래 캐시하는 일이 많다. 이름이 `loader.js`로 고정이면
+ * 패널 코드를 고쳐도 방문자의 브라우저는 옛 파일을 계속 쓴다(실제로 그랬다).
+ */
+function panelFiles(): { loader: string; files: Record<string, string> } {
   const require = createRequire(import.meta.url)
-  return {
-    'loader.js': readFileSync(require.resolve('@kkanari/runtime/browser/loader.js'), 'utf8'),
-    'panel.js': readFileSync(require.resolve('@kkanari/runtime/browser/panel.js'), 'utf8'),
-  }
+  const panelBody = readFileSync(require.resolve('@kkanari/runtime/browser/panel.js'), 'utf8')
+  const panelName = `panel.${hash8(panelBody)}.js`
+  const loaderBody = readFileSync(require.resolve('@kkanari/runtime/browser/loader.js'), 'utf8').split('./panel.js').join(`./${panelName}`)
+  const loaderName = `loader.${hash8(loaderBody)}.js`
+  return { loader: loaderName, files: { [loaderName]: loaderBody, [panelName]: panelBody } }
 }
 
 /**
@@ -40,7 +49,7 @@ export function canary(options: CanaryPluginOptions = {}): Plugin {
   const release = options.release ?? process.env.KKANARI_RELEASE ?? 'local'
   const base = options.base ?? process.env.KKANARI_BASE
   let resolvedBase = '/'
-  let files: Record<string, string> | null = null
+  let files: ReturnType<typeof panelFiles> | null = null
   const panel = () => (files ??= panelFiles())
 
   return {
@@ -67,7 +76,7 @@ export function canary(options: CanaryPluginOptions = {}): Plugin {
         const path = (req.url ?? '').split('?')[0] ?? ''
         const prefix = `${resolvedBase}${PANEL_DIR}/`
         const name = path.startsWith(prefix) ? path.slice(prefix.length) : ''
-        const body = name ? panel()[name] : undefined
+        const body = name ? panel().files[name] : undefined
         if (body === undefined) return next()
         res.setHeader('content-type', 'text/javascript; charset=utf-8')
         res.end(body)
@@ -75,7 +84,7 @@ export function canary(options: CanaryPluginOptions = {}): Plugin {
     },
     generateBundle() {
       if (!options.panel) return
-      for (const [name, source] of Object.entries(panel())) {
+      for (const [name, source] of Object.entries(panel().files)) {
         this.emitFile({ type: 'asset', fileName: `${PANEL_DIR}/${name}`, source })
       }
     },
@@ -85,7 +94,7 @@ export function canary(options: CanaryPluginOptions = {}): Plugin {
       ]
       // 인라인 스크립트를 쓰지 않는다. 앱의 CSP가 인라인을 막아도 동작하게
       if (options.panel) {
-        tags.push({ tag: 'script', attrs: { type: 'module', src: `${resolvedBase}${PANEL_DIR}/loader.js` }, injectTo: 'body' })
+        tags.push({ tag: 'script', attrs: { type: 'module', src: `${resolvedBase}${PANEL_DIR}/${panel().loader}` }, injectTo: 'body' })
       }
       return tags
     },
