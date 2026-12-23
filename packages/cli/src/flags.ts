@@ -15,6 +15,8 @@ const NONE: FlagSpec = { bool: [], value: [] }
 export const COMMAND_FLAGS: Record<string, FlagSpec> = {
   canary: { bool: ['skip-build', 'replace', 'watch', 'preview'], value: ['weight', 'plan', 'release', 'id', 'interval', 'timeout'] },
   status: NONE,
+  list: NONE,
+  prune: NONE,
   segment: { bool: [], value: ['reason'] },
   fix: { bool: [], value: ['reason'] },
   unfix: { bool: [], value: ['reason'] },

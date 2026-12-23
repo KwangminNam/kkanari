@@ -111,6 +111,12 @@ export interface ReleaseStorage {
   appendHistory(entry: HistoryEntry): Promise<void>
   /** 최근 것부터 */
   listHistory(limit: number): Promise<HistoryEntry[]>
+  /** 이 시각 이후의 이력 전부. 정리(prune)가 최근에 쓰인 릴리스를 가려내는 데 쓴다 */
+  listHistorySince(since: Date): Promise<HistoryEntry[]>
+  /** 도구 폴더 바로 아래의 폴더 이름. 내부 폴더(`_canary`)는 뺀다. 릴리스가 아닌 것도 섞여 있을 수 있다 */
+  listFolders(): Promise<string[]>
+  /** 릴리스 폴더를 통째로 지운다. `_release.json`을 먼저 지워, 도중에 끊겨도 완성된 릴리스로 보이지 않게 한다. 지운 파일 수를 돌려준다 */
+  deleteRelease(releaseId: string): Promise<number>
 }
 
 export interface Clock {

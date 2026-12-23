@@ -157,7 +157,6 @@ s3://<버킷>/
 ## 아직 없는 것
 
 - SSR, ISR, 여러 HTML 파일을 쓰는 사이트
-- 옛 릴리스 정리(`prune`), 목록(`list`)
 - 설치를 대신해 주는 명령(`init`, `attach`, `detach`). 지금은 Terraform 모듈만 있다
 - Slack·웹훅 알림(지금은 스케줄러의 SNS 이메일만)
 - 사내에 이미 있는 viewer-request 함수와 합치기

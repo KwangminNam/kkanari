@@ -1,4 +1,5 @@
 import type { Status } from './commands/context.js'
+import type { Keep, PruneItem, ReleaseRow } from './commands/releases.js'
 import { DEFAULT_PLAN, canaryCommand } from './core/actions.js'
 import type { HistoryEntry } from './ports/index.js'
 
@@ -158,4 +159,54 @@ export function formatHistory(rows: HistoryEntry[]): string {
       return `${at}  ${what}  ${r.release.padEnd(14)}  ${String(r.weight).padStart(6)}%  ${r.actor}${r.reason ? `  (${r.reason})` : ''}`
     })
     .join('\n')
+}
+
+export function bytes(n: number): string {
+  if (n < 1024) return `${n}B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}KB`
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)}MB`
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)}GB`
+}
+
+const USE_LABEL: Record<string, string> = { canary: '카나리', 'expired-canary': '꺼진 카나리', preview: '미리 보기', fixed: '대상 고정' }
+
+export function formatReleases(rows: ReleaseRow[], total: number): string {
+  const known = rows.filter((r) => r.meta)
+  const unknown = rows.filter((r) => !r.meta)
+  if (!rows.length) return '올라가 있는 릴리스가 없다'
+  const width = Math.max(6, ...known.map((r) => r.id.length))
+  const lines = known.map((r) => {
+    const m = r.meta as NonNullable<ReleaseRow['meta']>
+    const at = Number.isFinite(Date.parse(m.createdAt)) ? clock(Math.floor(Date.parse(m.createdAt) / 1000)) : '(알 수 없음)'
+    const use = r.use === null ? '?' : r.use.map((u) => USE_LABEL[u]).join(', ') || '-'
+    return `${r.id.padEnd(width)}  ${at}  ${bytes(m.bytes).padStart(8)}  ${String(m.files).padStart(4)}개  ${use.padEnd(12)}  ${m.actor}`
+  })
+  if (known.length) lines.push(`릴리스 ${known.length}개, ${bytes(total)}`)
+  if (unknown.length) lines.push(`릴리스 정보가 없는 폴더(올리다 만 것이거나 이 도구가 만든 것이 아니다): ${unknown.map((r) => r.id).join(', ')}`)
+  return lines.join('\n')
+}
+
+const KEEP_LABEL: Record<Keep, string> = {
+  'in-use': '지금 쓰이고 있다',
+  recent: '최근에 올린 것',
+  young: '올리거나 쓴 지 얼마 안 됐다',
+  'other-app': '다른 앱이 올렸다',
+  unknown: '릴리스 정보가 없는 폴더',
+}
+
+/** 정리 계획. 지울 것을 먼저, 남기는 것은 이유별로 */
+export function formatPrunePlan(items: PruneItem[], retention: { keep: number; minAgeDays: number }): string {
+  const drop = items.filter((i) => i.keep === null)
+  const lines: string[] = []
+  if (!drop.length) lines.push('지울 릴리스가 없다')
+  else {
+    lines.push(`지울 릴리스 ${drop.length}개 (${bytes(drop.reduce((s, i) => s + (i.meta ? i.meta.bytes : 0), 0))})`)
+    for (const i of drop) lines.push(`  ${i.id}  ${i.meta ? i.meta.createdAt.slice(0, 10) : ''}  ${i.meta ? bytes(i.meta.bytes) : ''}`)
+  }
+  for (const keep of Object.keys(KEEP_LABEL) as Keep[]) {
+    const kept = items.filter((i) => i.keep === keep)
+    if (kept.length) lines.push(`남김: ${KEEP_LABEL[keep]} ${kept.length}개 (${kept.map((i) => i.id).join(', ')})`)
+  }
+  lines.push(`기준: 최근 ${retention.keep}개와, 올리거나 쓴 지 ${retention.minAgeDays}일이 안 된 것은 남긴다 (설정의 retention)`)
+  return lines.join('\n')
 }

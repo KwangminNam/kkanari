@@ -23,6 +23,8 @@ kkanari segment on qa       # a target from your config (office IPs, a header, a
 kkanari fix qa <release>    # pin a target to a release (unfix to undo)
 kkanari ui                  # the same controls in a browser, on this machine only
 kkanari status              # what visitors see right now
+kkanari list                # uploaded releases and where each is in use
+kkanari prune               # delete old unused releases (shows the plan and asks first)
 kkanari history             # who did what, and when
 kkanari doctor              # check config, KVS, bucket, distribution and site against each other
 ```
@@ -71,7 +73,7 @@ This branch has the smallest working loop of the new structure. Progress is trac
 
 **Not on this branch yet** (being ported from `packages/cli/legacy/`): Slack and webhook alerts from the CLI, previews and visitor segments, the CloudFormation quick start, GitHub Actions workflows. The `main` branch still has the previous structure, where every deploy went through kkanari.
 
-497 local tests pass.
+518 local tests pass.
 
 ## Try it
 

@@ -21,6 +21,8 @@ kkanari segment on qa       # 설정에 적은 대상(사내 IP, 헤더, 쿠키)
 kkanari fix qa <릴리스>     # 대상을 릴리스에 고정한다 (unfix로 푼다)
 kkanari ui                  # 같은 조작을 브라우저 화면에서 (이 컴퓨터에서만 열린다)
 kkanari status              # 지금 방문자가 무엇을 보는지
+kkanari list                # 올라가 있는 릴리스와 어디에 쓰이는지
+kkanari prune               # 쓰이지 않는 옛 릴리스를 지운다 (지울 것을 보여 주고 물은 뒤)
 kkanari history             # 언제 누가 무엇을 했는지
 kkanari doctor              # 설정·KVS·버킷·배포·사이트가 서로 맞는지 점검
 ```
@@ -69,7 +71,7 @@ kkanari doctor              # 설정·KVS·버킷·배포·사이트가 서로 �
 
 **이 브랜치에 아직 없는 것** (`packages/cli/legacy/`에서 옮기는 중): CLI에서 보내는 Slack·웹훅 알림, 미리 보기와 대상 지정, CloudFormation 빠른 시작, GitHub Actions. `main` 브랜치는 모든 배포를 kkanari로 하던 이전 구조다.
 
-로컬 테스트 497개가 통과한다.
+로컬 테스트 518개가 통과한다.
 
 ## 써 보기
 

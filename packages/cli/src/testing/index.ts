@@ -189,6 +189,33 @@ export class MemoryReleaseStorage implements ReleaseStorage {
     this.check()
     return [...this.history].reverse().slice(0, limit)
   }
+
+  /** 켜면 이력 읽기가 실패한다 */
+  failHistoryRead: Error | null = null
+  /** 지운 릴리스 (순서대로) */
+  deleted: string[] = []
+
+  async listHistorySince(since: Date) {
+    this.check()
+    if (this.failHistoryRead) throw this.failHistoryRead
+    return [...this.history].reverse().filter((h) => h.at >= since.toISOString())
+  }
+
+  async listFolders() {
+    this.check()
+    return [...this.releases.keys()].sort()
+  }
+
+  async deleteRelease(releaseId: string) {
+    this.check()
+    const files = this.releases.get(releaseId)
+    const n = (files ? files.size : 0) + (this.metas.has(releaseId) ? 1 : 0)
+    this.releases.delete(releaseId)
+    this.metas.delete(releaseId)
+    for (const key of [...this.bodies.keys()]) if (key.startsWith(`${releaseId}/`)) this.bodies.delete(key)
+    this.deleted.push(releaseId)
+    return n
+  }
 }
 
 export class FakeClock implements Clock {

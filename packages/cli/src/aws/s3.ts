@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { extname } from 'node:path'
-import { GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import {
   ConflictError,
   ReleaseExistsError,
@@ -286,6 +286,50 @@ export class S3ReleaseStorage implements ReleaseStorage {
 
   async listHistory(limit: number): Promise<HistoryEntry[]> {
     const keys = (await this.listKeys(this.historyPrefix)).map((o) => o.key).sort().reverse().slice(0, limit)
+    return this.readHistory(keys)
+  }
+
+  async listHistorySince(since: Date): Promise<HistoryEntry[]> {
+    // 파일 이름이 시각으로 시작한다. 이름으로 먼저 거른다
+    const from = this.historyPrefix + since.toISOString().replace(/[:.]/g, '-')
+    const keys = (await this.listKeys(this.historyPrefix)).map((o) => o.key).filter((k) => k >= from).sort().reverse()
+    return this.readHistory(keys)
+  }
+
+  async listFolders(): Promise<string[]> {
+    const base = this.key() + '/'
+    const out: string[] = []
+    let token: string | undefined
+    do {
+      const res = await this.client.send(new ListObjectsV2Command({ Bucket: this.bucket, Prefix: base, Delimiter: '/', ContinuationToken: token }))
+      for (const p of res.CommonPrefixes ?? []) {
+        const name = (p.Prefix ?? '').slice(base.length).replace(/\/$/, '')
+        if (name && name !== STATE_DIR) out.push(name)
+      }
+      token = res.IsTruncated ? res.NextContinuationToken : undefined
+    } while (token)
+    return out.sort()
+  }
+
+  async deleteRelease(releaseId: string): Promise<number> {
+    // 빈 ID나 내부 폴더가 넘어오면 도구 폴더 전체가 지워진다
+    if (!releaseId || releaseId === STATE_DIR || /[/.]/.test(releaseId)) throw new Error(`지울 수 없는 폴더 이름이다: '${releaseId}'`)
+    const base = this.key(releaseId) + '/'
+    const meta = base + META_FILE
+    const keys = (await this.listKeys(base)).map((o) => o.key)
+    // 메타 파일을 먼저 지운다. 도중에 끊겨도 완성된 릴리스로 보이지 않는다
+    const ordered = [...keys.filter((k) => k === meta), ...keys.filter((k) => k !== meta)]
+    for (let i = 0; i < ordered.length; i += 1000) {
+      const res = await this.client.send(
+        new DeleteObjectsCommand({ Bucket: this.bucket, Delete: { Objects: ordered.slice(i, i + 1000).map((Key) => ({ Key })), Quiet: true } }),
+      )
+      const failed = res.Errors ?? []
+      if (failed.length) throw new Error(`${failed.length}개를 지우지 못했다 (${failed[0]?.Key}: ${failed[0]?.Code})`)
+    }
+    return ordered.length
+  }
+
+  private async readHistory(keys: string[]): Promise<HistoryEntry[]> {
     const out: (HistoryEntry | null)[] = new Array(keys.length).fill(null)
     await pool(
       keys.map((key, i) => ({ key, i })),

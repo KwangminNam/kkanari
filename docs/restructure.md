@@ -56,7 +56,7 @@
 | `--plan`: 설정의 `rollout.plans`에서 일정을 골라 시작한다. 없는 이름과 `--weight`와 함께 쓴 것은 빌드 전에 2로 끝난다. 고른 단계를 KVS에 적어 `tick`이 그것을 따른다. 안내하는 `canary` 명령에 일정 이름이 붙는다(H4) | 완료. 실제 AWS에서 확인 |
 | `segment on\|off`, `fix`·`unfix`, `canary --preview`·`preview add\|rm`. 대상을 직접 바꾸면 일정을 따르지 않는다(멈춤은 그대로). 고정과 미리 보기는 카나리의 진행 상태를 건드리지 않는다. 롤백과 `finish`는 같은 릴리스의 고정과 미리 보기를 함께 끈다. 남은 고정과 미리 보기는 마지막 줄에 예외로 적는다 | 완료. 실제 AWS에서 확인 |
 | 문서: `adoption.md`, `operations.md`, `metrics.md`, `design.md`, `infra/terraform/README.md`를 새 구조로 다시 썼다. 옛 문서는 `docs/archive/v2/` | 완료 |
-| `list`·`prune` | |
+| `list`, `prune`: 이 앱이 올린 완성된 릴리스 가운데 쓰이지 않고, 최근 `keep`개에 들지 않고, 올리거나 쓴 지 `minAgeDays`가 지난 것만 지운다. KVS·이력·주인을 확인하지 못하면 아무것도 지우지 않는다. 지우기 직전에 KVS를 다시 읽는다 | 완료. 실제 AWS에서 릴리스 하나를 지워 확인 |
 | `init`(CloudFormation), `attach`·`detach`, `link`, `simulate` | |
 
 `doctor`에 아직 없는 것: 예상 비용 계산(24-5의 ③), 스케줄러 생존 시각, 지표 연결 확인. 스케줄러와 지표를 옮길 때 함께 넣는다.

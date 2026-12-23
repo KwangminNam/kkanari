@@ -10,7 +10,8 @@ import { KVS_API_USD_PER_CALL, describeEvent, newTickCache, planDurationSec, tic
 import { planOf, unknownPlan } from './core/actions.js'
 import { parseDuration, type ResolvedConfig } from './core/config.js'
 import { BOOLEAN_FLAGS, checkFlags } from './flags.js'
-import { formatHistory, formatStatus, nextCommands, visitorsLine } from './format.js'
+import { bytes, formatHistory, formatPrunePlan, formatReleases, formatStatus, nextCommands, visitorsLine } from './format.js'
+import { list, prune, prunePlan } from './commands/releases.js'
 import { ConfigLoadError, findConfigPath, loadConfig } from './load-config.js'
 
 export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼저 내보낸다 (정적 프론트엔드, S3 + CloudFront)
@@ -39,6 +40,8 @@ export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼�
                       카나리를 끈다. 모두 사내 배포로 돌아간다
   finish [id] [--force]
                       사내 배포가 이 기능을 내보낸 뒤 카나리를 끝낸다
+  list                올라가 있는 릴리스와 어디에 쓰이는지
+  prune               쓰이지 않는 옛 릴리스를 지운다. 지울 것을 보여 주고 물은 뒤 지운다 (--yes로 답한다)
   history [--limit <n>]
                       언제 누가 무엇을 했는지
   watch [id] [--interval 1m] [--timeout 1h]
@@ -73,7 +76,7 @@ const RENAMED: Record<string, string> = {
   revert: '평소 배포의 되돌리기는 사내 배포 방식으로 한다. 카나리를 끄는 것은 `kkanari rollback`이다',
 }
 /** 새 구조로 아직 옮기지 않은 명령 */
-const NOT_YET = ['list', 'prune', 'init', 'link', 'attach', 'detach', 'notify', 'simulate']
+const NOT_YET = ['init', 'link', 'attach', 'detach', 'notify', 'simulate']
 
 export function parseFlags(argv: string[]): { flags: Record<string, string | boolean | undefined>; positionals: string[] } {
   const flags: Record<string, string | boolean | undefined> = {}
@@ -421,6 +424,45 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
         ctx = await createCtx()
         const r = await set(ctx, n, rest[1])
         return finishMutation(ctx, r, () => null, (d) => !d.noop)
+      }
+      case 'list': {
+        if (rest.length) return fail(2, '사용법: kkanari list')
+        ctx = await createCtx()
+        const r = await list(ctx)
+        if (!r.ok) return fail(r.exitCode, r.message)
+        if (json) io.stdout(JSON.stringify({ ok: true, releases: r.data.rows, bytes: r.data.bytes, notes: r.notes }) + '\n')
+        else io.stdout([...r.notes.map((n) => `참고: ${n}`), formatReleases(r.data.rows, r.data.bytes)].join('\n') + '\n')
+        return 0
+      }
+      case 'prune': {
+        if (rest.length) return fail(2, '사용법: kkanari prune [--yes] [--dry-run]')
+        ctx = await createCtx()
+        const unchanged = `방문자: 이 명령으로 바뀌지 않는다 (앱 ${ctx.config.app})`
+        const plan = await prunePlan(ctx)
+        if (!plan.ok) return fail(plan.exitCode, plan.message, unchanged)
+        const drop = plan.data.filter((i) => i.keep === null)
+        const shown = formatPrunePlan(plan.data, ctx.config.retention)
+        if (drop.length && !dryRun && flags.yes !== true) {
+          if (!io.interactive) return fail(2, `${shown}\n지우면 되돌릴 수 없다. 확인했으면 --yes를 붙인다: kkanari prune --yes`, unchanged)
+          io.stderr(shown + '\n')
+          const yes = await (io.confirm ?? terminalConfirm)(`이 ${drop.length}개를 지운다. 되돌릴 수 없다.`)
+          if (!yes) return fail(3, '지우지 않았다', unchanged)
+        }
+        const r = await prune(ctx, plan.data)
+        if (!r.ok) return fail(r.exitCode, r.message, unchanged)
+        const d = r.data
+        const failed = d.failed.length > 0
+        if (json) {
+          io.stdout(JSON.stringify({ ok: !failed, dryRun, deleted: d.deleted, wouldDelete: dryRun ? drop.map((i) => i.id) : [], files: d.files, bytes: d.bytes, failed: d.failed, items: d.items.map((i) => ({ id: i.id, keep: i.keep })), notes: r.notes }) + '\n')
+          return failed ? 1 : 0
+        }
+        const lines = [shown, ...r.notes.map((n) => `참고: ${n}`)]
+        if (dryRun && drop.length) lines.push('--dry-run: 지우지 않았다')
+        if (d.deleted.length) lines.push(`지웠다: 릴리스 ${d.deleted.length}개, 파일 ${d.files}개, ${bytes(d.bytes)}`)
+        for (const f of d.failed) lines.push(`지우지 못했다: ${f.id} (${f.error}). 다시 실행하면 이어서 지운다`)
+        lines.push(unchanged)
+        io.stdout(lines.join('\n') + '\n')
+        return failed ? 1 : 0
       }
       case 'segment': {
         const usage = '사용법: kkanari segment on|off <대상> [id]'
