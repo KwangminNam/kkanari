@@ -80,7 +80,7 @@ guard: {
 |---|---|---|
 | 직접 만든 HTTP 주소 | `http` | 실제 AWS에서 자동 진행과 자동 롤백까지 (`custom`으로 감싼 가짜 지표) |
 | CloudWatch 지표 | `cloudwatch` | 단위 테스트만 (새 구조에서) |
-| Sentry | `sentry` | 단위 테스트만 |
+| Sentry | `sentry` | 실제 Sentry에서 조회 확인 (브라우저 SDK 8로 세션을 보내고 카나리, 사내 배포, 전체를 조회). 토큰 인증과 자동 진행까지는 확인하지 못함 |
 | Datadog RUM | `datadog-rum` | 단위 테스트만 |
 | 레포의 파일 | `custom` | `kkanari watch`에서만. 스케줄러에서는 쓸 수 없다 |
 
@@ -110,6 +110,10 @@ provider: { type: 'sentry', org: 'acme', project: 'shop-web', environment: 'prod
 ```
 
 앱에서 `Sentry.init({ release })`로 릴리스 ID를 넘긴다.
+
+- **사내 배포도 `release`를 넣어야 한다.** Sentry SDK는 `release`가 없으면 세션을 보내지 않는다. 사내 배포가 빠지면 "전체"가 카나리뿐이라 비교할 대상이 없다.
+- 처리한 오류(`captureException`)가 세션에 반영되기까지 1~2분 걸린다.
+- 조회 구간은 1분 단위로 맞춰진다(구간이 11시간을 넘으면 5분, 15분, 1시간 단위로 커진다).
 
 ### Datadog RUM
 

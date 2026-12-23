@@ -15,11 +15,33 @@ export interface SentryOptions {
  * 앱에서 `Sentry.init({ release })`에 @kkanari/runtime의 release를 넣어야 카나리가 따로 세어진다.
  *
  * - 표본 = 세션 수, 오류 = healthy가 아닌 세션(errored, crashed, abnormal)
- * - 전체 = release 조건 없이 같은 조회. 사내 빌드가 release를 보내지 않아도 들어간다.
+ * - 전체 = release 조건 없이 같은 조회. 사내 빌드도 release를 넣어야 한다 (아래).
  *   개발 환경이 섞이지 않게 `environment`를 주는 것이 좋다.
  *
- * 주의: 실제 Sentry API에 대고 검증하지 않았다. 응답 형식이 다르면 여기만 고치면 된다.
+ * 실제 Sentry에서 확인한 것 (2026-12-23, 브라우저 SDK 8):
+ * - 응답 형식과 release, environment 조건이 맞다. 상태는 healthy, errored, crashed, abnormal, unhandled로 온다.
+ * - Sentry는 start와 end를 조회 간격(interval) 단위로 바깥쪽으로 넓힌다. 1d로 물으면 10분 구간이 그날 전체가 된다.
+ *   그래서 간격을 구간에 맞춰 잘게 잡는다. 1m이면 양끝이 1분 안쪽으로만 넓어진다.
+ * - 구간 ÷ 간격이 너무 크면 400을 준다 (865개는 되고 1440개는 안 됐다).
+ * - release가 없는 빌드는 SDK가 세션을 보내지 않는다. 사내 배포도 release를 넣어야 "전체"에 들어간다.
+ * - 처리한 오류가 errored로 반영되기까지 1~2분 걸렸다.
+ * 확인하지 못한 것: 토큰(Bearer) 인증. 로그인한 브라우저의 쿠키로 조회했다.
  */
+const INTERVALS: [string, number][] = [
+  ['1m', 60_000],
+  ['5m', 5 * 60_000],
+  ['15m', 15 * 60_000],
+  ['1h', 3_600_000],
+  ['1d', 86_400_000],
+]
+/** 한 번에 받는 칸 수의 상한. Sentry의 한도보다 넉넉히 작게 잡는다 */
+const MAX_BUCKETS = 700
+
+export function sentryInterval(rangeMs: number): string {
+  for (const [name, ms] of INTERVALS) if (rangeMs / ms <= MAX_BUCKETS) return name
+  return '1d'
+}
+
 export class SentryMetricProvider implements MetricProvider {
   constructor(
     private readonly opts: SentryOptions,
@@ -44,7 +66,7 @@ export class SentryMetricProvider implements MetricProvider {
       groupBy: 'session.status',
       ...(input.release !== undefined ? { query: `release:"${input.release}"` } : {}),
       project: await this.projectId(),
-      interval: '1d',
+      interval: sentryInterval(input.until.getTime() - input.since.getTime()),
     })) as { groups?: { by?: Record<string, string>; totals?: Record<string, number> }[] }
     if (!Array.isArray(sessions.groups)) throw new Error('Sentry 세션 응답의 형식이 예상과 다르다 (groups가 없다)')
 

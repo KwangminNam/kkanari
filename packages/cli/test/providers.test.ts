@@ -143,6 +143,22 @@ describe('Sentry 공급자', () => {
     expect(sessions.searchParams.has('query')).toBe(false)
     expect(sessions.searchParams.get('environment')).toBe('production')
   })
+  it('P-33 조회 간격은 구간이 작을수록 잘게 잡는다. 1d로 물으면 Sentry가 구간을 하루 단위로 넓힌다 (실제 Sentry에서 확인)', async () => {
+    const until = new Date('2026-12-23T11:50:30Z')
+    const interval = async (ms: number) => {
+      const { p, urls } = fake()
+      await p.getStats({ release: 'r', since: new Date(until.getTime() - ms), until })
+      return urls.find((u) => u.pathname.endsWith('/sessions/'))!.searchParams.get('interval')
+    }
+    const m = 60_000
+    const h = 60 * m
+    expect(await interval(10 * m)).toBe('1m')
+    expect(await interval(11 * h)).toBe('1m')
+    expect(await interval(48 * h)).toBe('5m')
+    expect(await interval(5 * 24 * h)).toBe('15m')
+    expect(await interval(20 * 24 * h)).toBe('1h')
+    expect(await interval(60 * 24 * h)).toBe('1d')
+  })
   it('P-32 세션이 없으면 0, 응답 모양이 다르거나 프로젝트를 못 찾으면 던진다', async () => {
     expect(await fake({ sessions: { groups: [] } }).p.getStats(canary)).toEqual({ samples: 0, errored: 0 })
     await expect(fake({ sessions: {} }).p.getStats(canary)).rejects.toThrow('형식')
