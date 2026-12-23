@@ -143,6 +143,8 @@ kkanari rollback
 
 `doctor`는 배포 설정, 함수 코드, 버킷 정책을 읽으므로 위 정책보다 넓은 읽기 권한이 필요하다. 사람이 자기 자격으로 돌리는 것을 전제로 한다.
 
+빌드 명령(`build.command`)에는 AWS 자격 증명 환경변수를 넘기지 않는다. 빌드는 npm 패키지의 코드를 돌리기 때문이다. 빌드가 AWS를 직접 불러야 하면 `build.passAwsCredentials: true`로 켠다.
+
 ## 떼기
 
 1. 나가고 있는 카나리를 끈다: `kkanari rollback`

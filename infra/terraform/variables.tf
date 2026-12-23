@@ -15,13 +15,13 @@ variable "bucket_name" {
 }
 
 variable "prefix" {
-  description = "버킷 안의 도구 폴더 이름. 카나리 릴리스가 <prefix>/<id>/에 올라간다. 앞뒤 슬래시 없이. kkanari.config.ts의 provider.prefix와 같아야 한다."
+  description = "버킷 안의 도구 폴더 이름. 카나리 릴리스가 <prefix>/<id>/에 올라간다. 슬래시 없는 한 칸짜리 이름. kkanari.config.ts의 provider.prefix와 같아야 한다."
   type        = string
   default     = "_kk"
 
   validation {
-    condition     = can(regex("^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$", var.prefix))
-    error_message = "prefix는 앞뒤 슬래시 없이 영문·숫자·-·_ 구간으로 적는다."
+    condition     = can(regex("^[A-Za-z0-9_-]+$", var.prefix))
+    error_message = "prefix는 영문·숫자·-·_만 쓴 한 칸짜리 이름이어야 한다. 슬래시는 쓸 수 없다(엣지 함수가 내부 파일을 막지 못한다)."
   }
 }
 

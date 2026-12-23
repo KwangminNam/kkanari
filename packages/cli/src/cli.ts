@@ -159,6 +159,9 @@ export async function runCli(argv: string[], rawIo: CliIo, deps: CliDeps = {}): 
     return `kkanari ${kept.map((a, i) => (i === at ? actual : a)).join(' ')}`
   }
 
+  // 빈 인자는 "ID 없음"이 아니다. CI에서 변수가 비었을 때 `rollback ""`이 지금 나가는 카나리를 끄면 안 된다
+  if (positionals.some((p) => p.trim() === '')) return fail(2, '빈 인자가 있다(""). ID나 값이 들어갈 자리의 변수가 비어 있는지 본다. 아무것도 바꾸지 않았다')
+
   if (RENAMED[command]) return fail(2, `'${command}' 명령은 없어졌다. ${RENAMED[command]}`)
   if (NOT_YET.includes(command)) return fail(2, `'${command}' 명령은 새 구조로 아직 옮기지 않았다. \`kkanari --help\`로 지금 되는 명령을 본다`)
 
@@ -179,9 +182,10 @@ export async function runCli(argv: string[], rawIo: CliIo, deps: CliDeps = {}): 
     return Object.assign(await createAwsContext(config, { log, dryRun, configPath }), configFlag ? { configFlag } : {})
   }
   const number = (value: unknown, name: string): number | null => {
-    const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN
+    // 십진수 모양만 받는다. Number('0x10')은 16이라서 그대로 두면 `set 0x10`이 16%가 된다
+    const n = typeof value === 'string' && /^\d+(\.\d+)?$/.test(value.trim()) ? Number(value) : NaN
     if (Number.isFinite(n)) return n
-    fail(2, `${name}에는 숫자가 필요하다`)
+    fail(2, `${name}에는 숫자가 필요하다 (예: 5, 12.5). 아무것도 바꾸지 않았다`)
     return null
   }
 

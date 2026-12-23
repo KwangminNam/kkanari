@@ -130,9 +130,22 @@ export async function publicProblem(ctx: Pick<Ctx, 'config' | 'fetch'>, release:
   return null
 }
 
-function runBuild(command: string, cwd: string, env: Record<string, string>): Promise<number> {
+/** AWS 자격 증명을 담거나 그것을 얻는 데 쓰는 환경변수. 빌드 명령에는 넘기지 않는다 */
+const AWS_SECRET_ENV = /^(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_SECURITY_TOKEN|AWS_WEB_IDENTITY_TOKEN_FILE|AWS_ROLE_ARN|AWS_CONTAINER_CREDENTIALS_(RELATIVE|FULL)_URI|AWS_CONTAINER_AUTHORIZATION_TOKEN(_FILE)?|ACTIONS_ID_TOKEN_REQUEST_(TOKEN|URL))$/
+
+/**
+ * 빌드에 넘길 환경변수. 빌드는 npm 패키지의 코드를 돌린다. 배포 권한을 그 코드가 읽을 수 있으면 안 된다.
+ * 프로필 파일(~/.aws)까지 막지는 못한다. CI에서는 환경변수로 받은 자격 증명이 대상이다
+ */
+export function buildEnv(base: Record<string, string | undefined>, extra: Record<string, string>, passAwsCredentials: boolean): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {}
+  for (const [name, value] of Object.entries(base)) if (passAwsCredentials || !AWS_SECRET_ENV.test(name)) env[name] = value
+  return { ...env, ...extra }
+}
+
+function runBuild(command: string, cwd: string, env: Record<string, string | undefined>): Promise<number> {
   return new Promise((done, reject) => {
-    const child = spawn(command, { cwd, shell: true, stdio: 'inherit', env: { ...process.env, ...env } })
+    const child = spawn(command, { cwd, shell: true, stdio: 'inherit', env })
     child.on('error', reject)
     child.on('close', (code) => done(code ?? 1))
   })
@@ -233,7 +246,7 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
     const base = `/${prefix}/${release}/`
     if (!args.skipBuild) {
       ctx.log.info(`빌드: ${config.build.command}  (KKANARI_BASE=${base})`)
-      const code = await runBuild(config.build.command, args.cwd, { KKANARI_BASE: base, KKANARI_RELEASE: release })
+      const code = await runBuild(config.build.command, args.cwd, buildEnv(process.env, { KKANARI_BASE: base, KKANARI_RELEASE: release }, config.build.passAwsCredentials))
       if (code !== 0) return { ok: false, exitCode: 1, message: `빌드가 실패했다 (종료 코드 ${code}). 아무것도 올리지 않았다` }
     }
     const outDir = resolve(args.cwd, config.build.outDir)

@@ -64,6 +64,11 @@ export interface BuildConfig {
   releaseId?: () => string | Promise<string>
   /** 업로드에서 뺄 파일 glob. 예: ['**\/*.map'] */
   exclude?: string[]
+  /**
+   * 빌드 명령에 AWS 자격 증명 환경변수를 넘길지. 기본값 false.
+   * 넘기면 빌드에 쓰는 npm 패키지도 배포 권한을 읽을 수 있다. 빌드가 AWS를 직접 불러야 할 때만 켠다
+   */
+  passAwsCredentials?: boolean
 }
 
 export interface RoutingConfig {
@@ -227,7 +232,7 @@ export function defineConfig(config: CanaryConfig): CanaryConfig {
 export interface ResolvedConfig {
   app: string
   provider: Required<Omit<AwsProvider, 'distributionId' | 'siteUrl'>> & { distributionId: string | null; siteUrl: string | null }
-  build: { command: string; outDir: string; releaseId: (() => string | Promise<string>) | null; exclude: string[] }
+  build: { command: string; outDir: string; releaseId: (() => string | Promise<string>) | null; exclude: string[]; passAwsCredentials: boolean }
   routing: {
     pagePatterns: string[]
     alwaysStable: string[]
@@ -282,7 +287,8 @@ export function isValidWeight(n: unknown): n is number {
   return typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 100 && Math.abs(n * 100 - Math.round(n * 100)) < 1e-9
 }
 
-const PREFIX_RE = /^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*$/
+// 한 칸짜리 이름만 받는다. `/`가 있으면 엣지 함수가 첫 칸만 비교해 내부 파일(_canary/…)을 막지 못한다
+const PREFIX_RE = /^[A-Za-z0-9_-]+$/
 const COOKIE_RE = /^[A-Za-z0-9_-]{1,32}$/
 const PLAN_NAME_RE = /^[a-z0-9][a-z0-9-]{0,23}$/
 /** `--plan`을 주지 않은 카나리의 일정 이름. 설정의 `rollout.steps`를 가리킨다 */
@@ -343,7 +349,7 @@ export function validateConfig(raw: unknown, opts: { skipEdgeSize?: boolean } = 
   known(p, 'provider', ['type', 'region', 'bucket', 'kvsArn', 'distributionId', 'prefix', 'key', 'siteUrl', 'publicStatus'])
   if (isObj(raw.provider) && p.type !== 'aws') err('provider.type', "'aws'만 지원한다")
   const prefix = p.prefix === undefined ? '_kk' : str(p.prefix, 'provider.prefix')
-  if (prefix && !PREFIX_RE.test(prefix)) err('provider.prefix', '앞뒤 슬래시 없이 영문·숫자·-·_ 구간으로 적는다')
+  if (prefix && !PREFIX_RE.test(prefix)) err('provider.prefix', "영문·숫자·-·_만 쓴 한 칸짜리 이름이어야 한다. '/'는 쓸 수 없다 (예: '_kk', '_kk-admin')")
   const kvsArn = str(p.kvsArn, 'provider.kvsArn')
   if (kvsArn && !/^arn:aws[a-z-]*:cloudfront::\d{12}:key-value-store\/.+/.test(kvsArn)) {
     err('provider.kvsArn', 'CloudFront KeyValueStore ARN이 아니다')
@@ -371,13 +377,14 @@ export function validateConfig(raw: unknown, opts: { skipEdgeSize?: boolean } = 
 
   // build
   const b = isObj(raw.build) ? raw.build : (err('build', '필수 항목이다'), {})
-  known(b, 'build', ['command', 'outDir', 'releaseId', 'exclude'])
+  known(b, 'build', ['command', 'outDir', 'releaseId', 'exclude', 'passAwsCredentials'])
   if (b.releaseId !== undefined && typeof b.releaseId !== 'function') err('build.releaseId', '함수여야 한다')
   const build: ResolvedConfig['build'] = {
     command: str(b.command, 'build.command'),
     outDir: str(b.outDir, 'build.outDir'),
     releaseId: typeof b.releaseId === 'function' ? (b.releaseId as () => string) : null,
     exclude: strList(b.exclude, 'build.exclude', []),
+    passAwsCredentials: b.passAwsCredentials === true,
   }
 
   // routing
