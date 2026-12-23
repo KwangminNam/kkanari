@@ -112,6 +112,7 @@ provider: { type: 'sentry', org: 'acme', project: 'shop-web', environment: 'prod
 앱에서 `Sentry.init({ release })`로 릴리스 ID를 넘긴다.
 
 - **사내 배포도 `release`를 넣어야 한다.** Sentry SDK는 `release`가 없으면 세션을 보내지 않는다. 사내 배포가 빠지면 "전체"가 카나리뿐이라 비교할 대상이 없다.
+  `@kkanari/runtime`의 `release`를 그대로 넣으면 따로 할 일이 없다. 사내 빌드에서는 이 값이 `'local'`이라 세션이 나간다. 로컬 개발과 섞이지 않게 `environment`를 꼭 준다.
 - 처리한 오류(`captureException`)가 세션에 반영되기까지 1~2분 걸린다.
 - 조회 구간은 1분 단위로 맞춰진다(구간이 11시간을 넘으면 5분, 15분, 1시간 단위로 커진다).
 
