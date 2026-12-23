@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { emptyChannel } from '../src/core/actions.js'
 import { nextCommands } from '../src/format.js'
-import { A, B, HOUR, MIN, T0_SEC, cli, live, makeCtx, makeDist, runOf } from './helpers.js'
+import { A, B, HOUR, MIN, T0_SEC, cli, live, makeCtx, makeDist, runOf, justChanged } from './helpers.js'
 
 const VISITORS = /^방문자: /
 
@@ -12,22 +12,22 @@ describe('한 바퀴 (알파의 목표)', () => {
     const start = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
     expect(start.code).toBe(0)
     expect(start.out).toContain(`릴리스 ${A}  올림 4 / 건너뜀 0`)
-    expect(start.last).toBe(`방문자: 5%가 카나리 ${A}, 나머지는 사내 배포를 본다 (앱 shop)`)
+    expect(start.last).toBe(justChanged(`방문자: 5%가 카나리 ${A}, 나머지는 사내 배포를 본다 (앱 shop)`))
     expect(ctx.store.channel).toMatchObject({ canary: A, weight: 5, app: 'shop' })
     expect(ctx.storage.owner).toBe('shop')
     expect(ctx.storage.metas.get(A)).toMatchObject({ app: 'shop', files: 4 })
     // 방문자가 받을 주소로 실제로 받아 봤다
     // 올린 JS와 CSS를 모두 사이트 주소로 받아 본다
     // 올린 JS·CSS를 받아 보고, 사내 배포에 없는 public 파일이 있는지 루트에서 한 번 보고, 시작한 뒤 엣지에 퍼졌는지 한 번 묻는다
-    expect([...ctx.fetched].sort()).toEqual(['https://shop.example.com/_kk/_canary/now', `https://shop.example.com/_kk/${A}/assets/main.css`, `https://shop.example.com/_kk/${A}/assets/main.js`, 'https://shop.example.com/favicon.ico'])
+    expect([...new Set(ctx.fetched)].sort()).toEqual(['https://shop.example.com/_kk/_canary/now', `https://shop.example.com/_kk/${A}/assets/main.css`, `https://shop.example.com/_kk/${A}/assets/main.js`, 'https://shop.example.com/favicon.ico'])
 
     const up = await cli(ctx, `set 30 ${A}`)
     expect(up.code).toBe(0)
-    expect(up.last).toBe(`방문자: 30%가 카나리 ${A}, 나머지는 사내 배포를 본다 (앱 shop)`)
+    expect(up.last).toBe(justChanged(`방문자: 30%가 카나리 ${A}, 나머지는 사내 배포를 본다 (앱 shop)`))
 
     const back = await cli(ctx, ['rollback', '--reason', '결제 오류'])
     expect(back.code).toBe(0)
-    expect(back.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+    expect(back.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
     expect(ctx.store.channel).toMatchObject({ canary: null, weight: 0 })
     expect(ctx.store.run).toEqual({ kind: 'empty', rev: 4 })
 
@@ -51,7 +51,7 @@ describe('한 바퀴 (알파의 목표)', () => {
     ctx.storage.deployRoot()
     const done = await cli(ctx, `finish ${A} --yes`)
     expect(done.code).toBe(0)
-    expect(done.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+    expect(done.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
     expect(ctx.storage.history.at(-1)).toMatchObject({ action: 'finish', release: A })
   })
   it('L-03 finish는 사람에게 묻는다. 터미널이 아니면 --yes가 있어야 한다', async () => {
@@ -224,7 +224,7 @@ describe('고장 나도 롤백은 된다 (온콜)', () => {
     expect(ctx.store.channel!.canary).toBeNull()
     expect(r.out).toContain('이력을 남기지 못했다')
     expect(r.out).toContain('방문자에게는 반영됐다')
-    expect(r.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+    expect(r.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
     // CI에서는 기록 실패를 종료 코드로 알린다. 그래도 롤백은 됐다
     const ctx2 = makeCtx({ channel: live(A, 50) })
     ctx2.storage.down = new Error('AccessDenied')
@@ -557,7 +557,7 @@ describe('마지막 줄과 --json', () => {
     expect(bad.code).toBe(3)
     expect(JSON.parse(bad.out)).toMatchObject({ ok: false, exitCode: 3, visitors: expect.stringMatching(VISITORS) })
     const done = JSON.parse((await cli(ctx, 'rollback --json')).out)
-    expect(done).toMatchObject({ ok: true, canary: null, visitors: '방문자: 모두 사내 배포를 본다 (앱 shop)' })
+    expect(done).toMatchObject({ ok: true, canary: null, visitors: justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)') })
   })
   it('J-03 status는 값을 읽을 수 없으면 그렇게 말한다', async () => {
     const ctx = makeCtx()

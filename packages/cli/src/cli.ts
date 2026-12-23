@@ -256,8 +256,9 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
       const message = retry ? `${r.message}\n${command === 'rollback' ? '이 카나리를 끄려면' : '이 카나리에 하려면'}: ${retry}` : r.message
       return fail(r.exitCode, message, visitors, { ...(r.status ?? {}), ...(retry ? { retry } : {}) })
     }
-    const s = r.data.status
     const would = (r.data as { would?: Status }).would
+    // 방금 바꿨으면 마지막 줄에 퍼지는 중이라고 적는다. 엣지 서버마다 도착하는 때가 달라, 물어봐서는 놓칠 때가 있다
+    const s: Status = changed(r.data) && !would && !r.data.status.unverified ? { ...r.data.status, justChanged: true } : r.data.status
     // 카나리가 없다고 말할 수 없으면 성공이 아니다. 스크립트가 0으로 읽고 넘어가지 않게 한다
     const code = s.unverified ? 1 : r.recordFailed && ci ? 6 : 0
     if (json) {
@@ -280,7 +281,6 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
     for (const note of r.notes) lines.push(`참고: ${note}`)
     if (would) lines.push(`실행하면: ${visitorsLine(would)}`)
     if (r.recordFailed) lines.push(`경고: ${r.recordFailed}. 방문자에게는 반영됐다`)
-    if (changed(r.data)) lines.push('참고: 엣지 전체에 퍼지는 데 1~2분 걸린다')
     lines.push(formatStatus(s, Math.floor(ctx.clock.now().getTime() / 1000)))
     io.stdout(lines.join('\n') + '\n')
     return code

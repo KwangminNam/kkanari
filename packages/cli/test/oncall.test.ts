@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ConflictError } from '../src/ports/index.js'
-import { A, B, cli, live, makeCtx, type TestCtx } from './helpers.js'
+import { A, B, cli, live, makeCtx, type TestCtx, justChanged } from './helpers.js'
 
 /** 급할 때: 마지막 줄은 지금 방문자가 실제로 보는 것이어야 한다 (알파 심사 A2~A4) */
 
@@ -125,7 +125,7 @@ describe('A3 엣지가 다른 말을 하면 "모두 사내 배포를 본다"고 
     ctx.site.down = new Error('ECONNREFUSED')
     const r = await cli(ctx, 'rollback')
     expect(r.code).toBe(0)
-    expect(r.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+    expect(r.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
   })
 })
 
@@ -145,7 +145,7 @@ describe('A4 쓰기는 됐는데 응답을 받지 못했을 때', () => {
     loseWriteResponse(ctx, how)
     const r = await cli(ctx, `rollback ${A}`)
     expect(r.code).toBe(0)
-    expect(r.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+    expect(r.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
     expect(r.out).not.toContain('바꾸지 않았다')
     expect(ctx.storage.history.map((h) => h.action)).toEqual(['rollback'])
   })
@@ -156,14 +156,14 @@ describe('A4 쓰기는 됐는데 응답을 받지 못했을 때', () => {
     ctx.store.beforeWrite = async () => void (await cli(other, `rollback ${A}`))
     const r = await cli(ctx, `rollback ${A}`)
     expect(r.code).toBe(0)
-    expect(r.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+    expect(r.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
   })
   it.each(['conflict', 'timeout'] as const)('O-22 set (%s): 내 쓰기가 들어간 것을 확인하면 성공이다', async (how) => {
     const ctx = makeCtx({ channel: live(A, 5) })
     loseWriteResponse(ctx, how)
     const r = await cli(ctx, `set 30 ${A}`)
     expect(r.code).toBe(0)
-    expect(r.last).toBe(`방문자: 30%가 카나리 ${A}, 나머지는 사내 배포를 본다 (앱 shop)`)
+    expect(r.last).toBe(justChanged(`방문자: 30%가 카나리 ${A}, 나머지는 사내 배포를 본다 (앱 shop)`))
   })
   it('O-23 쓰기가 실패했고 다시 읽어도 내 쓰기가 아니면: 확인하지 못했다, 1', async () => {
     const ctx = makeCtx({ channel: live(A, 5) })

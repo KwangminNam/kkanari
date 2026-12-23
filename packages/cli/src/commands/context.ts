@@ -81,4 +81,6 @@ export interface Status {
   unverified: string | null
   /** 방금 바꾼 것이 엣지에 아직 퍼지지 않았다. 엣지가 지금 내보내는 것(카나리가 없으면 canary는 null) */
   spreading: { canary: string | null; weight: number } | null
+  /** 이 명령이 방금 바꿨다. 엣지가 뒤처진 것을 보지 못했어도 퍼지는 데 1~2분은 걸린다 */
+  justChanged?: boolean
 }

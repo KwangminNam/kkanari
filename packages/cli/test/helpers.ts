@@ -193,3 +193,8 @@ export async function cli(ctx: TestCtx, line: string | string[], io: Partial<Cli
   const lines = (out.trim() || err.trim()).split('\n')
   return { code, out, err, last: lines[lines.length - 1] ?? '' }
 }
+
+/** 방금 바꾼 명령의 마지막 줄. 평소 문구에 "퍼지는 데 1~2분"이 붙고, "본다"가 "보게 된다"가 된다 */
+export function justChanged(line: string): string {
+  return line.replace('모두 사내 배포를 본다', '모두 사내 배포를 보게 된다').replace(/ \(앱 ([^)]+)\)$/, '. 엣지 전체에 퍼지는 데 1~2분 걸린다 (앱 $1)')
+}

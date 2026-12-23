@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { tick } from '../src/commands/tick.js'
-import { A, B, HOUR, MIN, cli, makeCtx, makeDist, type TestCtx } from './helpers.js'
+import { A, B, HOUR, MIN, cli, makeCtx, makeDist, type TestCtx, justChanged } from './helpers.js'
 
 const SITE = 'https://shop.example.com'
 const SEGMENTS = {
@@ -44,7 +44,7 @@ describe('segment: 대상을 켜고 끈다', () => {
     expect(await sees(ctx, QA)).toBe('root')
     const r = await cli(ctx, `segment on qa ${A}`)
     expect(r.code).toBe(0)
-    expect(r.last).toBe(`방문자: 0% + 대상 qa가 카나리 ${A}, 나머지는 사내 배포를 본다 (앱 shop)`)
+    expect(r.last).toBe(justChanged(`방문자: 0% + 대상 qa가 카나리 ${A}, 나머지는 사내 배포를 본다 (앱 shop)`))
     expect(await sees(ctx, QA)).toBe(A)
     expect(await sees(ctx)).toBe('root')
     expect(ctx.storage.history.at(-1)).toMatchObject({ action: 'segment', release: A, reason: 'qa 켬' })
@@ -131,7 +131,7 @@ describe('segment: 대상을 켜고 끈다', () => {
     await start(ctx, A)
     await cli(ctx, 'segment on qa')
     const r = await cli(ctx, 'rollback')
-    expect(r.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+    expect(r.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
     expect(await sees(ctx, QA)).toBe('root')
   })
   it('S-10 사용법이 틀리면 2로 끝난다', async () => {
@@ -148,7 +148,7 @@ describe('fix: 대상을 릴리스에 고정한다', () => {
     await upload(ctx, B)
     const r = await cli(ctx, `fix qa ${B}`)
     expect(r.code).toBe(0)
-    expect(r.last).toBe(`방문자: 모두 사내 배포를 본다. 예외: 고정된 대상 qa → ${B} (앱 shop)`)
+    expect(r.last).toBe(justChanged(`방문자: 모두 사내 배포를 본다. 예외: 고정된 대상 qa → ${B} (앱 shop)`))
     expect(r.out).toContain('kkanari unfix qa')
     expect(await sees(ctx, QA)).toBe(B)
     expect(await sees(ctx)).toBe('root')
@@ -187,7 +187,7 @@ describe('fix: 대상을 릴리스에 고정한다', () => {
     await cli(ctx, `fix qa ${B}`)
     await start(ctx, A, '--weight 10')
     const r = await cli(ctx, 'rollback')
-    expect(r.last).toBe(`방문자: 모두 사내 배포를 본다. 예외: 고정된 대상 qa → ${B} (앱 shop)`)
+    expect(r.last).toBe(justChanged(`방문자: 모두 사내 배포를 본다. 예외: 고정된 대상 qa → ${B} (앱 shop)`))
     expect(await sees(ctx, QA)).toBe(B)
   })
   it('F-05 같은 릴리스의 카나리를 롤백하면 고정도 풀린다 (문제의 릴리스를 계속 보지 않게)', async () => {
@@ -196,7 +196,7 @@ describe('fix: 대상을 릴리스에 고정한다', () => {
     expect((await cli(ctx, `fix qa ${A}`)).code).toBe(0)
     const r = await cli(ctx, 'rollback')
     expect(r.out).toContain('대상 고정을 풀었다: qa')
-    expect(r.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+    expect(r.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
     expect(await sees(ctx, QA)).toBe('root')
   })
   it('F-06 유효 시간이 지나도 고정은 남는다', async () => {
@@ -214,7 +214,7 @@ describe('fix: 대상을 릴리스에 고정한다', () => {
     await cli(ctx, `fix qa ${B}`)
     const r = await cli(ctx, 'unfix qa')
     expect(r.code).toBe(0)
-    expect(r.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+    expect(r.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
     expect(await sees(ctx, QA)).toBe('root')
     const rev = ctx.store.channel!.rev
     const again = await cli(ctx, 'unfix qa')
@@ -246,7 +246,7 @@ describe('preview: 링크를 연 사람만 본다', () => {
     expect(r.code).toBe(0)
     expect(r.out).toContain(`미리 보기 링크: ${SITE}/?__canary=${A}`)
     expect(r.out).toContain(`${SITE}/?__canary=stable`)
-    expect(r.last).toBe(`방문자: 모두 사내 배포를 본다. 예외: 미리 보기 링크 ${A} (앱 shop)`)
+    expect(r.last).toBe(justChanged(`방문자: 모두 사내 배포를 본다. 예외: 미리 보기 링크 ${A} (앱 shop)`))
     expect(ctx.store.channel).toMatchObject({ canary: null, weight: 0, previews: [A] })
     expect(ctx.store.run.kind).toBe('empty')
     const pinned = await open(ctx, A)
@@ -279,7 +279,7 @@ describe('preview: 링크를 연 사람만 본다', () => {
     const pinned = await open(ctx, A)
     const r = await cli(ctx, ['preview', 'rm', A, '--reason', '확인 끝'])
     expect(r.code).toBe(0)
-    expect(r.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+    expect(r.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
     const res = await ctx.site.fetch(`${SITE}/`, pinned)
     expect(res.status).toBe(302)
     expect(res.headers['set-cookie']).toContain('missing')
@@ -300,7 +300,7 @@ describe('preview: 링크를 연 사람만 본다', () => {
     expect((await cli(ctx, `preview add ${A}`)).code).toBe(0)
     const r = await cli(ctx, 'rollback')
     expect(r.out).toContain('미리 보기 링크도 껐다')
-    expect(r.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+    expect(r.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
     expect(ctx.store.channel!.previews).toEqual([])
   })
   it('V-07 미리 보기는 10개까지다. 넘으면 지금 있는 것과 지우는 명령을 알려 준다', async () => {

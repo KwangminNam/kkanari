@@ -39,6 +39,41 @@ export function buildStatus(ctx: Pick<Ctx, 'config' | 'clock'>, view: Pick<KvsVi
 }
 
 const EDGE_CHECK_MS = 2_000
+/** 엣지에 묻는 횟수. 바꾼 값은 엣지 서버마다 다른 때에 도착한다. 한 번만 물으면 이미 받은 서버가 답해 "다 퍼졌다"고 잘못 볼 수 있다 (실제 AWS에서 그랬다) */
+const EDGE_SAMPLES = 3
+
+interface EdgeNow {
+  c?: unknown
+  w?: unknown
+  e?: unknown
+  h: string
+  r?: unknown
+}
+
+/** 사이트의 상태 주소를 여러 번 동시에 받아, 읽힌 답을 모두 돌려준다. 하나도 못 읽으면 빈 배열 */
+async function askEdge(ctx: Pick<Ctx, 'config' | 'fetch'>): Promise<EdgeNow[]> {
+  const { siteUrl, publicStatus, prefix } = ctx.config.provider
+  if (!siteUrl || !publicStatus) return []
+  const one = async (): Promise<EdgeNow | null> => {
+    try {
+      const res = await Promise.race([
+        ctx.fetch(`${siteUrl}/${prefix}/_canary/now`),
+        new Promise<null>((done) => {
+          const t = setTimeout(() => done(null), EDGE_CHECK_MS)
+          if (typeof t === 'object' && 'unref' in t) t.unref()
+        }),
+      ])
+      if (!res || res.status !== 200) return null
+      const body = JSON.parse(res.body.toString('utf8')) as EdgeNow | null
+      return body && typeof body === 'object' && typeof body.h === 'string' ? body : null
+    } catch {
+      return null
+    }
+  }
+  const all = await Promise.all(Array.from({ length: EDGE_SAMPLES }, one))
+  return all.filter((b): b is EdgeNow => b !== null)
+}
+const revOf = (b: EdgeNow): number => (typeof b.r === 'number' ? b.r : -1)
 
 /**
  * "카나리가 없다"고 말하기 전에 사이트의 엣지에 묻는다 (R2).
@@ -49,23 +84,11 @@ const EDGE_CHECK_MS = 2_000
  */
 export async function crossCheck(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, status: Status, rev: number | null): Promise<Status> {
   if (status.kvs !== 'ok') return status
-  const { siteUrl, publicStatus, prefix } = ctx.config.provider
-  if (!siteUrl || !publicStatus) return status
-  let body: { c?: unknown; w?: unknown; e?: unknown; h?: unknown; r?: unknown } | null
-  try {
-    const res = await Promise.race([
-      ctx.fetch(`${siteUrl}/${prefix}/_canary/now`),
-      new Promise<null>((done) => {
-        const t = setTimeout(() => done(null), EDGE_CHECK_MS)
-        if (typeof t === 'object' && 'unref' in t) t.unref()
-      }),
-    ])
-    if (!res || res.status !== 200) return status
-    body = JSON.parse(res.body.toString('utf8')) as typeof body
-  } catch {
-    return status
-  }
-  if (!body || typeof body !== 'object' || typeof body.h !== 'string') return status
+  const { siteUrl } = ctx.config.provider
+  const answers = await askEdge(ctx)
+  if (!answers.length) return status
+  // 가장 뒤처진 답으로 판단한다. 한 서버라도 옛 값을 내보내고 있으면 그것을 보는 방문자가 있다
+  const body = answers.reduce((a, b) => (revOf(b) < revOf(a) ? b : a))
   // 엣지는 만료된 카나리도 c에 그대로 적는다. 만료됐으면 내보내는 것이 아니다
   const expired = typeof body.e === 'number' && body.e * 1000 <= ctx.clock.now().getTime()
   const serving = typeof body.c === 'string' && body.c && !expired ? body.c : null
@@ -96,23 +119,10 @@ export async function crossCheck(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, s
  * 옵션 오타나 틀린 설정으로 끝나도 새벽의 온콜은 마지막 줄만 읽는다. 물을 수 없으면 null.
  */
 export async function edgeLine(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>): Promise<string | null> {
-  const { siteUrl, publicStatus, prefix } = ctx.config.provider
-  if (!siteUrl || !publicStatus) return null
-  let body: { c?: unknown; w?: unknown; e?: unknown; h?: unknown } | null
-  try {
-    const res = await Promise.race([
-      ctx.fetch(`${siteUrl}/${prefix}/_canary/now`),
-      new Promise<null>((done) => {
-        const t = setTimeout(() => done(null), EDGE_CHECK_MS)
-        if (typeof t === 'object' && 'unref' in t) t.unref()
-      }),
-    ])
-    if (!res || res.status !== 200) return null
-    body = JSON.parse(res.body.toString('utf8')) as typeof body
-  } catch {
-    return null
-  }
-  if (!body || typeof body !== 'object' || typeof body.h !== 'string') return null
+  const answers = await askEdge(ctx)
+  if (!answers.length) return null
+  // 가장 새 값을 받은 서버의 답. 나머지 서버도 곧 이 값이 된다
+  const body = answers.reduce((a, b) => (revOf(b) > revOf(a) ? b : a))
   const expired = typeof body.e === 'number' && body.e * 1000 <= ctx.clock.now().getTime()
   const serving = typeof body.c === 'string' && body.c && !expired ? body.c : null
   const weight = serving && typeof body.w === 'number' ? body.w / 100 : 0
@@ -120,7 +130,8 @@ export async function edgeLine(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>): Pr
   if (body.h !== configId(ctx.config)) {
     return `방문자: 확인하지 못했다. 이 사이트의 엣지는 ${serving ? `카나리 ${serving}를 내보내고 있다` : '카나리가 없다고 한다'}. 그런데 그 함수는 이 설정(앱, kvsArn, key)으로 만든 것이 아니다. 이 명령으로 바뀐 것은 없다 (앱 ${app})`
   }
-  const tail = `이 명령으로 바뀐 것은 없다 (엣지에 물어본 값, 앱 ${app})`
+  // 엣지 서버마다 값이 도착하는 때가 다르다. 방금 누가 바꿨다면 이 답은 1~2분 동안 틀릴 수 있다
+  const tail = `이 명령으로 바뀐 것은 없다 (엣지에 물어본 값. 방금 바꾼 것이 있으면 1~2분 동안은 다를 수 있다, 앱 ${app})`
   if (!serving) return `방문자: 모두 사내 배포를 본다. ${tail}`
   if (weight >= 100) return `방문자: 아직 모두 카나리 ${serving}를 본다. ${tail}`
   return `방문자: 아직 ${weight}%가 카나리 ${serving}, 나머지는 사내 배포를 본다. ${tail}`
