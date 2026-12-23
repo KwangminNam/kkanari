@@ -162,3 +162,5 @@ output "distribution_domain_name" { value = aws_cloudfront_distribution.web.doma
 output "kvs_arn" { value = module.canary.kvs_arn }
 output "viewer_request_function_arn" { value = module.canary.viewer_request_function_arn }
 output "viewer_response_function_arn" { value = module.canary.viewer_response_function_arn }
+output "deploy_policy_json" { value = module.canary.deploy_policy_json }
+output "control_policy_json" { value = module.canary.control_policy_json }

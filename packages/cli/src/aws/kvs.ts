@@ -13,6 +13,20 @@ import { ConflictError, type ChannelStore, type KvsView } from '../ports/index.j
 function errorName(e: unknown): string {
   return (e as { name?: string })?.name ?? ''
 }
+/**
+ * KVS가 주는 "Authentication failed"는 권한 부족이 아닐 때가 많다.
+ * 실측: 정책이 허용해도, **전역 STS 주소(sts.amazonaws.com)에서 받은 임시 자격**이면 이 오류가 난다. 지역 주소에서 받으면 된다.
+ */
+export function explainKvsError(e: unknown): unknown {
+  if (e instanceof Error && /^Authentication failed\.?$/i.test(e.message.trim())) {
+    e.message =
+      'KVS가 이 자격을 받아 주지 않았다 (Authentication failed). 임시 자격(역할)이라면 지역 STS 주소에서 받아야 한다: ' +
+      'AWS_REGION을 정하거나 AWS_STS_REGIONAL_ENDPOINTS=regional을 준다. GitHub Actions의 configure-aws-credentials는 aws-region을 주면 된다. ' +
+      '그래도 같으면 역할의 정책에 cloudfront-keyvaluestore:DescribeKeyValueStore, GetKey, UpdateKeys가 이 KVS에 허용돼 있는지 본다'
+  }
+  return e
+}
+
 function httpStatus(e: unknown): number | undefined {
   return (e as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode
 }
@@ -70,7 +84,9 @@ export class KvsChannelStore implements ChannelStore {
 
   private counted() {
     this.calls++
-    return this.client
+    const client = this.client
+    // 오류에 원인을 붙여 다시 던진다. 이름과 상태 코드는 그대로 둔다(충돌 판단에 쓴다)
+    return { send: ((command: never) => (client.send(command) as Promise<unknown>).catch((e) => { throw explainKvsError(e) })) as typeof client.send }
   }
 
   async read(): Promise<KvsView> {

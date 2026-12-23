@@ -170,3 +170,19 @@
 | `rollback`, `unfix`, `preview rm` 뒤 | 헤더·User-Agent 요청 모두 사내 배포. 미리 보기 쿠키를 가진 요청은 302와 "지금 없다" 표시. 퍼지는 데 15초쯤 |
 
 KVS API는 모두 합쳐 30번쯤 불렀다(약 0.03달러).
+
+### 모듈이 만드는 정책만으로 배포하기 (2026-12-23, 실제 AWS)
+
+모듈의 `deploy_policy_json`과 `control_policy_json`을 그대로 붙인 임시 역할 두 개로 돌렸다. 역할은 시험 뒤 지웠다.
+
+| 역할 | 한 것 | 결과 |
+|---|---|---|
+| 배포용 | `canary --id perm-a --weight 1` (빌드, 업로드, 사이트 주소로 받아 보기, KVS, 이력) | 됨 |
+| 배포용 | 루트 `index.html` 덮어쓰기, 루트에 새 파일, 올린 릴리스 파일 덮어쓰기, 지우기 | 모두 거절 |
+| 조작용 | `status`, `set 2`, `history`, `rollback` | 됨 |
+| 조작용 | 릴리스 폴더에 새 파일, 루트에 쓰기 | 모두 거절 |
+
+**찾은 것: 전역 STS 주소(`sts.amazonaws.com`)에서 받은 임시 자격은 KVS가 받아 주지 않는다.** 정책이 허용해도 `Authentication failed`가 난다. 지역 주소(예: 서울)에서 받은 자격은 된다. CLI가 이 오류에 원인과 고치는 법을 붙여 말한다(`explainKvsError`). GitHub Actions의 `configure-aws-credentials`는 `aws-region`을 주면 지역 주소를 쓴다.
+
+하지 않은 것: GitHub OIDC로 맡는 역할(`github_oidc`)의 신뢰 정책, `doctor`와 `prune`에 필요한 권한.
+

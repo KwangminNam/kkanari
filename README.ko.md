@@ -69,7 +69,7 @@ kkanari doctor              # 설정·KVS·버킷·배포·사이트가 서로 �
 
 **이 브랜치에 아직 없는 것** (`packages/cli/legacy/`에서 옮기는 중): CLI에서 보내는 Slack·웹훅 알림, 미리 보기와 대상 지정, CloudFormation 빠른 시작, GitHub Actions. `main` 브랜치는 모든 배포를 kkanari로 하던 이전 구조다.
 
-로컬 테스트 494개가 통과한다.
+로컬 테스트 497개가 통과한다.
 
 ## 써 보기
 
@@ -185,6 +185,7 @@ kkanari의 요금은 거의 전부 **CloudFront KeyValueStore API 호출**이다
 **kkanari에는 서버도, 계정도, 중앙 서비스도 없다.** 내 컴퓨터나 CI에서 돌고, 내 AWS 계정하고만 통신하고, 내 S3 버킷의 도구 폴더와 KeyValueStore에만 쓴다. kkanari 쪽으로 가는 데이터는 없다.
 
 - **자격 증명을 받거나 저장하지 않는다.** AWS CLI와 같은 방식으로 읽는다.
+- **역할로 실행할 때는 지역 STS 주소에서 자격을 받는다.** 전역 주소(`sts.amazonaws.com`)에서 받은 임시 자격은 KeyValueStore가 `Authentication failed`로 거절한다(실측). `AWS_REGION`을 정하면 된다. GitHub Actions의 `configure-aws-credentials`는 `aws-region`을 주면 된다.
 - **사내 배포를 바꿀 수 없다.** 모듈이 만드는 IAM 정책은 도구 폴더 아래에 새 파일을 올리는 것만 허용한다. 삭제는 없고, 루트의 `index.html`은 읽기만 한다.
 - **내부 파일은 방문자에게 가지 않는다.** 이력과 소유자 파일은 엣지 함수와 버킷 정책이 둘 다 막는다. 카나리 HTML은 폴더 주소로 열 수 없다.
 - **방문자 쿠키에 IP가 들어가지 않는다.** 설치마다 다른 비밀값을 섞은 해시이고 `HttpOnly`다.

@@ -71,7 +71,7 @@ This branch has the smallest working loop of the new structure. Progress is trac
 
 **Not on this branch yet** (being ported from `packages/cli/legacy/`): Slack and webhook alerts from the CLI, previews and visitor segments, the CloudFormation quick start, GitHub Actions workflows. The `main` branch still has the previous structure, where every deploy went through kkanari.
 
-494 local tests pass.
+497 local tests pass.
 
 ## Try it
 
@@ -186,6 +186,7 @@ Separately, attaching the functions adds CloudFront Functions and KeyValueStore 
 
 **kkanari has no server, no account and no central service.** It runs on your machine or in your CI, talks only to your AWS account, and writes only under its own folder in your S3 bucket and to your KeyValueStore. No data is sent to kkanari.
 
+- **When running as a role, get credentials from a regional STS endpoint.** Temporary credentials from the global endpoint (`sts.amazonaws.com`) are rejected by KeyValueStore with `Authentication failed` (measured). Setting `AWS_REGION` is enough. In GitHub Actions, give `configure-aws-credentials` an `aws-region`.
 - **It never takes or stores credentials.** It reads them the way the AWS CLI does (the AWS SDK default chain).
 - **It cannot change your normal deploy.** The IAM policies from the module allow new objects only under the tool folder, no deletes, and read-only access to the root `index.html`.
 - **Internal files never reach visitors.** History and ownership files are blocked by the edge function and by the bucket policy. Canary HTML cannot be opened by its folder URL.
