@@ -60,6 +60,8 @@ export interface Status {
   /** 지금 단계에 들어온 시각(초) */
   stepAt: number | null
   plan: PlanStep[] | null
+  /** 일정 이름. 기본 일정이면 'default', 일정 없이 시작했으면 null */
+  planName: string | null
   /** 롤백 기준이 저장돼 있는지 */
   guarded: boolean
 }

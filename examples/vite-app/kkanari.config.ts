@@ -17,5 +17,15 @@ export default defineConfig({
       { weight: 25, pause: '1h' },
       { weight: 100, approval: true },
     ],
+    // 이름 붙인 일정. kkanari canary --plan fast 처럼 고른다. 주지 않으면 위의 steps를 따른다
+    plans: {
+      fast: [{ weight: 20, pause: '5m' }, { weight: 50 }],
+      slow: [
+        { weight: 1, pause: '1d' },
+        { weight: 5, pause: '1d' },
+        { weight: 25, pause: '1d' },
+        { weight: 50, approval: true },
+      ],
+    },
   },
 })

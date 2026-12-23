@@ -85,7 +85,13 @@ export interface StickyConfig {
 }
 
 export interface RolloutConfig {
-  steps: RolloutStep[]
+  /** 기본 일정. `--plan`을 주지 않으면 이것을 따른다 */
+  steps?: RolloutStep[]
+  /**
+   * 이름 붙인 일정. `kkanari canary --plan <이름>`으로 고른다.
+   * 이름은 영문 소문자·숫자·- 24자 이내이고 'default'는 쓸 수 없다(기본 일정을 가리킨다)
+   */
+  plans?: Record<string, RolloutStep[]>
   /** steps가 없을 때 카나리의 시작 비율. 기본값 5 */
   initialWeight?: number
   /**
@@ -228,7 +234,7 @@ export interface ResolvedConfig {
   }
   sticky: { cookie: string; maxAgeDays: number; stableUserAgents: string[] }
   segments: Record<string, SegmentRule>
-  rollout: { steps: ResolvedStep[]; initialWeight: number; /** 유효 시간(밀리초). 끄면 null */ leaseMs: number | null }
+  rollout: { steps: ResolvedStep[]; plans: Record<string, ResolvedStep[]>; initialWeight: number; /** 유효 시간(밀리초). 끄면 null */ leaseMs: number | null }
   guard: ResolvedGuard | null
   notify: NotifyConfig
   retention: { keep: number; minAgeDays: number }
@@ -278,6 +284,9 @@ export function isValidWeight(n: unknown): n is number {
 
 const PREFIX_RE = /^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*$/
 const COOKIE_RE = /^[A-Za-z0-9_-]{1,32}$/
+const PLAN_NAME_RE = /^[a-z0-9][a-z0-9-]{0,23}$/
+/** `--plan`을 주지 않은 카나리의 일정 이름. 설정의 `rollout.steps`를 가리킨다 */
+export const DEFAULT_PLAN = 'default'
 /**
  * 엣지 함수 실행량 한도 안에 들도록 정한 상한 (2026-12-22 CloudFront TestFunction 실측).
  * 모든 대상이 켜지고 어디에도 맞지 않는 방문자가 최악이다. 비싼 것은 IP 대역 해석이다:
@@ -471,11 +480,11 @@ export function validateConfig(raw: unknown, opts: { skipEdgeSize?: boolean } = 
   }
 
   // rollout
-  const rollout: ResolvedConfig['rollout'] = { steps: [], initialWeight: 5, leaseMs: 30 * 60_000 }
+  const rollout: ResolvedConfig['rollout'] = { steps: [], plans: {}, initialWeight: 5, leaseMs: 30 * 60_000 }
   if (raw.rollout !== undefined) {
     if (!isObj(raw.rollout)) err('rollout', '객체여야 한다')
     else {
-      known(raw.rollout, 'rollout', ['steps', 'initialWeight', 'lease'])
+      known(raw.rollout, 'rollout', ['steps', 'plans', 'initialWeight', 'lease'])
       const ro = raw.rollout
       if (ro.lease === false) rollout.leaseMs = null
       else if (ro.lease !== undefined) {
@@ -488,43 +497,59 @@ export function validateConfig(raw: unknown, opts: { skipEdgeSize?: boolean } = 
         if (isValidWeight(ro.initialWeight)) rollout.initialWeight = ro.initialWeight
         else err('rollout.initialWeight', '0~100 사이여야 한다 (소수 둘째 자리까지)')
       }
-      if (ro.steps !== undefined) {
-        if (!Array.isArray(ro.steps) || ro.steps.length === 0) err('rollout.steps', '단계가 하나 이상 있어야 한다')
-        else {
-          let prev = 0
-          const active: string[] = []
-          ro.steps.forEach((step: unknown, i: number) => {
-            const at = `rollout.steps[${i}]`
-            if (!isObj(step)) return err(at, '객체여야 한다')
-            known(step, at, ['weight', 'pause', 'approval', 'segments'])
-            const added = step.segments === undefined ? [] : strList(step.segments, `${at}.segments`, [])
-            added.forEach((name, j) => {
-              if (!(name in segments)) err(`${at}.segments[${j}]`, `segments에 정의되지 않은 대상이다: ${name}`)
-            })
-            const fresh = added.filter((n) => !active.includes(n))
-            if (added.length && !fresh.length) err(`${at}.segments`, '앞 단계에서 이미 켠 대상이다')
-            let weight = 0
-            if (step.weight === undefined && fresh.length) {
-              weight = prev
-            } else if (!isValidWeight(step.weight) || (step.weight <= 0 && !fresh.length)) {
-              err(`${at}.weight`, '0 초과 100 이하여야 한다 (소수 둘째 자리까지). segments를 켜는 단계는 생략할 수 있다')
-            } else {
-              weight = step.weight
-              if (fresh.length ? weight < prev : weight <= prev) {
-                err(`${at}.weight`, fresh.length ? `앞 단계(${prev})보다 작을 수 없다` : `앞 단계(${prev})보다 커야 한다`)
-              }
-              prev = weight
-            }
-            active.push(...fresh)
-            let pauseMs = 0
-            if (step.pause !== undefined) {
-              const ms = parseDuration(step.pause)
-              if (ms === null) err(`${at}.pause`, "'30m', '1h', '1d' 같은 형식이어야 한다")
-              else pauseMs = ms
-            }
-            if (step.approval !== undefined && typeof step.approval !== 'boolean') err(`${at}.approval`, '불리언이어야 한다')
-            rollout.steps.push({ weight, pauseMs, approval: step.approval === true, segments: [...active] })
+      // 기본 일정과 이름 붙인 일정에 같은 규칙을 쓴다
+      const resolveSteps = (list: unknown, path: string): ResolvedStep[] => {
+        const out: ResolvedStep[] = []
+        if (!Array.isArray(list) || list.length === 0) {
+          err(path, '단계가 하나 이상 있어야 한다')
+          return out
+        }
+        let prev = 0
+        const active: string[] = []
+        list.forEach((step: unknown, i: number) => {
+          const at = `${path}[${i}]`
+          if (!isObj(step)) return err(at, '객체여야 한다')
+          known(step, at, ['weight', 'pause', 'approval', 'segments'])
+          const added = step.segments === undefined ? [] : strList(step.segments, `${at}.segments`, [])
+          added.forEach((name, j) => {
+            if (!(name in segments)) err(`${at}.segments[${j}]`, `segments에 정의되지 않은 대상이다: ${name}`)
           })
+          const fresh = added.filter((n) => !active.includes(n))
+          if (added.length && !fresh.length) err(`${at}.segments`, '앞 단계에서 이미 켠 대상이다')
+          let weight = 0
+          if (step.weight === undefined && fresh.length) {
+            weight = prev
+          } else if (!isValidWeight(step.weight) || (step.weight <= 0 && !fresh.length)) {
+            err(`${at}.weight`, '0 초과 100 이하여야 한다 (소수 둘째 자리까지). segments를 켜는 단계는 생략할 수 있다')
+          } else {
+            weight = step.weight
+            if (fresh.length ? weight < prev : weight <= prev) {
+              err(`${at}.weight`, fresh.length ? `앞 단계(${prev})보다 작을 수 없다` : `앞 단계(${prev})보다 커야 한다`)
+            }
+            prev = weight
+          }
+          active.push(...fresh)
+          let pauseMs = 0
+          if (step.pause !== undefined) {
+            const ms = parseDuration(step.pause)
+            if (ms === null) err(`${at}.pause`, "'30m', '1h', '1d' 같은 형식이어야 한다")
+            else pauseMs = ms
+          }
+          if (step.approval !== undefined && typeof step.approval !== 'boolean') err(`${at}.approval`, '불리언이어야 한다')
+          out.push({ weight, pauseMs, approval: step.approval === true, segments: [...active] })
+        })
+        return out
+      }
+      if (ro.steps !== undefined) rollout.steps = resolveSteps(ro.steps, 'rollout.steps')
+      if (ro.plans !== undefined) {
+        if (!isObj(ro.plans)) err('rollout.plans', '{ 이름: [단계, …] } 모양이어야 한다')
+        else {
+          for (const name of Object.keys(ro.plans)) {
+            const at = `rollout.plans.${name}`
+            if (name === DEFAULT_PLAN) err(at, `'${DEFAULT_PLAN}'는 이름으로 쓸 수 없다. 기본 일정은 rollout.steps에 적는다`)
+            else if (!PLAN_NAME_RE.test(name)) err(at, '이름은 영문 소문자·숫자·- 24자 이내여야 한다 (첫 글자는 영문 소문자나 숫자)')
+            else rollout.plans[name] = resolveSteps(ro.plans[name], at)
+          }
         }
       }
     }

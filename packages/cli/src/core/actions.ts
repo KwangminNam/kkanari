@@ -1,13 +1,13 @@
 import { isReleaseId, serializeState, type ChannelState } from '@kkanari/edge'
 import type { HistoryEntry, KvsView, RootInfo } from '../ports/index.js'
-import { isValidWeight, type ResolvedConfig } from './config.js'
+import { DEFAULT_PLAN, isValidWeight, type ResolvedConfig } from './config.js'
 import type { GuardSpec } from './guard.js'
 import { serializeRun, type PlanStep, type RunRead, type RunState } from './run.js'
 
 /** 사람이 친 명령 */
 export type Action =
   /** 카나리를 시작한다. root는 지금 버킷 루트의 index.html (finish가 그 뒤 사내 배포가 있었는지 본다) */
-  | { type: 'canary'; release: string; weight?: number; replace?: boolean; root: RootInfo | null }
+  | { type: 'canary'; release: string; weight?: number; /** 이름 붙인 일정. 없으면 기본 일정 */ plan?: string; replace?: boolean; root: RootInfo | null }
   | { type: 'set'; weight: number }
   /** 승인이 필요한 다음 단계로 올린다. to는 올릴 비율(%). 대기 시간이 남았으면 to가 있어야 한다 */
   | { type: 'approve'; to?: number; reason?: string }
@@ -71,14 +71,38 @@ export function guardSpecOf(config: ResolvedConfig): GuardSpec | null {
   return g ? { rules: g.rules, minSamples: g.minSamples, windowMs: g.windowMs, confidence: g.confidence, onFail: g.onFail } : null
 }
 
-/** 설정의 단계를 저장하는 모양으로 */
-export function planOf(config: ResolvedConfig): PlanStep[] | null {
-  const steps = config.rollout.steps
-  return steps.length ? steps.map((s) => ({ weight: s.weight, pauseSec: Math.round(s.pauseMs / 1000), approval: s.approval, segments: s.segments })) : null
+/**
+ * 설정의 단계를 저장하는 모양으로. name이 없으면 기본 일정(`rollout.steps`)이다.
+ * 단계를 고르는 곳은 여기 하나다. 다른 곳에서 설정의 단계를 직접 읽으면 화면과 실제 진행이 달라진다
+ */
+export function planOf(config: ResolvedConfig, name?: string): PlanStep[] | null {
+  const steps = name === undefined || name === DEFAULT_PLAN ? config.rollout.steps : config.rollout.plans[name]
+  return steps && steps.length ? steps.map((s) => ({ weight: s.weight, pauseSec: Math.round(s.pauseMs / 1000), approval: s.approval, segments: s.segments })) : null
 }
 
-/** 일정 없이 시작한 카나리의 일정 이름 자리에 적는 값. 설정의 `rollout.steps`를 가리킨다 */
-export const DEFAULT_PLAN = 'default'
+/** 없는 일정 이름이면 무엇을 쓸 수 있는지 알려 주는 메시지. 있으면 null */
+export function unknownPlan(config: ResolvedConfig, name: string): string | null {
+  if (name !== DEFAULT_PLAN && Object.hasOwn(config.rollout.plans, name)) return null
+  const names = Object.keys(config.rollout.plans)
+  if (name === DEFAULT_PLAN) return `'${DEFAULT_PLAN}'는 --plan으로 고르지 않는다. 기본 일정은 --plan 없이 시작한다`
+  return names.length
+    ? `일정 '${name}'이 설정에 없다. 쓸 수 있는 이름: ${names.join(', ')} (기본 일정은 --plan 없이 시작한다)`
+    : `일정 '${name}'이 설정에 없다. 설정의 rollout.plans에 이름 붙인 일정이 하나도 없다`
+}
+
+export { DEFAULT_PLAN }
+
+/**
+ * 사람에게 안내하는 `kkanari canary …` 명령. 안내는 모두 이것으로 만든다.
+ * 처음에 준 일정이나 비율을 빠뜨리면 안내대로 쳤을 때 다른 비율로 나간다
+ */
+export function canaryCommand(o: { release?: string; plan?: string | null; weight?: number | null }): string {
+  let cmd = 'kkanari canary'
+  if (o.release) cmd += ` --release ${o.release}`
+  if (o.weight !== undefined && o.weight !== null) cmd += ` --weight ${o.weight}`
+  else if (o.plan && o.plan !== DEFAULT_PLAN) cmd += ` --plan ${o.plan}`
+  return cmd
+}
 
 /**
  * `resume`이 돌아갈 단계. 비율이 지금 이하이고 그 단계의 대상이 모두 켜져 있는 가장 높은 단계다.
@@ -188,13 +212,18 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
     case 'canary': {
       if (!isReleaseId(action.release)) return invalid(`릴리스 ID '${action.release}'는 쓸 수 없다 (영문 소문자·숫자·- 32자 이내)`)
       if (action.weight !== undefined && !isValidWeight(action.weight)) return invalid('--weight는 0~100 사이여야 한다 (소수 둘째 자리까지)')
+      if (action.plan !== undefined && action.weight !== undefined) return invalid('--plan과 --weight는 함께 쓸 수 없다. --weight는 일정 없이 비율을 직접 정하는 것이다')
+      if (action.plan !== undefined) {
+        const bad = unknownPlan(config, action.plan)
+        if (bad) return invalid(bad)
+      }
       if (live === action.release && !action.replace) return conflict(`${action.release}는 이미 카나리로 나가고 있다 (${channel.weight}%)`)
       if (live && live !== action.release && !action.replace) {
         return conflict(`카나리 ${live}가 진행 중이다 (${channel.weight}%). 먼저 끝내거나(rollback, finish) --replace로 교체한다`)
       }
       // --weight를 주면 수동이다(일정을 따르지 않는다). 안 주면 설정의 단계를 저장해 두고 그것을 따른다.
       // 도중에 설정 파일이 바뀌어도 나가고 있는 카나리의 일정과 기준은 바뀌지 않는다
-      const plan = action.weight === undefined ? planOf(config) : null
+      const plan = action.weight === undefined ? planOf(config, action.plan) : null
       const first = plan ? (plan[0] as PlanStep) : null
       // 첫 단계에 승인이 있으면 0%로 올려 두고 기다린다
       const gated = first !== null && first.approval
@@ -219,7 +248,7 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
         resumePhase: null,
         step: plan ? (gated ? -1 : 0) : null,
         stepAt: nowSec,
-        planName: plan ? DEFAULT_PLAN : null,
+        planName: plan ? (action.plan ?? DEFAULT_PLAN) : null,
         plan,
         guard: guardSpecOf(config) as Record<string, unknown> | null,
         leaseSec: lease,
@@ -306,7 +335,7 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
       if (!live) {
         return conflict(
           `카나리 ${channel.canary}는 유효 시간이 지나 꺼졌다. 방문자는 모두 사내 배포를 본다.\n` +
-            `다시 시작하려면: kkanari canary --release ${channel.canary} --weight ${action.weight}`,
+            `다시 시작하려면: ${canaryCommand({ release: channel.canary, weight: action.weight })}`,
         )
       }
       const prev = runOf(view.run, channel)

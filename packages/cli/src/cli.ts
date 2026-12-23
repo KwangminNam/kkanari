@@ -7,7 +7,7 @@ import { startUi } from './ui/server.js'
 import { canary } from './commands/canary.js'
 import type { CommandResult, Ctx, Status } from './commands/context.js'
 import { KVS_API_USD_PER_CALL, describeEvent, newTickCache, planDurationSec, tick, watch, watchCostPerDay, type WatchResult } from './commands/tick.js'
-import { planOf } from './core/actions.js'
+import { planOf, unknownPlan } from './core/actions.js'
 import { parseDuration, type ResolvedConfig } from './core/config.js'
 import { BOOLEAN_FLAGS, checkFlags } from './flags.js'
 import { formatHistory, formatStatus, nextCommands, visitorsLine } from './format.js'
@@ -19,7 +19,7 @@ export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼�
 
 사용법: kkanari <명령> [옵션]
 
-  canary [--weight <n>] [--id <새 이름>] [--release <올라간 ID>] [--skip-build] [--replace] [--watch]
+  canary [--plan <이름> | --weight <n>] [--id <새 이름>] [--release <올라간 ID>] [--skip-build] [--replace] [--watch]
                       빌드 → 올리기 → 일부 방문자에게 내보내기
                       --release는 이미 올라간 릴리스로 다시 시작한다 (빌드하지 않는다)
   status              지금 방문자가 무엇을 보는지
@@ -52,7 +52,7 @@ export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼�
   --dry-run           바꾸지 않고 될 상태만 보여 준다
 
 id를 주면 그 카나리일 때만 한다. CI에서는 set·approve·pause·resume·finish에 id가 필요하다.
---weight 없이 시작하면 설정의 rollout.steps를 따른다. 스스로 올라가려면 watch나 tick이 돌아야 한다.
+--weight 없이 시작하면 설정의 rollout.steps를 따른다. --plan <이름>은 rollout.plans의 일정을 따른다. 스스로 올라가려면 watch나 tick이 돌아야 한다.
 
 종료 코드  0 성공 · 1 오류(확인하지 못함 포함) · 2 입력 오류 · 3 지금 상태에서 할 수 없음 · 4 동시 수정 충돌
            5 지표가 나빠 자동으로 롤백됐다(또는 멈췄다) · 6 했지만 이력을 남기지 못했다 (CI에서만)
@@ -304,15 +304,21 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
           if (n === null) return 2
           weight = n
         }
+        const plan = typeof flags.plan === 'string' ? flags.plan : undefined
+        if (plan !== undefined && weight !== undefined) return fail(2, '--plan과 --weight는 함께 쓸 수 없다. --weight는 일정 없이 비율을 직접 정하는 것이다. 아무것도 바꾸지 않았다')
         const watching = flags.watch === true
         const intervalMs = duration(flags.interval, '--interval', 60_000)
         const timeoutMs = duration(flags.timeout, '--timeout', 3_600_000)
         if (intervalMs === null || timeoutMs === null) return 2
         if (!watching && (flags.interval !== undefined || flags.timeout !== undefined)) return fail(2, '--interval과 --timeout은 --watch와 함께 쓴다')
         ctx = await createCtx()
+        if (plan !== undefined) {
+          const bad = unknownPlan(ctx.config, plan)
+          if (bad) return fail(2, `${bad}. 아무것도 바꾸지 않았다`)
+        }
         if (watching && weight === undefined) {
           // 지켜보는 시간보다 긴 일정은 끝까지 가지 못한다. 시작하기 전에 알린다
-          const needMs = planDurationSec(planOf(ctx.config)) * 1000
+          const needMs = planDurationSec(planOf(ctx.config, plan)) * 1000
           if (needMs > timeoutMs) {
             return fail(2, `일정의 대기 시간을 모두 더하면 ${Math.ceil(needMs / 60_000)}분인데 지켜보는 시간은 ${Math.round(timeoutMs / 60_000)}분이다. 아무것도 시작하지 않았다.\n--timeout을 늘리거나, 긴 일정은 스케줄러에 맡긴다`)
           }
@@ -320,6 +326,7 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
         const r = await canary(ctx, {
           cwd: io.cwd,
           ...(weight !== undefined ? { weight } : {}),
+          ...(plan !== undefined ? { plan } : {}),
           ...(typeof flags.release === 'string' ? { release: flags.release } : {}),
           ...(typeof flags.id === 'string' ? { id: flags.id } : {}),
           skipBuild: flags['skip-build'] === true,

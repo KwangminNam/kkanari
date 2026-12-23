@@ -1,4 +1,5 @@
 import type { Status } from './commands/context.js'
+import { DEFAULT_PLAN, canaryCommand } from './core/actions.js'
 import type { HistoryEntry } from './ports/index.js'
 
 const pad = (n: number) => String(n).padStart(2, '0')
@@ -49,9 +50,11 @@ export function nextCommands(s: Status): NextCommand[] {
   if (s.kvs !== 'ok') return []
   if (!s.canary) return [{ command: 'kkanari canary', why: '새 카나리를 시작한다' }]
   if (!s.live) {
-    const weight = s.initialWeight ?? s.weight
+    // 일정으로 시작했으면 같은 일정으로, 비율을 직접 줬으면 그 비율로. 진행 상태를 못 읽었으면 지금 비율로
+    const planned = s.plan !== null
+    const command = canaryCommand({ release: s.canary, plan: s.planName, weight: planned ? null : (s.initialWeight ?? s.weight) })
     return [
-      { command: `kkanari canary --release ${s.canary} --weight ${weight}`, why: '같은 릴리스를 처음 비율로 다시 시작한다' },
+      { command, why: planned ? '같은 릴리스를 같은 일정으로 처음부터 다시 시작한다' : '같은 릴리스를 처음 비율로 다시 시작한다' },
       { command: `kkanari rollback ${s.canary}`, why: '꺼진 카나리의 값을 정리한다' },
     ]
   }
@@ -72,7 +75,7 @@ export function nextCommands(s: Status): NextCommand[] {
 export function progressLine(s: Status, nowSec: number): string | null {
   if (s.phase === null) return null
   if (!s.plan) return s.phase === 'paused' ? '멈춤 (일정 없음)' : '일정 없음. 비율은 직접 바꾼다'
-  const steps = s.plan.map((p) => `${p.weight}%`).join(' → ')
+  const steps = `${s.planName && s.planName !== DEFAULT_PLAN ? `${s.planName}: ` : ''}${s.plan.map((p) => `${p.weight}%`).join(' → ')}`
   if (s.step === null) return `${s.phase === 'paused' ? '멈춤. ' : ''}비율을 직접 정해 일정(${steps})을 따르지 않는다. 다시 따르려면 pause 뒤 resume`
   const following = s.plan[s.step + 1]
   const at = `${s.step + 1}/${s.plan.length}단계 (${steps})`

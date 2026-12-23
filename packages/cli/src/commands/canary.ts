@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { isReleaseId } from '@kkanari/edge'
-import { applyAction } from '../core/actions.js'
+import { applyAction, canaryCommand, unknownPlan } from '../core/actions.js'
 import { ReleaseExistsError, type ReleaseMeta } from '../ports/index.js'
 import type { CommandResult, Ctx, Status } from './context.js'
 import { collectFiles, verifyOutput } from './files.js'
@@ -15,6 +15,8 @@ const exec = promisify(execFile)
 export interface CanaryArgs {
   /** 시작 비율. 생략하면 설정의 첫 단계 비율(없으면 initialWeight) */
   weight?: number
+  /** 이름 붙인 일정(설정의 rollout.plans). weight와 함께 쓸 수 없다 */
+  plan?: string
   /** **이미 다 올라간** 릴리스로 시작한다. 빌드하지 않는다. 없는 ID면 거절한다 */
   release?: string
   /** 새로 빌드해 올릴 릴리스의 ID. 생략하면 git 커밋 해시 */
@@ -118,6 +120,14 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
     return { ok: false, exitCode: 2, message: `릴리스 ID '${args.release}'는 쓸 수 없다 (영문 소문자·숫자·- 32자 이내)` }
   }
 
+  // 일정 이름은 빌드도, AWS 호출도 하기 전에 본다
+  if (args.plan !== undefined) {
+    if (args.weight !== undefined) return { ok: false, exitCode: 2, message: '--plan과 --weight는 함께 쓸 수 없다. --weight는 일정 없이 비율을 직접 정하는 것이다. 아무것도 바꾸지 않았다' }
+    const bad = unknownPlan(config, args.plan)
+    if (bad) return { ok: false, exitCode: 2, message: `${bad}. 아무것도 바꾸지 않았다` }
+  }
+  const again = (release: string) => canaryCommand({ release, plan: args.plan ?? null, weight: args.weight ?? null })
+
   // 1. 명령을 친 순간의 상태. 여기서 본 카나리가 시작할 때 달라져 있으면 하지 않는다
   const before = await ctx.store.read()
   const seen = before.channel ? before.channel.canary : null
@@ -171,7 +181,7 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
   }
 
   // 빌드하기 전에 지금 시작할 수 있는 상태인지 먼저 본다
-  const action = { type: 'canary', release, ...(args.weight !== undefined ? { weight: args.weight } : {}), replace: args.replace === true, root } as const
+  const action = { type: 'canary', release, ...(args.weight !== undefined ? { weight: args.weight } : {}), ...(args.plan !== undefined ? { plan: args.plan } : {}), replace: args.replace === true, root } as const
   const now = ctx.clock.now()
   const pre = applyAction(before, action, { config, now, actor: ctx.actor })
   if (!pre.ok) return { ok: false, exitCode: pre.code === 'invalid' ? 2 : pre.code === 'conflict' ? 3 : 1, message: pre.message }
@@ -264,7 +274,7 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
             exitCode: 3,
             message:
               `올린 파일을 사이트 주소로 받지 못했다 (${url}: ${got}). 방문자는 바뀌지 않았다.\n` +
-              `배포의 오리진이 이 버킷인지, 사내 배포가 ${prefix}/ 폴더를 지우지 않는지 확인한다. 확인한 뒤: kkanari canary --release ${release}${args.weight !== undefined ? ` --weight ${args.weight}` : ''}`,
+              `배포의 오리진이 이 버킷인지, 사내 배포가 ${prefix}/ 폴더를 지우지 않는지 확인한다. 확인한 뒤: ${again(release)}`,
           }
         }
       }
@@ -282,7 +292,7 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
   // 교체(--replace)는 명령을 친 순간의 카나리를 교체하는 것이다. 그새 다른 카나리로 바뀌었으면 하지 않는다
   const result = await runAction(ctx, action, args.replace && seen ? { expect: seen } : {})
   if (!result.ok) {
-    const resume = args.release === undefined ? `\n릴리스 ${release}는 올라가 있다. 상태를 본 뒤 이어 가려면: kkanari canary --release ${release}${args.weight !== undefined ? ` --weight ${args.weight}` : ''}` : ''
+    const resume = args.release === undefined ? `\n릴리스 ${release}는 올라가 있다. 상태를 본 뒤 이어 가려면: ${again(release)}` : ''
     return { ...result, message: result.message + resume }
   }
   return { ok: true, data: { release, uploaded, skipped, status: result.data.status }, notes: result.notes, ...(result.recordFailed ? { recordFailed: result.recordFailed } : {}) }

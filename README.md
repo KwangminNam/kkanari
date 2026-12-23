@@ -12,6 +12,7 @@ Canary releases for the risky features of a static frontend on AWS (S3 + CloudFr
 
 ```bash
 kkanari canary --weight 5   # build → upload to /_kk/<id>/ → 5% of visitors get it
+kkanari canary --plan slow  # start on one of the named schedules in your config (rollout.plans)
 kkanari set 25              # change the ratio. No rebuild, no cache invalidation
 kkanari rollback            # turn it off. Everyone is back on your normal deploy
 kkanari finish              # after your normal deploy shipped the feature: end the canary
@@ -67,7 +68,7 @@ This branch has the smallest working loop of the new structure. Progress is trac
 
 **Not on this branch yet** (being ported from `packages/cli/legacy/`): Slack and webhook alerts from the CLI, previews and visitor segments, the CloudFormation quick start, GitHub Actions workflows. The `main` branch still has the previous structure, where every deploy went through kkanari.
 
-444 local tests pass.
+465 local tests pass.
 
 ## Try it
 

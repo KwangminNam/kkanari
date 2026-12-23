@@ -10,6 +10,7 @@
 
 ```bash
 kkanari canary --weight 5   # 빌드 → /_kk/<id>/에 올리기 → 방문자 5%가 받는다
+kkanari canary --plan slow  # 설정에 적어 둔 일정(rollout.plans) 가운데 하나를 골라 시작한다
 kkanari set 25              # 비율을 바꾼다. 다시 빌드하지 않고 캐시도 지우지 않는다
 kkanari rollback            # 끈다. 모두 사내 배포로 돌아간다
 kkanari finish              # 사내 배포가 이 기능을 내보낸 뒤 카나리를 끝낸다
@@ -65,7 +66,7 @@ kkanari doctor              # 설정·KVS·버킷·배포·사이트가 서로 �
 
 **이 브랜치에 아직 없는 것** (`packages/cli/legacy/`에서 옮기는 중): CLI에서 보내는 Slack·웹훅 알림, 미리 보기와 대상 지정, CloudFormation 빠른 시작, GitHub Actions. `main` 브랜치는 모든 배포를 kkanari로 하던 이전 구조다.
 
-로컬 테스트 444개가 통과한다.
+로컬 테스트 465개가 통과한다.
 
 ## 써 보기
 
