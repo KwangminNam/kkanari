@@ -250,7 +250,7 @@ export function describeEvent(e: TickEvent): string {
     case 'advanced':
       return `카나리 ${e.release}를 ${e.weight}%${e.segments.length ? ` + 대상 ${e.segments.join(', ')}` : ''}로 올렸다`
     case 'approval-needed':
-      return `카나리 ${e.release}를 ${e.weight}%로 올리려면 승인이 필요하다: kkanari approve ${e.release}`
+      return `카나리 ${e.release}를 ${e.weight}%로 올리려면 승인이 필요하다: kkanari approve ${e.release} --to ${e.weight}`
     case 'run-unreadable':
       return `카나리 ${e.release}의 진행 상태를 읽을 수 없다. ${e.detail}`
     case 'upgrade-needed':
@@ -378,7 +378,7 @@ export async function watch(ctx: Ctx, opts: WatchOptions): Promise<WatchResult> 
       if (!mine) return gone(s)
       if (salt === undefined) salt = s.salt ?? undefined
       if (s.phase === 'paused' && r.did === 'pause') return { outcome: 'paused', exitCode: 5, status: s, detail: `지표가 나빠 자동 진행을 멈췄다. 카나리 ${opts.release}는 ${s.weight}%로 나가고 있다` }
-      if (s.phase === 'awaiting-approval') return { outcome: 'awaiting-approval', exitCode: 0, status: s, detail: `승인을 기다린다: kkanari approve ${opts.release}` }
+      if (s.phase === 'awaiting-approval') return { outcome: 'awaiting-approval', exitCode: 0, status: s, detail: `승인을 기다린다: kkanari approve ${opts.release}${s.plan && s.step !== null && s.plan[s.step + 1] ? ` --to ${(s.plan[s.step + 1] as { weight: number }).weight}` : ''}` }
       if (s.plan && s.step !== null && s.step >= s.plan.length - 1 && s.phase === 'progressing') {
         return { outcome: 'last-step', exitCode: 0, status: s, detail: `일정의 마지막 단계(${s.weight}%)까지 올라갔다. 사내 배포로 내보낸 뒤 kkanari finish ${opts.release}` }
       }

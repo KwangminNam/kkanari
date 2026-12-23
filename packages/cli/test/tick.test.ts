@@ -59,8 +59,8 @@ describe('시작할 때 일정과 기준을 저장한다 (18-7)', () => {
     const { cwd } = makeDist(A)
     const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
     expect(weight(ctx)).toBe(0)
-    expect(r.out).toContain(`kkanari approve ${A}`)
-    expect((await cli(ctx, `approve ${A}`)).code).toBe(0)
+    expect(r.out).toContain(`kkanari approve ${A} --to 10`)
+    expect((await cli(ctx, `approve ${A} --to 10`)).code).toBe(0)
     expect(weight(ctx)).toBe(10)
   })
   it('T-05 진행 중에 설정 파일을 바꿔도 시작할 때의 단계와 기준을 따른다', async () => {
@@ -442,23 +442,33 @@ describe('approve · pause · resume', () => {
     const ctx = await started({ guard: false })
     ctx.clock.advance(11 * MIN); await tick(ctx)
     ctx.clock.advance(11 * MIN); await tick(ctx)
-    const r = await cli(ctx, `approve ${A}`)
+    const r = await cli(ctx, `approve ${A} --to 50`)
     expect(r.code).toBe(0)
     expect(weight(ctx)).toBe(50)
     ctx.clock.advance(11 * MIN)
     expect((await tick(ctx)).did).toBe('advance')
     expect(weight(ctx)).toBe(100)
   })
-  it('T-81 두 사람이 연달아 승인해도 한 단계만 올라간다', async () => {
-    const ctx = await started({ guard: false, steps: [{ weight: 5, pause: '10m' }, { weight: 25, approval: true, pause: '10m' }, { weight: 50, approval: true }] })
+  it('T-81 (A5) 같은 승인을 두 번 쳐도, 두 사람이 연달아 쳐도 한 단계만 올라간다', async () => {
+    const ctx = await started({ guard: false, steps: [{ weight: 5, pause: '10m' }, { weight: 25, approval: true }, { weight: 50, approval: true }, { weight: 100, approval: true }] })
     ctx.clock.advance(11 * MIN); await tick(ctx)
-    expect((await cli(ctx, `approve ${A}`)).code).toBe(0)
-    const second = await cli(ctx, `approve ${A}`)
-    expect(second.code).toBe(3)
-    expect(second.err).toContain('대기 시간이')
+    expect((await cli(ctx, `approve ${A} --to 25`)).code).toBe(0)
+    // 같은 명령을 한 번 더: 이미 25%라서 거절한다
+    const again = await cli(ctx, `approve ${A} --to 25`)
+    expect(again.code).toBe(3)
+    expect(again.err).toContain('이미 25%다')
+    expect(weight(ctx)).toBe(25)
+    // 목표 없이는 몇 번을 쳐도 올라가지 않는다
+    for (let i = 0; i < 2; i++) {
+      const bare = await cli(ctx, `approve ${A}`)
+      expect(bare.code).toBe(2)
+      expect(bare.err).toContain('지금 25%이고 다음 단계는 50%다')
+      expect(bare.last).toContain(`방문자: 아직 25%가 카나리 ${A}`)
+    }
     expect(weight(ctx)).toBe(25)
     // 안내된 명령 그대로는 된다
-    const hint = /kkanari approve [^\n]+/.exec(second.err)![0]
+    const hint = /kkanari approve [^\n]+/.exec(again.err)![0]
+    expect(hint).toBe(`kkanari approve ${A} --to 50`)
     expect((await cli(ctx, hint)).code).toBe(0)
     expect(weight(ctx)).toBe(50)
   })
@@ -472,7 +482,7 @@ describe('approve · pause · resume', () => {
   })
   it('T-83 승인이 필요 없는 단계에서 approve는 거절한다', async () => {
     const ctx = await started({ guard: false })
-    expect((await cli(ctx, `approve ${A}`)).code).toBe(3)
+    expect((await cli(ctx, `approve ${A} --to 25`)).code).toBe(3)
     expect(weight(ctx)).toBe(5)
   })
   it('T-84 pause하면 대기 시간이 지나도 올리지 않고, resume하면 대기를 새로 센다', async () => {
@@ -521,7 +531,8 @@ describe('approve · pause · resume', () => {
     ctx.clock.advance(11 * MIN); await tick(ctx)
     const s2 = await cli(ctx, 'status')
     expect(s2.out).toContain('50%로 올리기 전에 승인을 기다린다')
-    const cmd = /kkanari approve \S+/.exec(s2.out)![0]
+    const cmd = /kkanari approve \S+ --to \d+/.exec(s2.out)![0]
+    expect(cmd).toBe(`kkanari approve ${A} --to 50`)
     expect((await cli(ctx, cmd)).code).toBe(0)
     expect(weight(ctx)).toBe(50)
   })

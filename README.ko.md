@@ -15,7 +15,7 @@ kkanari set 25              # 비율을 바꾼다. 다시 빌드하지 않고 �
 kkanari rollback            # 끈다. 모두 사내 배포로 돌아간다
 kkanari finish              # 사내 배포가 이 기능을 내보낸 뒤 카나리를 끝낸다
 kkanari watch               # 일정대로 올리고, 오류율이 나쁘면 롤백한다
-kkanari approve / pause / resume
+kkanari approve <id> --to <비율> / pause / resume
 kkanari canary --preview    # 올리기만 한다. 링크(?__canary=<id>)를 연 사람만 본다
 kkanari segment on qa       # 설정에 적은 대상(사내 IP, 헤더, 쿠키)은 비율과 상관없이 카나리를 본다
 kkanari fix qa <릴리스>     # 대상을 릴리스에 고정한다 (unfix로 푼다)

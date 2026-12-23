@@ -17,7 +17,7 @@ kkanari set 25              # change the ratio. No rebuild, no cache invalidatio
 kkanari rollback            # turn it off. Everyone is back on your normal deploy
 kkanari finish              # after your normal deploy shipped the feature: end the canary
 kkanari watch               # step up on a schedule, roll back if the error rate is bad
-kkanari approve / pause / resume
+kkanari approve <id> --to <weight> / pause / resume
 kkanari canary --preview    # upload only. Only people who open the link (?__canary=<id>) see it
 kkanari segment on qa       # a target from your config (office IPs, a header, a cookie) gets the canary regardless of ratio
 kkanari fix qa <release>    # pin a target to a release (unfix to undo)

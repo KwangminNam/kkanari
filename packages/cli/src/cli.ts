@@ -32,7 +32,7 @@ export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼�
                       대상을 릴리스에 고정한다 / 푼다. 카나리가 없어도, 유효 시간이 지나도 남는다
   status              지금 방문자가 무엇을 보는지
   set <비율> [id]     카나리 비율을 바꾼다. 유효 시간도 다시 늘어난다
-  approve [id] [--to <비율>]
+  approve [id] --to <비율>
                       승인이 필요한 다음 단계로 올린다
   pause [id] / resume [id]
                       자동으로 올리는 것을 멈춘다 / 다시 시작한다
@@ -393,7 +393,7 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
       case 'approve':
       case 'pause':
       case 'resume': {
-        if (rest.length > 1) return fail(2, `사용법: kkanari ${command} [id]${command === 'approve' ? ' [--to <비율>]' : ''}`)
+        if (rest.length > 1) return fail(2, `사용법: kkanari ${command} [id]${command === 'approve' ? ' --to <비율>' : ''}`)
         if (ci && !rest[0]) return fail(2, `CI에서는 어느 카나리인지 적어야 한다: kkanari ${command} <id>`)
         let to: number | undefined
         if (command === 'approve' && flags.to !== undefined) {

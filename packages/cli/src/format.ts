@@ -73,7 +73,7 @@ export function nextCommands(s: Status): NextCommand[] {
   }
   const flow: NextCommand[] = []
   const following = s.plan && s.step !== null ? s.plan[s.step + 1] : undefined
-  if (s.phase === 'awaiting-approval' && following) flow.push({ command: `kkanari approve ${s.canary}`, why: `${following.weight}%로 올린다` })
+  if (s.phase === 'awaiting-approval' && following) flow.push({ command: `kkanari approve ${s.canary} --to ${following.weight}`, why: `${following.weight}%로 올린다` })
   else if (s.phase === 'paused') flow.push({ command: `kkanari resume ${s.canary}`, why: '자동 진행을 다시 시작한다' })
   else if (s.plan && s.step !== null && following) flow.push({ command: `kkanari pause ${s.canary}`, why: '자동으로 올리는 것을 멈춘다' })
   return [

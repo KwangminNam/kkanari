@@ -9,7 +9,7 @@ export type Action =
   /** 카나리를 시작한다. root는 지금 버킷 루트의 index.html (finish가 그 뒤 사내 배포가 있었는지 본다) */
   | { type: 'canary'; release: string; weight?: number; /** 이름 붙인 일정. 없으면 기본 일정 */ plan?: string; replace?: boolean; root: RootInfo | null }
   | { type: 'set'; weight: number }
-  /** 승인이 필요한 다음 단계로 올린다. to는 올릴 비율(%). 대기 시간이 남았으면 to가 있어야 한다 */
+  /** 승인이 필요한 다음 단계로 올린다. to는 올릴 비율(%)이고 늘 있어야 한다. 없으면 맞는 명령을 알려 주고 거절한다 */
   | { type: 'approve'; to?: number; reason?: string }
   | { type: 'pause'; reason?: string }
   | { type: 'resume'; reason?: string }
@@ -351,17 +351,16 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
       if (!prev.plan || prev.step === null) return conflict(`일정을 따르는 중이 아니다(비율을 직접 정했다). 비율은 kkanari set <비율> ${channel.canary}로 바꾼다`)
       const target = prev.plan[prev.step + 1]
       if (!target) return conflict('일정의 마지막 단계다. 승인할 것이 없다')
-      if (action.to !== undefined && action.to !== target.weight) {
+      // 목표를 늘 적는다. 없으면 같은 명령을 두 번 쳤을 때(또는 두 사람이 연달아 쳤을 때) 두 단계가 올라간다.
+      // 목표가 있으면 두 번째는 "이미 그 비율"이라서 거절된다
+      if (action.to === undefined) {
+        return invalid(`올릴 비율을 적어야 한다. 지금 ${channel.weight}%이고 다음 단계는 ${target.weight}%다. 아무것도 바꾸지 않았다.\n승인하려면: kkanari approve ${channel.canary} --to ${target.weight}`)
+      }
+      if (action.to !== target.weight) {
+        if (action.to === channel.weight) return conflict(`이미 ${channel.weight}%다. 아무것도 바꾸지 않았다. 다음 단계(${target.weight}%)로 올리려면: kkanari approve ${channel.canary} --to ${target.weight}`)
         return conflict(`다음 단계는 ${target.weight}%다. ${action.to}%가 아니다. 아무것도 바꾸지 않았다. 일정에 없는 비율은 kkanari set으로 바꾼다`)
       }
-      if (prev.phase !== 'awaiting-approval') {
-        if (!target.approval) return conflict(`다음 단계(${target.weight}%)는 승인이 필요 없다. 대기 시간이 지나면 저절로 올라간다`)
-        const left = prev.step >= 0 ? (prev.plan[prev.step] as PlanStep).pauseSec - (nowSec - prev.stepAt) : 0
-        // 대기 시간이 남았는데 목표 없이 승인하면, 두 사람이 연달아 쳐서 두 단계가 올라갈 수 있다
-        if (left > 0 && action.to === undefined) {
-          return conflict(`이 단계의 대기 시간이 ${Math.ceil(left / 60)}분 남았다. 기다리지 않고 올리려면: kkanari approve ${channel.canary} --to ${target.weight}`)
-        }
-      }
+      if (prev.phase !== 'awaiting-approval' && !target.approval) return conflict(`다음 단계(${target.weight}%)는 승인이 필요 없다. 대기 시간이 지나면 저절로 올라간다`)
       const step = prev.step + 1
       return done(
         { ...channel, weight: target.weight, segments: target.segments, ...renewed },
