@@ -1,11 +1,44 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { decidePanel, takeMissingPin } from '../src/panel-gate.js'
+import { decidePanel, takeMissingPin, trackTab } from '../src/panel-gate.js'
 import { pinUrl, readView, renderPanel } from '../src/panel.js'
 
 function memory(init: Record<string, string> = {}) {
   const data = { ...init }
   return { getItem: (k: string) => data[k] ?? null, setItem: (k: string, v: string) => void (data[k] = v), data }
 }
+
+describe('탭마다 보던 버전을 기억한다 (끝난 버전을 탭이 스스로 알아챈다)', () => {
+  it('미리 보기를 보던 탭이 새로고침했는데 그 버전이 아니면, 그 탭이 알린다. 새로고침해도 계속 알린다', () => {
+    const tab = memory()
+    expect(trackTab(tab, 'pv1', false)).toBe(null)
+    // 그새 미리 보기가 지워졌다. 엣지는 사내 배포를 준다(고정 표시 없음)
+    expect(trackTab(tab, null, false)).toBe('pv1')
+    expect(trackTab(tab, null, false)).toBe('pv1')
+    // 다른 탭이 쿠키 표시를 먼저 읽어 지웠어도 상관없다
+    const other = memory()
+    trackTab(other, 'pv1', false)
+    expect(trackTab(other, null, false)).toBe('pv1')
+  })
+  it('다시 어떤 버전에 고정되면 안내를 지운다', () => {
+    const tab = memory()
+    trackTab(tab, 'pv1', false)
+    trackTab(tab, null, false)
+    expect(trackTab(tab, 'pv2', false)).toBe(null)
+    expect(trackTab(tab, null, false)).toBe('pv2')
+  })
+  it('본 적 없는 탭: 엣지가 남긴 표시(쿠키)가 있으면 알리고, 그 탭은 새로고침해도 계속 알린다', () => {
+    const tab = memory()
+    expect(trackTab(tab, null, false)).toBe(null)
+    expect(trackTab(tab, null, true)).toBe('?')
+    expect(trackTab(tab, null, false)).toBe('?')
+  })
+  it('저장소를 못 쓰면 쿠키 표시만으로 한 번 알린다', () => {
+    const broken = { getItem: () => { throw new Error('x') }, setItem: () => { throw new Error('x') } }
+    expect(trackTab(broken, null, true)).toBe('?')
+    expect(trackTab(broken, null, false)).toBe(null)
+    expect(trackTab(null, null, true)).toBe('?')
+  })
+})
 
 describe('패널을 띄울지 (P)', () => {
   it('열려던 버전이 없다는 표시(쿠키)가 있으면 닫아 둔 패널도 띄운다. 표시는 읽고 지운다', () => {
@@ -64,7 +97,7 @@ describe('패널 화면', () => {
 
   it('채널·릴리스·고정 여부', () => {
     const v = readView({ ...base, channel: 'canary', pinned: true })
-    expect(v).toEqual({ channel: 'canary', release: 'c3d4e5f', pinned: true, segment: null, unknown: null, noCanary: false, assumed: false, missing: false })
+    expect(v).toEqual({ channel: 'canary', release: 'c3d4e5f', pinned: true, segment: null, unknown: null, noCanary: false, assumed: false, missing: null, chose: null })
     const html = renderPanel(v)
     expect(html).toContain('data-t="canary" aria-pressed="true"')
     expect(html).toContain('고정됐다')
@@ -92,8 +125,24 @@ describe('패널 화면', () => {
     // canary로 고정하려 했는데 사내 배포가 왔으면 canary가 없다는 것도 말한다
     expect(renderPanel(readView({ ...base, channel: null, timingRelease: null, want: 'canary' }))).toContain('지금 canary가 없다')
   })
+  it('이 탭이 보던 버전이 끝났으면 그 이름을 말한다', () => {
+    const html = renderPanel(readView({ ...base, channel: null, timingRelease: null, missing: 'pv1' }))
+    expect(html).toContain('이 탭에서 보던 pv1')
+    expect(html).toContain('<div class="card" role="dialog"')
+  })
+  it('사내 배포로 고정했으면 stable이 눌린 상태다 (사내 배포 응답에는 고정 표시가 실려 오지 않는다)', () => {
+    const html = renderPanel(readView({ ...base, channel: null, timingRelease: null, chose: 'stable' }))
+    expect(html).toContain('data-t="stable" aria-pressed="true"')
+    expect(html).toContain('data-t="off" aria-pressed="false"')
+  })
+  it('긴 릴리스 ID도 배지에서 서로 구분된다', () => {
+    const a = renderPanel(readView({ ...base, channel: 'preview', timingRelease: 'r20261223-154825' }))
+    const b = renderPanel(readView({ ...base, channel: 'preview', timingRelease: 'r20261223-160102' }))
+    const id = (h: string) => /<span class="id">([^<]*)</.exec(h)![1]
+    expect(id(a)).not.toBe(id(b))
+  })
   it('열려던 버전이 지금 없으면 그렇게 말하고, 접지 않은 채로 보여 준다', () => {
-    const html = renderPanel(readView({ ...base, channel: null, timingRelease: null, missing: true }))
+    const html = renderPanel(readView({ ...base, channel: null, timingRelease: null, missing: '?' }))
     expect(html).toContain('열려던 버전은 지금 없다')
     expect(html).toContain('<div class="card" role="dialog"')
     expect(html).toContain('aria-expanded="true"')

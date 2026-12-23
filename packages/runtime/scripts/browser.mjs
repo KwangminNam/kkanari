@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const out = join(root, 'dist/browser')
-const LOADER_LIMIT = 1024
+// 탭마다 보던 버전을 기억하는 코드가 들어가 1KB를 넘는다. 압축하면 700B쯤이고, 이름에 해시가 있어 한 번만 받는다
+const LOADER_LIMIT = 1536
 
 for (const [entry, name] of [
   ['src/panel-loader.ts', 'loader.js'],

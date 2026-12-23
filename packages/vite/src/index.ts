@@ -11,7 +11,7 @@ export interface CanaryPluginOptions {
   /**
    * 앱 안 패널. 이 화면이 어느 버전인지 보여 주고 내 브라우저만 canary·stable로 고정한다.
    * 일반 방문자에게는 뜨지 않는다(`?__kkanari_debug=1`로 켜거나 고정된 화면일 때만).
-   * 모든 방문자는 1KB 이하의 로더만 받고, 패널 본체는 켤 때만 받는다.
+   * 모든 방문자는 1.5KB 이하의 로더만 받고, 패널 본체는 켤 때만 받는다.
    */
   panel?: boolean
 }

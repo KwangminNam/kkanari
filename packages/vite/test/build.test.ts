@@ -135,7 +135,7 @@ describe('Vite 플러그인으로 빌드한 결과 (B)', () => {
     expect(panelHtml).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/)
     const loader = readFileSync(join(out, loaderFile), 'utf8')
     // 모든 방문자가 받는 파일. 패널 본체는 켤 때만 받는다
-    expect(Buffer.byteLength(loader)).toBeLessThanOrEqual(1024)
+    expect(Buffer.byteLength(loader)).toBeLessThanOrEqual(1536)
     const panelFile = /\.\/(panel\.[0-9a-f]{8}\.js)/.exec(loader)
     expect(panelFile).not.toBeNull()
     expect(loader).not.toContain('kkanari-panel')

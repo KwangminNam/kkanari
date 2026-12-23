@@ -8,7 +8,7 @@
  *   if (shouldShowPanel()) mountPanel()
  */
 import { getChannel, getSegment, release as buildRelease, type Channel } from './index.js'
-import { MISSING_FLAG, PANEL_KEY, shouldShowPanel, takeMissingPin } from './panel-gate.js'
+import { GONE_KEY, MISSING_FLAG, PANEL_KEY, SEEN_KEY, shouldShowPanel, takeMissingPin } from './panel-gate.js'
 import { serverTiming } from './timing.js'
 
 export { shouldShowPanel, decidePanel } from './panel-gate.js'
@@ -44,8 +44,10 @@ export interface PanelView {
   noCanary: boolean
   /** 엣지 헤더는 없지만 사내 배포 빌드라서 stable로 본 것이다 */
   assumed: boolean
-  /** 열려던 버전(`?__canary=<id>`)이 지금은 없다 */
-  missing: boolean
+  /** 열려던 버전이나 이 탭이 보던 버전이 지금은 없다. 그 릴리스 ID, 모르면 '?' */
+  missing: string | null
+  /** 이 탭에서 패널로 고른 것. 사내 배포 응답에는 고정 표시가 실려 오지 않아 탭이 기억한다 */
+  chose: PinTarget | null
 }
 
 export function readView(env: {
@@ -56,7 +58,8 @@ export function readView(env: {
   navigationType: string | null
   want: string | null
   segment?: string | null
-  missing?: boolean
+  missing?: string | null
+  chose?: string | null
 }): PanelView {
   // 깊은 주소(/products/1)의 사내 배포는 CloudFront의 오류 응답으로 나가고, 그 응답에는 엣지가 헤더를 붙이지 못한다.
   // 그래도 이 빌드가 카나리 빌드가 아니라는 것은 빌드에 적힌 릴리스 ID('local')로 안다
@@ -71,21 +74,29 @@ export function readView(env: {
     unknown,
     noCanary: env.want === 'canary' && channel !== null && channel !== 'canary',
     assumed,
-    missing: env.missing === true,
+    missing: env.missing || null,
+    // 엣지가 알려 주면 그것을 쓴다. 헤더가 없을 때만 탭의 기억을 쓴다
+    chose: !env.channel && env.chose === 'stable' ? 'stable' : null,
   }
 }
 
-/** 로더가 남긴 "열려던 버전이 없다" 표시를 읽고 지운다. 번들러로 직접 붙인 앱은 쿠키를 바로 읽는다 */
-function takeMissingFlag(): boolean {
+/** 로더가 남긴 "보던 버전이 없다" 표시. 로더 없이 직접 붙인 앱은 탭의 기억과 쿠키를 바로 읽는다 */
+function readGone(): string | null {
   try {
-    const w = window as unknown as Record<string, unknown>
-    if (w[MISSING_FLAG]) {
-      delete w[MISSING_FLAG]
-      return true
-    }
-    return takeMissingPin(document)
+    const flag = (window as unknown as Record<string, unknown>)[MISSING_FLAG]
+    if (typeof flag === 'string' && flag) return flag
+    return session()?.getItem(GONE_KEY) || (takeMissingPin(document) ? '?' : null)
   } catch {
-    return false
+    return null
+  }
+}
+
+const CHOSE_KEY = '__kkanari_chose'
+function readChose(): string | null {
+  try {
+    return session()?.getItem(CHOSE_KEY) || null
+  } catch {
+    return null
   }
 }
 
@@ -165,12 +176,16 @@ function escape(s: string): string {
 export function renderPanel(view: PanelView): string {
   const ch = view.channel ?? 'unknown'
   const label = view.channel ?? '알 수 없음'
-  const short = view.release.length > 9 ? view.release.slice(0, 7) : view.release
-  const active: PinTarget | null = !view.channel ? null : !view.pinned ? 'off' : view.channel === 'stable' ? 'stable' : view.channel === 'canary' ? 'canary' : null
+  // 날짜로 지은 ID(r20261223-154825)는 앞부분이 같다. 앞만 자르면 두 릴리스가 같아 보인다
+  const short = view.release.length > 20 ? `${view.release.slice(0, 8)}…${view.release.slice(-6)}` : view.release
+  const active: PinTarget | null = view.chose ?? (!view.channel ? null : !view.pinned ? 'off' : view.channel === 'stable' ? 'stable' : view.channel === 'canary' ? 'canary' : null)
   const seg = (t: PinTarget, text: string) =>
     `<button type="button" data-t="${t}" aria-pressed="${active === t}">${text}</button>`
   const notes: string[] = []
-  if (view.missing) notes.push('<p class="note warn">열려던 버전은 지금 없다. 끝났거나 아직 퍼지는 중이다(1~2분). 지금 보는 것은 위에 적힌 버전이다</p>')
+  if (view.missing) {
+    const what = view.missing === '?' ? '열려던 버전은 지금 없다' : `이 탭에서 보던 ${escape(view.missing)}는 지금 나오지 않는다`
+    notes.push(`<p class="note warn">${what}. 끝났거나 아직 퍼지는 중이다(1~2분). 지금 보는 것은 위에 적힌 버전이다. 새 버전을 보려면 받은 링크를 다시 연다</p>`)
+  }
   if (view.noCanary) notes.push('<p class="note warn">지금 canary가 없다</p>')
   if (view.assumed) notes.push('<p class="note">사내 배포 빌드다 (엣지 헤더는 없다. 깊은 주소이거나 로컬 개발이다)</p>')
   if (view.unknown === 'restored') notes.push('<p class="note">뒤로 가기로 복원된 화면이다. 새로고침하면 보인다</p>')
@@ -184,7 +199,7 @@ export function renderPanel(view: PanelView): string {
   ${notes.join('')}
   <div class="seg" role="group" aria-label="이 브라우저에서 볼 버전">${seg('canary', 'canary')}${seg('stable', 'stable')}${seg('off', '자동')}</div>
 </div>
-<button type="button" class="badge" data-ch="${ch}" aria-expanded="${view.missing}" title="kkanari">
+<button type="button" class="badge" data-ch="${ch}" aria-expanded="${view.missing ? 'true' : 'false'}" title="kkanari">
   <span class="dot"></span><span>${escape(label)}</span><span class="id">${escape(short)}</span>${view.pinned ? PIN_SVG : ''}
 </button>`
 }
@@ -203,7 +218,8 @@ export function mountPanel(options: PanelOptions = {}): HTMLElement | null {
     navigationType: navigationType(),
     want: takeWant(),
     segment: getSegment(),
-    missing: takeMissingFlag(),
+    missing: readGone(),
+    chose: readChose(),
   })
 
   const host = document.createElement(TAG)
@@ -221,6 +237,7 @@ export function mountPanel(options: PanelOptions = {}): HTMLElement | null {
   root.querySelector('.x')!.addEventListener('click', () => {
     try {
       session()?.setItem(PANEL_KEY, '0')
+      session()?.setItem(GONE_KEY, '')
     } catch {
       // 저장소를 못 쓰면 이번 화면에서만 닫힌다
     }
@@ -229,8 +246,12 @@ export function mountPanel(options: PanelOptions = {}): HTMLElement | null {
   root.querySelectorAll<HTMLButtonElement>('.seg button').forEach((b) =>
     b.addEventListener('click', () => {
       const t = b.dataset.t as PinTarget
-      if (b.getAttribute('aria-pressed') === 'true') return
+      // 사내 배포 응답에는 고정 표시가 없어 실제 상태와 눌린 표시가 다를 수 있다. 그때는 눌린 것도 다시 누를 수 있어야 한다
+      if (b.getAttribute('aria-pressed') === 'true' && !view.assumed) return
       try {
+        session()?.setItem(CHOSE_KEY, t === 'off' ? '' : t)
+        session()?.setItem(GONE_KEY, '')
+        session()?.setItem(SEEN_KEY, '')
         session()?.setItem(WANT_KEY, t)
         // 고정하면 다음 화면에서도 패널이 떠 있어야 결과를 확인할 수 있다
         session()?.setItem(PANEL_KEY, '1')

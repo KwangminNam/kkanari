@@ -38,6 +38,35 @@ export function takeMissingPin(doc: { cookie: string }): boolean {
   }
 }
 
+/** 이 탭이 고정해서 보던 릴리스 */
+export const SEEN_KEY = '__kkanari_seen'
+/** 이 탭이 보던 릴리스가 끝났다. 값은 그 릴리스 ID, 무엇이었는지 모르면 '?' */
+export const GONE_KEY = '__kkanari_gone'
+
+/**
+ * 탭마다 "무엇을 고정해 보고 있었는지"를 기억해, 그것이 끝났는지 탭이 스스로 알아챈다.
+ * 엣지의 표시(쿠키)는 브라우저 전체에 하나라서 먼저 새로고침한 탭이 읽고 지운다. 다른 탭은 말없이 옛 버전을 보게 된다.
+ * 돌려주는 값: 끝난 릴리스 ID, 모르면 '?', 알릴 것이 없으면 null. 다시 고정되거나 사람이 닫을 때까지 계속 알린다.
+ */
+export function trackTab(storage: Pick<Storage, 'getItem' | 'setItem'> | null, pinnedRelease: string | null, cookieMissing: boolean): string | null {
+  try {
+    if (!storage) return cookieMissing ? '?' : null
+    if (pinnedRelease) {
+      storage.setItem(SEEN_KEY, pinnedRelease)
+      storage.setItem(GONE_KEY, '')
+      return null
+    }
+    const was = storage.getItem(SEEN_KEY)
+    if (was) {
+      storage.setItem(GONE_KEY, was)
+      storage.setItem(SEEN_KEY, '')
+    } else if (cookieMissing && !storage.getItem(GONE_KEY)) storage.setItem(GONE_KEY, '?')
+    return storage.getItem(GONE_KEY) || null
+  } catch {
+    return cookieMissing ? '?' : null
+  }
+}
+
 export function decidePanel(env: GateEnv): boolean {
   if (env.missing) return true
   let q: string | null = null
@@ -73,7 +102,8 @@ export function shouldShowPanel(): boolean {
   } catch {
     storage = null
   }
-  const missing = takeMissingPin(document)
-  ;(window as unknown as Record<string, unknown>)[MISSING_FLAG] = missing
-  return decidePanel({ search: window.location.search, storage, pinned: serverTiming('canary-pinned') === '1', missing })
+  const pinned = serverTiming('canary-pinned') === '1'
+  const gone = trackTab(storage, pinned ? serverTiming('canary-release') : null, takeMissingPin(document))
+  ;(window as unknown as Record<string, unknown>)[MISSING_FLAG] = gone
+  return decidePanel({ search: window.location.search, storage, pinned, missing: !!gone })
 }
