@@ -6,7 +6,7 @@ import type { CommandResult, Ctx, Status } from '../commands/context.js'
 import { buildStatus, type ActionResult } from '../commands/run.js'
 import { KVS_API_USD_PER_CALL, measure, newTickCache, peek, type TickCache } from '../commands/tick.js'
 import { tickTarget } from '../core/tick.js'
-import { nextCommands, progressLine, visitorsLine } from '../format.js'
+import { nextCommands, progressLine, visitorsLine, withConfig } from '../format.js'
 import type { KvsView } from '../ports/index.js'
 
 /**
@@ -168,7 +168,7 @@ export function startUi(ctx: Ctx, opts: UiOptions): Promise<UiServer> {
       status,
       visitors: visitorsLine(status),
       progress: progressLine(status, Math.floor(at / 1000)),
-      next: nextCommands(status),
+      next: nextCommands(status).map((n) => ({ ...n, command: withConfig(n.command, ctx.configFlag) })),
       siteUrl: ctx.config.provider.siteUrl,
       kvsCalls: calls,
       kvsUsd: calls * KVS_API_USD_PER_CALL,

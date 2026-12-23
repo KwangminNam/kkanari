@@ -101,6 +101,35 @@ export async function resolveReleaseId(
   return { id, note: `커밋하지 않은 변경이 있어 릴리스 ID를 ${id}로 정했다 (커밋하면 ${head} 같은 해시만 쓴다)` }
 }
 
+/** 한 번에 받아 볼 파일 수. 화면이 처음 읽는 JS와 CSS는 대개 이 안에 든다 */
+const PUBLIC_CHECK_MAX = 20
+
+/**
+ * 릴리스의 JS와 CSS를 사이트 주소로 받아 본다. 문제가 있으면 그 설명, 없으면 null.
+ * SPA 오류 응답은 없는 파일에도 200과 index.html을 준다. 그래서 상태 코드만 보지 않고 내용을 본다:
+ * 올린 것의 MD5를 알면 그것과 비교하고, 모르면(KMS 버킷) HTML이 온 것을 실패로 본다.
+ */
+export async function publicProblem(ctx: Pick<Ctx, 'config' | 'fetch'>, release: string, files: { path: string; md5: string | null }[]): Promise<string | null> {
+  const { siteUrl, prefix } = ctx.config.provider
+  const code = files.filter((f) => /\.(js|mjs|css)$/.test(f.path))
+  const picked = (code.length ? code : files.filter((f) => !/\.html?$/i.test(f.path)).slice(0, 1)).slice(0, PUBLIC_CHECK_MAX)
+  for (const file of picked) {
+    const url = `${siteUrl}/${prefix}/${release}/${file.path}`
+    try {
+      const res = await ctx.fetch(url)
+      if (res.status !== 200) return `${url}: 응답 ${res.status}`
+      if (file.md5 !== null) {
+        if (createHash('md5').update(res.body).digest('hex') !== file.md5) return `${url}: 올린 파일과 내용이 다르다. 오류 응답이 다른 파일을 대신 준 것일 수 있다`
+      } else if (/^\s*<(!doctype|html)/i.test(res.body.subarray(0, 200).toString('utf8'))) {
+        return `${url}: 파일 대신 HTML이 왔다. 오류 응답이 index.html을 대신 준 것일 수 있다`
+      }
+    } catch (e) {
+      return `${url}: ${(e as Error).message}`
+    }
+  }
+  return null
+}
+
 function runBuild(command: string, cwd: string, env: Record<string, string>): Promise<number> {
   return new Promise((done, reject) => {
     const child = spawn(command, { cwd, shell: true, stdio: 'inherit', env: { ...process.env, ...env } })
@@ -133,7 +162,9 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
     const bad = unknownPlan(config, args.plan)
     if (bad) return { ok: false, exitCode: 2, message: `${bad}. 아무것도 바꾸지 않았다` }
   }
-  const again = (release: string) => (args.preview ? `kkanari canary --preview --release ${release}` : canaryCommand({ release, plan: args.plan ?? null, weight: args.weight ?? null }))
+  // 안내는 처음 준 옵션을 그대로 싣는다. 빠뜨리면 안내대로 쳤을 때 다른 비율로 나가거나 교체가 거절된다
+  const given = { plan: args.plan ?? null, weight: args.weight ?? null, replace: args.replace === true, preview: args.preview === true }
+  const again = (release: string) => canaryCommand({ release, ...given })
 
   // 1. 명령을 친 순간의 상태. 여기서 본 카나리가 시작할 때 달라져 있으면 하지 않는다
   const before = await ctx.store.read()
@@ -162,6 +193,8 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
   let release: string
   let uploaded = 0
   let skipped = 0
+  /** 방문자가 받을 주소로 받아 볼 파일 */
+  let published: { path: string; md5: string | null }[] = []
   if (args.release !== undefined) {
     release = args.release
     // 없는 ID를 주면 지금 폴더의 코드를 빌드해 내보내는 일이 없게 한다 (끝 글자가 빠진 ID 등)
@@ -172,12 +205,13 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
         exitCode: 3,
         message:
           `릴리스 ${release}가 없거나 업로드가 끝나지 않았다. 아무것도 바꾸지 않았다.\n` +
-          `--release는 이미 올라간 릴리스만 받는다. 지금 코드를 새로 올리려면: kkanari canary --id ${release}`,
+          `--release는 이미 올라간 릴리스만 받는다. 지금 코드를 새로 올리려면: ${canaryCommand({ id: release, ...given })}`,
       }
     }
     if (meta.app !== config.app) {
       return { ok: false, exitCode: 3, message: `릴리스 ${release}는 앱 '${meta.app}'이 올린 것이다. 아무것도 바꾸지 않았다` }
     }
+    published = await ctx.storage.listFiles(release)
   } else {
     const chosen = await resolveReleaseId(ctx, args)
     release = chosen.id
@@ -249,7 +283,7 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
         skipped = res.skipped
       } catch (e) {
         if (e instanceof ReleaseExistsError) {
-          return { ok: false, exitCode: 3, message: `${e.message}. 릴리스는 바꿀 수 없다. 방문자는 바뀌지 않았다. 새 ID로 올린다: kkanari canary --id <새 이름>` }
+          return { ok: false, exitCode: 3, message: `${e.message}. 릴리스는 바꿀 수 없다. 방문자는 바뀌지 않았다. 새 ID로 올린다: ${canaryCommand({ id: '<새 이름>', ...given })}` }
         }
         return {
           ok: false,
@@ -259,33 +293,21 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
       }
     }
 
-    // 방문자가 받을 주소로 실제로 받아 본다. 버킷 정책이나 배포 설정이 막고 있으면 카나리 방문자가 깨진 화면을 본다
-    if (!ctx.dryRun && config.provider.siteUrl) {
-      const asset = files.find((f) => /\.(js|css)$/.test(f.path)) ?? files.find((f) => !/\.html?$/i.test(f.path))
-      if (asset) {
-        const url = `${config.provider.siteUrl}/${prefix}/${release}/${asset.path}`
-        let got: string
-        try {
-          const res = await ctx.fetch(url)
-          // SPA 오류 응답은 없는 파일에도 200과 index.html을 준다. 상태 코드가 아니라 내용을 비교한다
-          got =
-            res.status !== 200
-              ? `응답 ${res.status}`
-              : createHash('md5').update(res.body).digest('hex') === asset.md5
-                ? ''
-                : '올린 파일과 내용이 다르다. 오류 응답이 다른 파일을 대신 준 것일 수 있다'
-        } catch (e) {
-          got = (e as Error).message
-        }
-        if (got) {
-          return {
-            ok: false,
-            exitCode: 3,
-            message:
-              `올린 파일을 사이트 주소로 받지 못했다 (${url}: ${got}). 방문자는 바뀌지 않았다.\n` +
-              `배포의 오리진이 이 버킷인지, 사내 배포가 ${prefix}/ 폴더를 지우지 않는지 확인한다. 확인한 뒤: ${again(release)}`,
-          }
-        }
+    published = files.map((f) => ({ path: f.path, md5: f.md5 }))
+  }
+
+  // 방문자가 받을 주소로 실제로 받아 본다. 버킷 정책이나 배포 설정이 막고 있으면 카나리 방문자가 깨진 화면을 본다.
+  // 이미 올라간 릴리스(--release)도 본다. 원인을 고치지 않고 안내된 명령만 다시 쳐도 그대로 나가면 안 된다
+  if (!ctx.dryRun && config.provider.siteUrl) {
+    const bad = await publicProblem(ctx, release, published)
+    if (bad) {
+      return {
+        ok: false,
+        exitCode: 3,
+        message:
+          `올린 파일을 사이트 주소로 받지 못했다 (${bad}). 방문자는 바뀌지 않았다.\n` +
+          `배포의 오리진이 이 버킷인지, 사내 배포가 ${prefix}/ 폴더를 지우지 않는지 확인한다. 확인한 뒤: ${again(release)}`,
+        ...(before.channelState === 'ok' ? { status: buildStatus(ctx, before) } : {}),
       }
     }
   }

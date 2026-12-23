@@ -17,6 +17,8 @@ export interface Ctx {
   metrics: () => Promise<MetricProvider>
   /** 배포·함수·버킷 정책을 읽는다. doctor만 쓴다 */
   infra: Infra
+  /** 명령에 준 --config 값. 안내하는 명령에 그대로 붙인다 */
+  configFlag?: string
 }
 
 /**

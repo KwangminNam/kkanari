@@ -220,3 +220,17 @@ export function formatPrunePlan(items: PruneItem[], retention: { keep: number; m
   lines.push(`기준: 최근 ${retention.keep}개와, 올리거나 쓴 지 ${retention.minAgeDays}일이 안 된 것은 남긴다 (설정의 retention)`)
   return lines.join('\n')
 }
+
+const COMMAND_WORDS = 'canary|set|rollback|finish|approve|pause|resume|status|watch|segment|fix|unfix|preview|doctor|prune|list|history|tick|ui'
+
+/**
+ * 안내하는 명령에 `--config`를 붙인다. 출력에 나오는 `kkanari <명령>`을 모두 `kkanari --config <경로> <명령>`으로 바꾼다.
+ * 설정 파일을 지정해 시작한 사람이 안내된 명령을 그대로 치면, 기본 설정 파일의 다른 앱에 적용된다.
+ * 안내 문구가 여러 곳에 흩어져 있어 출력하는 곳 한 군데에서 한다.
+ */
+export function withConfig(text: string, configFlag: string | undefined): string {
+  if (!configFlag) return text
+  const path = /^[\w./@:+-]+$/.test(configFlag) ? configFlag : `'${configFlag.replace(/'/g, `'\\''`)}'`
+  return text.replace(new RegExp(`kkanari (?=(?:${COMMAND_WORDS})(?![\\w-]))`, 'g'), () => `kkanari --config ${path} `)
+}
+

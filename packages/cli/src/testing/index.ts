@@ -207,6 +207,11 @@ export class MemoryReleaseStorage implements ReleaseStorage {
     return [...this.history].reverse().filter((h) => h.at >= since.toISOString())
   }
 
+  async listFiles(releaseId: string) {
+    this.check()
+    return [...(this.releases.get(releaseId) ?? new Map<string, string>())].map(([path, md5]) => ({ path, md5 }))
+  }
+
   async listFolders() {
     this.check()
     return [...this.releases.keys()].sort()

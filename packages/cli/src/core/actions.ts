@@ -108,11 +108,14 @@ export const MAX_PREVIEWS = 10
  * 사람에게 안내하는 `kkanari canary …` 명령. 안내는 모두 이것으로 만든다.
  * 처음에 준 일정이나 비율을 빠뜨리면 안내대로 쳤을 때 다른 비율로 나간다
  */
-export function canaryCommand(o: { release?: string; plan?: string | null; weight?: number | null }): string {
+export function canaryCommand(o: { release?: string; id?: string; plan?: string | null; weight?: number | null; replace?: boolean; preview?: boolean }): string {
   let cmd = 'kkanari canary'
+  if (o.preview) cmd += ' --preview'
   if (o.release) cmd += ` --release ${o.release}`
+  else if (o.id) cmd += ` --id ${o.id}`
   if (o.weight !== undefined && o.weight !== null) cmd += ` --weight ${o.weight}`
   else if (o.plan && o.plan !== DEFAULT_PLAN) cmd += ` --plan ${o.plan}`
+  if (o.replace) cmd += ' --replace'
   return cmd
 }
 

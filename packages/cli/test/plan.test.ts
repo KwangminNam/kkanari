@@ -209,11 +209,12 @@ describe('일정 고르기: 보여 주기와 안내 (R5)', () => {
   })
   it('P-34 사이트 주소로 받지 못해 멈췄을 때 이어 갈 명령에 --plan이 그대로 붙는다', async () => {
     const ctx = ctxWithPlans()
-    ctx.fetch = async () => ({ status: 403 })
+    const real = ctx.fetch
+    ctx.fetch = async () => ({ status: 403, headers: {}, body: Buffer.from('') })
     const r = await cli(ctx, `canary --id ${A} --skip-build --plan slow`, { cwd: makeDist(A).cwd })
     expect(r.code).toBe(3)
     expect(r.err).toContain(`kkanari canary --release ${A} --plan slow`)
-    ctx.fetch = async () => ({ status: 200 })
+    ctx.fetch = real
     expect((await cli(ctx, /kkanari canary --release \S+ --plan \S+/.exec(r.err)![0])).code).toBe(0)
     expect(ctx.store.channel).toMatchObject({ weight: 1 })
   })

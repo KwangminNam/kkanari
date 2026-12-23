@@ -123,6 +123,13 @@ export class S3ReleaseStorage implements ReleaseStorage {
     return out
   }
 
+  async listFiles(releaseId: string): Promise<{ path: string; md5: string | null }[]> {
+    const base = this.key(releaseId) + '/'
+    return (await this.listKeys(base))
+      .map((o) => ({ path: o.key.slice(base.length), md5: /^[0-9a-f]{32}$/.test(o.etag) ? o.etag : null }))
+      .filter((f) => f.path && f.path !== '_release.json')
+  }
+
   private async getJson<T>(key: string): Promise<{ value: T; etag: string } | null> {
     try {
       const res = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }))

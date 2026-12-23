@@ -119,6 +119,8 @@ export interface ReleaseStorage {
   listHistory(limit: number): Promise<HistoryEntry[]>
   /** 이 시각 이후의 이력 전부. 정리(prune)가 최근에 쓰인 릴리스를 가려내는 데 쓴다 */
   listHistorySince(since: Date): Promise<HistoryEntry[]>
+  /** 릴리스 폴더의 파일(`_release.json` 제외). md5는 버킷이 KMS로 암호화하면 알 수 없어 null이다 */
+  listFiles(releaseId: string): Promise<{ path: string; md5: string | null }[]>
   /** 도구 폴더 바로 아래의 폴더 이름. 내부 폴더(`_canary`)는 뺀다. 릴리스가 아닌 것도 섞여 있을 수 있다 */
   listFolders(): Promise<string[]>
   /** 릴리스 폴더를 통째로 지운다. `_release.json`을 먼저 지워, 도중에 끊겨도 완성된 릴리스로 보이지 않게 한다. 지운 파일 수를 돌려준다 */

@@ -17,7 +17,7 @@ export function findConfigPath(cwd: string, explicit?: string): string {
     const path = resolve(cwd, name)
     if (existsSync(path)) return path
   }
-  throw new ConfigLoadError(`설정 파일(kkanari.config.ts)이 ${cwd}에 없다. \`kkanari init\`으로 만들거나 --config로 지정한다`)
+  throw new ConfigLoadError(`설정 파일(kkanari.config.ts)이 ${cwd}에 없다. 만드는 법은 docs/adoption.md의 "설정 파일을 만든다"에 있다. 다른 곳에 있으면 --config <경로>로 지정한다`)
 }
 
 export async function loadConfig(path: string): Promise<ResolvedConfig> {

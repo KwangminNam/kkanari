@@ -10,7 +10,9 @@ import { KVS_API_USD_PER_CALL, describeEvent, newTickCache, planDurationSec, tic
 import { planOf, unknownPlan } from './core/actions.js'
 import { parseDuration, type ResolvedConfig } from './core/config.js'
 import { BOOLEAN_FLAGS, checkFlags } from './flags.js'
-import { bytes, formatHistory, formatPrunePlan, formatReleases, formatStatus, nextCommands, stillLine, visitorsLine } from './format.js'
+import { bytes, formatHistory, formatPrunePlan, formatReleases, formatStatus, nextCommands, stillLine, visitorsLine, withConfig } from './format.js'
+
+export { withConfig }
 import { list, prune, prunePlan } from './commands/releases.js'
 import { ConfigLoadError, findConfigPath, loadConfig } from './load-config.js'
 
@@ -131,8 +133,10 @@ async function terminalConfirm(question: string): Promise<boolean> {
 }
 
 /** 명령 하나를 실행하고 종료 코드를 돌려준다. 프로세스를 끝내지 않는다(테스트가 그대로 부른다) */
-export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Promise<number> {
+export async function runCli(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Promise<number> {
   const { flags, positionals } = parseFlags(argv)
+  const configFlag = typeof flags.config === 'string' ? flags.config : undefined
+  const io: CliIo = configFlag ? { ...rawIo, stdout: (t) => rawIo.stdout(withConfig(t, configFlag)), stderr: (t) => rawIo.stderr(withConfig(t, configFlag)) } : rawIo
   const [command, ...rest] = positionals
   const json = flags.json === true
   const ci = !!io.env.CI
@@ -149,8 +153,10 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
   }
   /** 친 명령에서 ID만 바꾼 것. 옵션(--config 포함)은 그대로 둔다 */
   const sameCommandFor = (given: string, actual: string): string => {
-    const at = argv.lastIndexOf(given)
-    return `kkanari ${argv.map((a, i) => (i === at ? actual : a)).join(' ')}`
+    // --config는 출력할 때 한꺼번에 붙인다(withConfig). 여기서 또 넣으면 두 번 들어간다
+    const kept = argv.filter((a, i) => !(a === '--config' || a.startsWith('--config=') || argv[i - 1] === '--config'))
+    const at = kept.lastIndexOf(given)
+    return `kkanari ${kept.map((a, i) => (i === at ? actual : a)).join(' ')}`
   }
 
   if (RENAMED[command]) return fail(2, `'${command}' 명령은 없어졌다. ${RENAMED[command]}`)
@@ -167,10 +173,10 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
   const dryRun = flags['dry-run'] === true
   let config: ResolvedConfig | undefined
   const createCtx = async (): Promise<Ctx> => {
-    if (deps.createCtx) return deps.createCtx({ dryRun, log })
+    if (deps.createCtx) return Object.assign(await deps.createCtx({ dryRun, log }), configFlag ? { configFlag } : {})
     const configPath = findConfigPath(io.cwd, typeof flags.config === 'string' ? flags.config : undefined)
     config = await loadConfig(configPath)
-    return createAwsContext(config, { log, dryRun, configPath })
+    return Object.assign(await createAwsContext(config, { log, dryRun, configPath }), configFlag ? { configFlag } : {})
   }
   const number = (value: unknown, name: string): number | null => {
     const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN

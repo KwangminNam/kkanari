@@ -17,7 +17,8 @@ describe('한 바퀴 (알파의 목표)', () => {
     expect(ctx.storage.owner).toBe('shop')
     expect(ctx.storage.metas.get(A)).toMatchObject({ app: 'shop', files: 4 })
     // 방문자가 받을 주소로 실제로 받아 봤다
-    expect(ctx.fetched).toEqual([`https://shop.example.com/_kk/${A}/assets/main.css`])
+    // 올린 JS와 CSS를 모두 사이트 주소로 받아 본다
+    expect([...ctx.fetched].sort()).toEqual([`https://shop.example.com/_kk/${A}/assets/main.css`, `https://shop.example.com/_kk/${A}/assets/main.js`])
 
     const up = await cli(ctx, `set 30 ${A}`)
     expect(up.code).toBe(0)
@@ -139,15 +140,16 @@ describe('카나리 시작의 순서와 거절 (C)', () => {
   })
   it('C-17 올린 파일을 사이트 주소로 받지 못하면 시작하지 않고, 이어 갈 명령에 처음 옵션을 그대로 붙인다', async () => {
     const ctx = makeCtx()
-    ctx.fetch = async () => ({ status: 403 })
+    const real = ctx.fetch
+    ctx.fetch = async () => ({ status: 403, headers: {}, body: Buffer.from('') })
     const { cwd } = makeDist(A)
     const r = await cli(ctx, `canary --id ${A} --skip-build --weight 1`, { cwd })
     expect(r.code).toBe(3)
     expect(r.err).toContain('응답 403')
     expect(r.err).toContain(`kkanari canary --release ${A} --weight 1`)
     expect(ctx.store.channel!.canary).toBeNull()
-    // 안내한 명령을 그대로 치면 처음 뜻대로(1%) 시작한다
-    ctx.fetch = async () => ({ status: 200 })
+    // 원인을 고친 뒤 안내한 명령을 그대로 치면 처음 뜻대로(1%) 시작한다
+    ctx.fetch = real
     const cmd = /kkanari canary --release \S+ --weight \S+/.exec(r.err)![0]
     expect((await cli(ctx, cmd)).code).toBe(0)
     expect(ctx.store.channel).toMatchObject({ canary: A, weight: 1 })
