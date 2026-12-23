@@ -1,215 +1,131 @@
-# 자동 롤백용 지표 연결
+# 자동 롤백: 기준과 지표 연결
 
-자동 롤백(`guard`)은 "canary 릴리스와 stable 릴리스의 오류율"을 비교한다. 그러려면 오류 수집 도구가 **릴리스별로** 표본 수와 오류 수를 알려 줄 수 있어야 한다. 그래서 어느 도구든 두 가지가 필요하다.
+`guard`를 설정하면 자동 진행(스케줄러, `kkanari watch`)이 비율을 올리기 전에 카나리의 오류율을 본다. 나쁘면 롤백하고, 판단할 수 없으면 올리지 않는다.
 
-1. 앱이 수집 도구에 **릴리스 ID를 넘긴다.** `@kkanari/runtime`의 `release` 값이다.
-2. `kkanari.config.ts`의 `guard.provider`에 그 도구를 적는다.
+## 무엇과 무엇을 비교하나
 
-| 도구 | `type` | 상태 |
-|---|---|---|
-| CloudWatch 지표 | `cloudwatch` | ✅ 실제 AWS에서 자동 진행·자동 롤백 확인 |
-| Sentry | `sentry` | 단위 테스트만 (요청 형식·응답 해석·쪽 넘기기). 실제 계정으로는 확인하지 않음 |
-| Datadog RUM | `datadog-rum` | 단위 테스트만. 실제 계정으로는 확인하지 않음 |
-| 직접 만든 HTTP 엔드포인트 | `http` | 단위 테스트만 |
-| 직접 짠 코드 | `custom` | 실제 AWS에서 자동 진행·자동 롤백 확인 (실측에 썼다) |
+**카나리**와 **나머지**를 비교한다. 나머지는 "전체 − 카나리"다.
 
-판정 방식은 도구와 상관없이 같다: [design.md 8.2](design.md#82-판정).
+"카나리가 아닌 것"을 따로 묻지 않고 전체에서 빼는 이유는, 사내 배포의 빌드가 릴리스 ID를 보내지 않기 때문이다. kkanari는 카나리 빌드에만 ID를 넣는다. 그래서 지표 도구에는 두 가지를 묻는다.
 
-토큰과 키는 설정 파일에 적을 수 없다. 환경변수 **이름**만 적고, `tick`·`watch`가 도는 곳(CI 등)에 그 환경변수를 넣는다.
+1. 릴리스 ID가 `<카나리 ID>`인 표본 수와 오류 수
+2. 릴리스 ID와 상관없이 **전체** 표본 수와 오류 수
 
----
+"표본"은 세션이나 페이지뷰이고, "오류"는 그중 오류가 난 것의 수다.
 
-## CloudWatch 지표
-
-같은 AWS 계정 안이라 키를 따로 둘 필요가 없다. `tick`·`watch`를 돌리는 역할에 `cloudwatch:GetMetricData` 권한만 더한다.
+## 규칙 두 가지
 
 ```ts
 guard: {
-  provider: {
-    type: 'cloudwatch',
-    namespace: 'Shop/Web',
-    samplesMetric: 'Sessions',        // 표본 수
-    errorsMetric: 'ErrorSessions',    // 오류가 난 표본 수
-    // releaseDimension: 'Release',   // 릴리스 ID가 들어 있는 차원 이름 (기본값)
-    // dimensions: { Environment: 'production' },  // 함께 걸 고정 차원
-    // errorsAre: 'sessions',         // 오류 지표가 "오류 횟수"면 'events'
-    // region: 'ap-northeast-2',      // 기본값은 provider.region
-  },
-  rules: [{ metric: 'errorRate', compare: 'stable', maxIncrease: 0.5 }],
-},
-```
-
-지표에 **릴리스 ID 차원**이 붙어 있어야 한다. 남기는 방법은 여럿이다.
-
-- 백엔드나 수집용 Lambda가 `PutMetricData`로 남긴다.
-
-  ```json
-  { "MetricName": "Sessions",      "Dimensions": [{ "Name": "Release", "Value": "c3d4e5f" }], "Value": 1 }
-  { "MetricName": "ErrorSessions", "Dimensions": [{ "Name": "Release", "Value": "c3d4e5f" }], "Value": 1 }
-  ```
-
-- 앱 로그를 CloudWatch Logs에 남긴다면, JSON 로그의 `release` 필드를 차원으로 쓰는 **지표 필터**를 만든다.
-- CloudWatch Embedded Metric Format(EMF)으로 로그와 지표를 함께 남긴다.
-
-> **CloudWatch RUM의 기본 지표는 그대로 쓸 수 없다.** AWS 문서 기준으로 RUM 지표(`AWS/RUM`의 `SessionCount`, `JsErrorCount` 등)에는 앱 버전 차원이 없고, 추가 차원도 브라우저·국가·기기 같은 것뿐이다. "오류가 난 세션 수" 지표도 없다. RUM을 쓴다면 위 방법으로 릴리스 차원이 붙은 지표를 따로 남긴다.
-
-오류 지표가 "오류가 난 세션 수"가 아니라 "오류 횟수"라면 `errorsAre: 'events'`로 둔다. 표본 수를 넘지 않게 잘라서 쓰지만, 한 세션에서 여러 번 나는 오류가 과장된다. 가능하면 세션 단위로 센다.
-
-CloudWatch로는 오류 **종류**를 알 수 없어 `newIssues` 규칙은 쓸 수 없다(설정 검증에서 거부한다).
-
----
-
-## Sentry
-
-```ts
-// 앱
-import * as Sentry from '@sentry/react'
-import { release } from '@kkanari/runtime'
-
-Sentry.init({ dsn: '…', release })
-```
-
-```ts
-// kkanari.config.ts
-guard: {
-  provider: {
-    type: 'sentry',
-    org: 'my-org',
-    project: 'shop',
-    // tokenEnv: 'SENTRY_AUTH_TOKEN',   // 기본값
-    // host: 'https://sentry.io',       // 자체 설치면 그 주소
-    // environment: 'production',
-  },
+  provider: { /* 아래 "지표 연결" */ },
   rules: [
-    { metric: 'errorRate', compare: 'stable', maxIncrease: 0.5 },
-    { metric: 'newIssues', max: 0 },
+    { metric: 'errorRate', compare: 'rest', maxIncrease: 0.5 },   // 나머지보다 50% 넘게 높으면 실패
+    { metric: 'errorRate', max: 0.05 },                           // 5%를 넘으면 실패
   ],
-},
-```
-
-- 표본 = 세션 수(Release Health), 오류 = 정상이 아닌 세션(errored, crashed, abnormal), 오류 종류 = 그 릴리스의 이슈 ID
-- 앱에서 세션 추적이 켜져 있어야 한다.
-- `init`은 `newIssues` 규칙을 주석으로만 넣는다. 실제 Sentry로 검증하기 전이라 기본으로 켜지 않는다.
-
-### `newIssues` 규칙을 켤 때
-
-"canary에만 있는 오류 종류"를 센다. 오판을 줄이려고
-
-- stable의 오류 종류는 카나리 구간이 아니라 **최근 7일**(`guard.issueBaseline`)까지 넓혀 본다. 드물게 나는 기존 오류가 마침 canary에서만 났다고 새 오류로 세지 않는다.
-- 오류 종류 목록이 상한(Sentry 1,000개, Datadog 1,000개)에서 잘렸으면 이 규칙으로는 판정하지 않는다.
-- 이 규칙은 통계 검정 없이 개수로 판정한다. 트래픽이 적으면 `max`를 1 이상으로 둔다.
-
----
-
-## Datadog RUM
-
-```ts
-// 앱
-import { datadogRum } from '@datadog/browser-rum'
-import { release } from '@kkanari/runtime'
-
-datadogRum.init({ applicationId: '…', clientToken: '…', site: 'datadoghq.com', service: 'shop', version: release })
-```
-
-```ts
-// kkanari.config.ts
-guard: {
-  provider: {
-    type: 'datadog-rum',
-    applicationId: '…',
-    // site: 'datadoghq.com',           // EU면 'datadoghq.eu', 그 밖에 'us5.datadoghq.com', 'ap1.datadoghq.com' 등
-    // apiKeyEnv: 'DD_API_KEY',         // 기본값
-    // appKeyEnv: 'DD_APP_KEY',         // 기본값. rum_apps_read 권한이 있어야 한다
-    // extraQuery: 'env:production',
-  },
-  rules: [{ metric: 'errorRate', compare: 'stable', maxIncrease: 0.5 }],
-},
-```
-
-- "Aggregate RUM events" API(`POST /api/v2/rum/analytics/aggregate`)로 센다.
-- 표본 = `@type:session` 수, 오류 = 그중 `@session.error.count:>0`인 세션 수, 오류 종류 = `@type:error`를 `@issue.id`로 묶은 값
-
-> **확인하지 못한 부분이 있다.** Datadog 문서에서 엔드포인트, 요청·응답 형식, `@session.error.count`는 확인했다. 그러나 브라우저 RUM에서 버전을 거르는 검색어(`version:<릴리스>`로 보인다)와 오류 종류 속성 이름(`@issue.id`)은 문서에 명시가 없었다. RUM 탐색기에서 실제 이름을 확인하고 다르면 바꾼다.
->
-> ```ts
-> versionQuery: '@version:{release}',   // {release}가 릴리스 ID로 바뀐다
-> issueFacet: '@error.issue_id',
-> ```
-
----
-
-## 직접 만든 HTTP 엔드포인트
-
-내장되지 않은 도구(New Relic, Grafana, 사내 로그 등)는 릴리스별 숫자를 돌려주는 엔드포인트를 하나 두면 연결된다.
-
-```ts
-guard: {
-  provider: {
-    type: 'http',
-    url: 'https://metrics.internal.example.com/kkanari?app=shop',
-    headersEnv: { Authorization: 'METRICS_TOKEN' },   // 헤더 값은 환경변수에서 읽는다
-  },
-  rules: [{ metric: 'errorRate', compare: 'stable', maxIncrease: 0.5 }],
-},
-```
-
-kkanari가 보내는 요청과 받아야 하는 응답
-
-```
-GET <url>?release=c3d4e5f&since=2026-12-20T01:00:00.000Z&until=2026-12-20T01:30:00.000Z
-
-200
-{ "samples": 4812, "errored": 10, "issueIds": ["abc", "def"] }
-```
-
-- `samples`: 그 구간에 그 릴리스의 표본(세션·페이지뷰) 수
-- `errored`: 그중 오류가 난 표본 수 (`samples` 이하)
-- `issueIds`: 오류 종류 식별자. 생략해도 된다(`newIssues` 규칙을 안 쓸 때)
-- 200이 아니거나 형식이 틀리면 판정을 보류한다. 올리지도 내리지도 않는다.
-
----
-
-## 직접 짠 코드
-
-엔드포인트를 두기 어려우면 설정 파일 옆에 모듈을 두고 SDK를 직접 부른다.
-
-```ts
-guard: {
-  provider: { type: 'custom', module: './kkanari-metrics.mjs' },
-  rules: [{ metric: 'errorRate', compare: 'stable', maxIncrease: 0.5 }],
-},
-```
-
-```js
-// kkanari-metrics.mjs
-export default {
-  /** @param {{ release: string, since: Date, until: Date }} input */
-  async getStats({ release, since, until }) {
-    // 예: 사내 로그 저장소, New Relic NerdGraph, BigQuery 등에서 조회한다
-    const { sessions, errorSessions } = await queryMyLogs({ release, since, until })
-    return { samples: sessions, errored: errorSessions, issueIds: [] }
-  },
 }
 ```
 
-예외를 던지면 판정을 보류한다. 3번 연속 실패하면 알림이 간다.
+| 규칙 | 실패 조건 | 쓸모 |
+|---|---|---|
+| 비교 (`compare: 'rest'`) | 카나리 오류율 > 나머지 오류율 × (1 + `maxIncrease`) | 원래 오류율이 얼마든 "이 기능 때문에 나빠졌나"를 본다 |
+| 상한 (`max`) | 카나리 오류율 > `max` | 나머지 표본이 모자랄 때도 동작하는 안전선 |
 
----
+**둘을 함께 두는 것을 권한다.** 비교 규칙은 나머지 표본이 모자라면 판정하지 않는다. 그때 보호해 주는 것은 상한 규칙뿐이다.
 
-## 연결됐는지 확인하기
+비교 규칙에는 바닥(`minErrorRate`, 기본 0.5%)이 있다. 카나리 오류율이 이보다 낮으면 나머지가 0%여도 통과다. 오류 1건으로 "무한대 배 증가"가 되는 것을 막는다.
 
-**잘못 연결돼도 오류가 나지 않는다.** 릴리스 ID가 안 넘어가거나 검색어가 틀리면 지표 도구는 오류가 아니라 0을 돌려준다. 그러면 canary가 망가져도 롤백되지 않고 "표본 부족"에 머문다. 그래서 두 가지로 잡는다.
+## 판정은 다섯 가지
 
-- `kkanari doctor`가 stable 릴리스의 최근 24시간 지표를 조회해 표본이 0이면 경고한다. stable에는 트래픽이 있으니 0이면 연결 문제다. 카나리를 시작하기 전에 돌린다.
-- canary가 1시간(`guard.insufficientAlert`) 넘게 표본 부족이면 tick이 한 번 알린다. stable에는 표본이 있는데 canary만 0이면 "릴리스 ID가 안 붙고 있다"고 알린다.
+| 판정 | 뜻 | 자동 진행이 하는 일 |
+|---|---|---|
+| 통과 | 표본이 충분하고 규칙을 모두 지켰다 | 대기 시간이 지났으면 다음 단계로 올린다 |
+| 실패 | 규칙 하나를 어겼고, 우연으로 보기 어렵다 | 롤백한다 (`onFail: 'pause'`면 올리기만 멈춘다) |
+| 표본 부족 | 카나리나 나머지의 표본이 `minSamples`보다 적다 | 올리지 않고 기다린다. 1시간 이어지면 알린다 |
+| 읽지 못함 | 지표 도구가 답하지 않았거나 값이 이상하다 | 올리지도 롤백하지도 않고 알린다 |
+| 기준 없음 | 이 카나리는 `guard` 없이 시작했다 | 대기 시간만 보고 올린다 |
 
-```bash
-kkanari doctor
-kkanari status
+### 실패는 "우연이 아닐 때만"
+
+세션 30개 중 오류 2건이면 오류율 6.7%다. 상한이 5%여도 이것으로 롤백하면 안 된다. 실제 오류율이 5%여도 30개 중 2건 이상은 흔히 나온다.
+
+그래서 실패에는 조건이 하나 더 붙는다. **"실제 오류율이 기준과 같다고 할 때, 지금만큼(또는 더 많이) 오류가 나올 확률"이 5%보다 작아야 한다**(정확 이항 검정, `confidence` 기본 0.95).
+
+| 카나리 표본 | 오류 | 상한 5%일 때 |
+|---|---|---|
+| 30개 | 2개 (6.7%) | 실패 아님. 우연일 수 있다 |
+| 30개 | 15개 (50%) | **실패.** 표본이 적어도 명백하다 |
+| 400개 | 24개 (6%) | 실패 아님. 확률이 약 20%다 |
+| 400개 | 32개 (8%) | **실패** |
+
+- 명백히 망가진 빌드는 `minSamples`(기본 200)를 채우기 전에도 롤백된다. 다만 표본 20개까지는 무엇이든 실패로 보지 않는다.
+- 통과는 카나리 표본이 `minSamples` 이상일 때만 낸다. 표본이 적은 채로 올라가지 않는다.
+
+### 값이 이상하면 판단하지 않는다
+
+오류 수가 표본 수보다 많거나, 전체가 카나리보다 눈에 띄게 적으면 조회 조건이 틀린 것이다. 이때는 "읽지 못함"이다. 틀린 숫자로 올리거나 롤백하지 않는다.
+
+## 어느 구간을 보나
+
+기본은 **카나리를 시작한 때부터 지금까지**다(`window: 'rollout'`). `window: '10m'`처럼 주면 최근 그만큼만 본다.
+
+## 기준은 시작할 때 고정된다
+
+규칙, `minSamples`, `window`, `confidence`, `onFail`은 카나리를 시작할 때 KVS에 저장한다. 진행 중에 설정 파일을 고쳐도 나가고 있는 카나리의 기준은 바뀌지 않는다. 지표 도구의 주소와 토큰은 저장하지 않는다.
+
+## 지표 연결
+
+어느 도구든 **앱이 릴리스 ID를 그 도구에 넘겨야** 한다. `@kkanari/runtime`의 `release` 값이다(사내 배포의 빌드에서는 비어 있다).
+
+| 도구 | `type` | 확인한 정도 |
+|---|---|---|
+| 직접 만든 HTTP 주소 | `http` | 실제 AWS에서 자동 진행과 자동 롤백까지 (`custom`으로 감싼 가짜 지표) |
+| CloudWatch 지표 | `cloudwatch` | 단위 테스트만 (새 구조에서) |
+| Sentry | `sentry` | 단위 테스트만 |
+| Datadog RUM | `datadog-rum` | 단위 테스트만 |
+| 레포의 파일 | `custom` | `kkanari watch`에서만. 스케줄러에서는 쓸 수 없다 |
+
+### HTTP
+
+```ts
+provider: { type: 'http', url: 'https://metrics.internal/kkanari', headersEnv: { Authorization: 'METRICS_TOKEN' } }
 ```
 
 ```
-guard    정상  오류율 0.21% (stable 0.20%), 표본 4,812
+GET <url>?release=<id>&since=<ISO>&until=<ISO>   → { "samples": 1234, "errored": 5 }
+GET <url>?since=<ISO>&until=<ISO>                → 전체 (모든 릴리스 + 릴리스 ID가 없는 화면)
 ```
 
-`판단 보류 표본 0/200`이 계속되면 릴리스 ID가 수집 도구에 안 넘어가고 있는 것이다. 앱의 `release` 값이 `local`이면 빌드 플러그인이 빠진 것이다.
+### CloudWatch
+
+```ts
+provider: { type: 'cloudwatch', namespace: 'Shop/Web', samplesMetric: 'Sessions', errorsMetric: 'ErroredSessions' }
+```
+
+같은 지표를 **두 벌** 남겨야 한다. 릴리스 차원(기본 이름 `Release`)이 붙은 것과 붙지 않은 것이다. CloudWatch는 "이 차원을 뺀 나머지"를 조회할 수 없다. CloudWatch RUM의 기본 지표에는 버전 차원이 없어서 직접 남긴 지표를 쓴다.
+
+### Sentry
+
+```ts
+provider: { type: 'sentry', org: 'acme', project: 'shop-web', environment: 'production' }   // 토큰은 SENTRY_AUTH_TOKEN
+```
+
+앱에서 `Sentry.init({ release })`로 릴리스 ID를 넘긴다.
+
+### Datadog RUM
+
+```ts
+provider: { type: 'datadog-rum', applicationId: '…' }   // DD_API_KEY, DD_APP_KEY
+```
+
+앱에서 `datadogRum.init({ version: release })`로 넘긴다. 표본은 세션 수, 오류는 오류가 하나라도 난 세션 수다.
+
+## 스케줄러에서
+
+Lambda는 레포의 설정 파일을 읽지 않는다. 지표 연결은 Terraform 모듈의 `scheduler.metrics`에 같은 모양으로 적고, 토큰은 SSM 파라미터의 **이름**으로 준다(`scheduler.secrets`). 지표 연결을 S3나 KVS에서 읽게 하면, 거기에 쓸 수 있는 쪽이 주소를 바꿔 토큰을 다른 곳으로 보낼 수 있다.
+
+## 알아 둘 한계
+
+- **같은 지표를 여러 번 보는 데서 오는 오탐.** 카나리와 나머지의 오류율이 같아도, 1분마다 수백 번 검사하면 한 번쯤은 우연히 기준을 넘는다. 모의실험에서 잘못 롤백된 비율은 2~5%였다. 잘못된 롤백의 비용(다시 시작)이 나쁜 빌드를 놓치는 비용보다 작다고 보고 그대로 둔다.
+- **사내 배포가 도중에 오류를 만들면** 나머지의 오류율이 올라 비교 기준이 느슨해진다. 상한 규칙은 그대로 동작한다.
+- **API 장애처럼 양쪽이 함께 나빠지면** 비교 규칙으로는 롤백하지 않는다. 카나리 탓이 아니기 때문이다.
+- **방문자가 적으면** 표본이 찰 때까지 올라가지 않는다. 5분짜리 단계가 5분에 끝나지 않을 수 있다.

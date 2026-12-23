@@ -206,7 +206,20 @@ Caveats: your Terraform state contains the edge function's secret. Do not publis
 | `@kkanari/scheduler` | the Lambda entry point. Bundled into `infra/terraform/scheduler/index.mjs` |
 | `infra/terraform` | Terraform module: KeyValueStore, two functions, IAM, optional scheduler |
 
-Documents under `docs/` other than `restructure.md` still describe the previous structure.
+## Documentation
+
+The guides are in Korean for now.
+
+| Document | What it covers |
+|---|---|
+| [docs/adoption.md](docs/adoption.md) | Attaching to a live site, permissions, detaching |
+| [docs/operations.md](docs/operations.md) | A canary day step by step, schedules, targets, exit codes, when things go wrong |
+| [docs/metrics.md](docs/metrics.md) | Automatic rollback criteria and connecting a metrics tool |
+| [docs/design.md](docs/design.md) | How the edge function decides, the KVS value format, cost |
+| [infra/terraform/README.md](infra/terraform/README.md) | Terraform module variables and outputs |
+| [docs/restructure.md](docs/restructure.md) | What is built and what was measured on real AWS |
+
+Documents for the previous structure are in `docs/archive/v2/`.
 
 ## Development
 

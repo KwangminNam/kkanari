@@ -204,7 +204,18 @@ kkanari의 요금은 거의 전부 **CloudFront KeyValueStore API 호출**이다
 | `@kkanari/scheduler` | Lambda 진입점. 묶어서 `infra/terraform/scheduler/index.mjs`로 둔다 |
 | `infra/terraform` | Terraform 모듈: KeyValueStore, 함수 두 개, IAM, 선택으로 스케줄러 |
 
-`docs/` 아래에서 `restructure.md`를 뺀 문서는 아직 이전 구조를 설명한다.
+## 문서
+
+| 문서 | 내용 |
+|---|---|
+| [docs/adoption.md](docs/adoption.md) | 운영 중인 사이트에 붙이는 순서, 권한, 떼는 법 |
+| [docs/operations.md](docs/operations.md) | 카나리를 내보내는 날의 순서, 일정, 대상 지정, 종료 코드, 일이 틀어졌을 때 |
+| [docs/metrics.md](docs/metrics.md) | 자동 롤백의 기준과 지표 도구 연결 |
+| [docs/design.md](docs/design.md) | 엣지 함수의 판단 순서, KVS 값의 형식, 요금 |
+| [infra/terraform/README.md](infra/terraform/README.md) | Terraform 모듈의 변수와 출력 |
+| [docs/restructure.md](docs/restructure.md) | 어디까지 만들었고 실제 AWS에서 무엇을 확인했는지 |
+
+이전 구조의 문서는 `docs/archive/v2/`에 있다.
 
 ## 개발
 

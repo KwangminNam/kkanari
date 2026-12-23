@@ -19,7 +19,7 @@ output "viewer_response_function_arn" {
 }
 
 output "deploy_policy_json" {
-  description = "kkanari deploy에 필요한 IAM 정책. bucket_name이 없으면 null"
+  description = "kkanari canary에 필요한 IAM 정책(도구 폴더에 새 파일만 올린다). bucket_name이 없으면 null"
   value       = one(data.aws_iam_policy_document.deploy[*].json)
 }
 

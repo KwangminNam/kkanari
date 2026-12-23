@@ -1,153 +1,158 @@
-# 기존 환경에 도입하기
+# 운영 중인 사이트에 붙이기
 
-이미 S3 + CloudFront로 운영 중인 앱에 무중단으로 붙이는 절차다. 새 프로젝트는 [README](../README.md)의 빠른 시작을 따른다.
+이미 S3 + CloudFront로 서비스하는 사이트에 kkanari를 붙이는 순서다. 평소 배포 방식은 바꾸지 않는다.
 
-> 이 절차는 설계이고 실제 환경에서 연습해 보지 않았다. 운영에 적용하기 전에 테스트 계정에서 한 번 끝까지 해 본다. ([poc-checklist.md](poc-checklist.md))
+> 개인 AWS 계정의 테스트 사이트에서 끝까지 해 본 절차다([restructure.md](restructure.md)의 실측). 방문자가 많은 운영 사이트에서 해 본 적은 없다. 먼저 스테이징에서 한 번 끝까지 해 본다.
 
-## 원칙
+## 붙일 수 있는 사이트인지
 
-- **함수 연결을 맨 마지막에 둔다.** 그 전까지는 운영 중인 서비스에 영향이 없다.
-- 인프라(함수, KVS, 권한)는 지금 쓰는 IaC로 만든다. CLI는 KVS의 값과 S3 객체만 바꾼다.
-- 되돌리기는 함수 연결을 빼는 것이다. 루트의 옛 파일이 남아 있어 원래대로 돌아간다.
-
-## 먼저 확인할 것
-
-아래 중 하나라도 해당하면 도입하기 전에 해결하거나 포기한다.
-
-| 상황 | 판단 |
+| 조건 | 왜 |
 |---|---|
-| HTML이 CloudFront를 지나지 않는다 (백엔드 렌더링, Amplify Hosting, Vercel) | 대상이 아니다 |
-| CloudFront 앞에 다른 CDN이 HTML을 캐시한다 | 바깥 CDN의 HTML 캐시를 꺼야 한다. 안 끄면 **명령은 성공하는데 비율이 틀린다** |
-| 기본 동작의 viewer 이벤트에 Lambda@Edge가 있다 | CloudFront Function과 함께 붙일 수 없다. 지원하지 않는다 |
-| 기본 동작의 viewer-request에 CloudFront Function이 이미 있다 | 코드를 합쳐야 한다 ([아래](#기존-함수와-합치기)) |
-| 서비스 워커가 HTML을 캐시한다 | 지원하지 않는다 |
-| 서버가 있는 Next.js | 지원하지 않는다 |
+| 한 페이지 앱(SPA)이다. Vite나 CRA로 빌드한다 | 화면 요청 하나만 카나리의 `index.html`로 바꾸는 구조다. SSR, ISR, 여러 HTML 파일을 쓰는 사이트는 아직 받지 않는다 |
+| 빌드할 때 자산 주소의 앞부분(base)을 바꿀 수 있다 | 카나리 빌드의 파일은 `/_kk/<id>/` 아래에 올라간다 |
+| CloudFront의 오리진이 S3 버킷 하나다 | 카나리 파일도 같은 버킷의 `_kk/` 폴더에 둔다 |
+| 기본 캐시 동작의 viewer-request, viewer-response 자리가 비어 있다 | 이벤트 하나에 함수는 하나만 붙는다. 이미 쓰고 있으면 손으로 합쳐야 한다. `doctor --preflight`가 찾아 알린다 |
+| 앱에 `/_kk`로 시작하는 화면이 없다 | 있으면 `provider.prefix`와 모듈의 `prefix`를 다른 이름으로 바꾼다 |
 
-`kkanari doctor --preflight --distribution <id>`가 대부분을 찾아 준다.
+## 무엇이 생기나
 
-## 절차
+| 생기는 것 | 요금 |
+|---|---|
+| CloudFront KeyValueStore 하나 | 저장은 무료에 가깝다. **밖에서 API로 읽고 쓰는 것이 1,000번에 1달러다** ([design.md](design.md)의 "요금") |
+| CloudFront 함수 두 개 (viewer-request, viewer-response) | 요청 100만 건에 0.1달러. KVS를 읽는 함수는 요청 100만 건에 0.03달러가 더 든다 |
+| IAM 정책 문서 (배포용, 조작용, 정리용) | 없음 |
+| 버킷의 `_kk/` 폴더 | 올린 빌드의 저장 용량 |
+| (선택) 스케줄러: Lambda, EventBridge 스케줄, SNS 주제, 알람 두 개 | 1분마다 도는 Lambda. 한 달 약 43,200번 실행으로 무료 범위 안이다 |
 
-| 단계 | 하는 일 | 서비스 영향 |
-|---|---|---|
-| **0** | **기존 CI의 `aws s3 sync … --delete`에 `--exclude "releases/*"`를 넣는다** (또는 이관하는 동안 그 파이프라인을 멈춘다) | 없음 |
-| 1 | IaC에 모듈을 넣고 적용한다. 함수 연결은 아직 넣지 않는다 | 없음 |
-| 2 | 앱에 플러그인을 넣고 `kkanari.config.ts`를 만든다 (`kkanari link`) | 없음 |
-| 3 | `kkanari doctor --preflight` | 없음 |
-| 4 | `kkanari deploy` — 지금 운영 중인 커밋을 `releases/<id>/`에 올린다. 첫 배포라 바로 stable이 된다 | 없음 (루트 파일은 그대로) |
-| 5 | `kkanari simulate /`, `kkanari simulate /products/12` — 주소가 어디로 갈지 확인 | 없음 |
-| 6 | 배포에 함수 연결을 넣고 적용한다 | **전환 순간** |
-| 7 | `kkanari doctor --live https://<도메인>/`. 문제가 있으면 6의 연결을 빼고 다시 적용한다 | 원상 복구 |
-| 8 | CI의 `s3 sync` + 캐시 무효화 단계를 `kkanari deploy`로 바꾼다 | — |
-| 9 | 1~2주 뒤 루트의 옛 파일과 `/index.html`로 보내는 사용자 지정 오류 응답을 지운다 | — |
+## 순서
 
-### 0단계를 빠뜨리면
+함수를 배포에 **연결하는 것을 맨 뒤에** 둔다. 그 전까지는 방문자에게 아무 영향이 없다.
 
-`aws s3 sync dist s3://<버킷> --delete`는 `dist`에 없는 객체를 모두 지운다. 이관 중에 옛 파이프라인이 한 번만 돌아도 `releases/`가 통째로 사라진다. 6단계 이후라면 사이트가 죽는다. `doctor`가 CI 파일에서 이 패턴을 찾는다.
-
-### 4단계에서 주의
-
-첫 배포는 **지금 운영 중인 것과 같은 커밋**으로 한다. 6단계의 전환 순간에 사용자가 보는 내용이 바뀌지 않아야 문제가 생겼을 때 원인이 전환 자체인지 알 수 있다.
-
-### 기존 배포를 건드리기 부담스러우면
-
-같은 버킷을 보는 새 배포를 옆에 만들고 함수를 처음부터 붙여 임시 도메인으로 검증한다. 그다음 DNS만 옮긴다. 되돌리기는 DNS 원복이다.
-
-## 관리 방식별
-
-| 관리 방식 | 리소스 만들기 (1) | 전환 (6) | 되돌리기 |
-|---|---|---|---|
-| Terraform | 모듈 추가 후 apply | `function_association` 추가 후 apply | 블록 제거 후 apply |
-| CloudFormation | `kkanari init --print` 템플릿의 리소스를 스택에 추가 | 배포 리소스에 연결 추가 | 연결 제거 |
-| 없음 (콘솔) | `kkanari attach --prepare` | `kkanari attach` | `kkanari detach` |
-
-### Terraform
+### 1. 모듈을 넣는다
 
 ```hcl
 module "canary" {
-  source = "github.com/<org>/kkanari//infra/terraform"   # 가칭. 배포처는 미정
-
-  name         = "shop"
-  bucket_name  = aws_s3_bucket.web.bucket
-  routing_mode = "spa"
-
-  github_oidc = { repository = "my-org/shop" }
+  source      = "github.com/KwangminNam/kkanari//infra/terraform"
+  name        = "shop"                    # 자원 이름 앞에 붙는다
+  app         = "shop"                    # kkanari.config.ts의 app과 같아야 한다
+  bucket_name = aws_s3_bucket.web.bucket  # 사내 배포가 루트에 올리는 그 버킷
 }
+```
 
-resource "aws_cloudfront_distribution" "web" {
-  # … 기존 설정 그대로 …
-  default_cache_behavior {
-    # … 기존 설정 그대로 …
+변수와 출력은 [infra/terraform/README.md](../infra/terraform/README.md)에 있다.
 
-    # 6단계에서 넣는다
-    function_association {
-      event_type   = "viewer-request"
-      function_arn = module.canary.viewer_request_function_arn
-    }
-    function_association {
-      event_type   = "viewer-response"
-      function_arn = module.canary.viewer_response_function_arn
-    }
+### 2. 버킷 정책에 Deny를 넣는다
+
+도구 폴더 안의 내부 파일(이력, 실행자, 커밋 정보)이 사이트 주소로 보이지 않게 한다. 함수가 붙어 있는 동안에는 함수가 막지만, **함수를 떼면 이 Deny만 남는다.**
+
+```hcl
+statement {
+  effect    = "Deny"
+  actions   = ["s3:GetObject"]
+  resources = [
+    "${aws_s3_bucket.web.arn}/_kk/_canary/*",
+    "${aws_s3_bucket.web.arn}/_kk/*/_release.json",
+  ]
+  principals {
+    type        = "Service"
+    identifiers = ["cloudfront.amazonaws.com"]
   }
 }
 ```
 
-설정 파일 채우기: `kkanari link --from-terraform ./infra --bucket <버킷> --distribution <id>`
+### 3. 사내 배포가 도구 폴더를 지우지 않게 한다
 
-모듈의 변수(`routing_mode`, `cookie_name`, `page_patterns` …)와 `kkanari.config.ts`의 `routing`·`sticky`는 같아야 한다. `kkanari doctor`가 배포된 함수에 박힌 값과 비교한다.
-
-자세한 변수와 출력은 [infra/terraform/README.md](../infra/terraform/README.md)에 있다.
-
-### 콘솔로 만든 환경
+사내 배포가 `aws s3 sync --delete`를 쓰면 `_kk/` 폴더가 통째로 지워진다. 나가고 있던 카나리의 파일이 사라진다.
 
 ```bash
-kkanari attach --prepare      # KVS와 함수 2개를 만든다. 배포는 건드리지 않는다
-kkanari deploy                # 첫 릴리스 (stable)
-kkanari attach                # 기본 동작에 함수 2개를 연결한다 (전환)
-kkanari detach                # 연결을 뺀다 (되돌리기)
+aws s3 sync dist/ s3://<버킷>/ --delete --exclude "_kk/*"
 ```
 
-- `attach`는 바꾸기 전의 배포 설정을 `.kkanari/backup-<id>-<시각>.json`에 저장한다. `detach --restore <파일>`은 저장한 설정 전체로 되돌린다.
-- `attach`는 stable 릴리스가 있고 stable 미러가 맞을 때만 진행한다. 빈 상태로 연결하는 사고를 막는다.
-- `attach`는 배포 기본 동작의 오리진이 설정한 버킷(`provider.bucket`)인지 확인한다. 다르면 연결하지 않는다. 연결하면 릴리스가 없는 버킷으로 요청이 가서 사이트 전체가 403/404가 된다.
-- **버킷 정책에 거부 규칙을 직접 넣는다.** 콘솔 환경은 `init` 템플릿이 없으므로, CloudFront가 `<prefix>/_canary/*`(진행 상태)와 `<prefix>/*/_release.json`(배포 기록)을 읽지 못하게 막는 Deny를 손으로 넣는다. 엣지 함수가 1차로 막지만, 함수 연결이 빠지거나 우회되면 이것이 남은 방어다. 예시는 [infra/terraform/README.md의 버킷 정책](../infra/terraform/README.md#버킷-정책)과 같은 내용을 콘솔의 JSON으로 옮기면 된다. `kkanari doctor`가 들어 있는지 확인한다.
-- **IaC가 관리하는 배포에는 쓰지 않는다.** 다음 IaC 적용 때 연결이 지워지고, 모두가 루트의 옛 파일을 받는다. `attach`가 태그에서 IaC 흔적을 찾아 경고하지만 Terraform은 흔적을 남기지 않을 수 있다.
-- 필요 권한: 함수·KVS 생성, `cloudfront:GetDistributionConfig`, `cloudfront:UpdateDistribution`. 일상 배포용 역할에는 주지 않는다.
+`doctor`가 레포의 워크플로와 스크립트에서 이 옵션이 빠진 `sync --delete`를 찾아 알린다.
 
-## 기존 함수와 합치기
+### 4. 설정 파일을 만든다
 
-기본 동작의 viewer-request에 이미 함수가 있으면(www 리다이렉트, 인증, 헤더 처리) 하나로 합쳐야 한다. 이벤트 하나에 함수는 하나다.
+```ts
+// kkanari.config.ts
+import { defineConfig } from '@kkanari/cli'
 
-지금은 자동으로 합쳐 주는 기능이 없다. 손으로 한다.
+export default defineConfig({
+  app: 'shop',
+  provider: {
+    type: 'aws',
+    region: 'ap-northeast-2',
+    bucket: '<버킷 이름>',
+    kvsArn: '<모듈의 kvs_arn 출력>',
+    distributionId: '<배포 ID>',          // doctor가 배포 설정을 볼 때 쓴다
+    siteUrl: 'https://shop.example.com',  // 올린 파일을 실제 주소로 받아 보고, 상태를 엣지로 읽는다
+  },
+  build: { command: 'pnpm build', outDir: 'dist' },
+})
+```
 
-1. `infra/terraform/functions/viewer-request.js`(또는 `packages/edge/dist/functions/`)를 가져온다.
-2. 파일 끝의 `handler`를 `canaryHandler`로 바꾼다.
-3. 새 `handler`를 쓴다. 기존 로직이 응답을 직접 만들면(리다이렉트 등) 그대로 돌려주고, 아니면 `canaryHandler(event)`를 부른다.
-4. 합친 코드가 10KB를 넘지 않는지 확인한다. 엣지 코드가 약 6KB라 여유는 4KB 정도다.
-5. `"__CANARY_OPTIONS__"` 자리에 옵션 JSON을 넣는다 (모듈의 `edge_options` 출력).
+빌드는 환경변수 `KKANARI_BASE`(예: `/_kk/a1b2c3d/`)를 자산 주소의 앞부분으로 써야 한다. Vite라면 `@kkanari/vite` 플러그인이 해 준다.
 
-```js
-async function handler(event) {
-  var req = event.request;
-  // 기존 로직: www 없는 도메인으로 보내기
-  if (req.headers.host.value.indexOf('www.') === 0) {
-    return { statusCode: 301, statusDescription: 'Moved Permanently',
-             headers: { location: { value: 'https://' + req.headers.host.value.slice(4) + req.uri } } };
-  }
-  return canaryHandler(event);
+### 5. 붙이기 전에 점검한다
+
+```bash
+kkanari doctor --preflight --distribution <배포 ID>
+```
+
+설정, KVS의 첫 값, 버킷 정책, 배포의 오리진과 오류 응답, 캐시 정책, 이미 붙어 있는 함수를 본다. 아무것도 바꾸지 않는다.
+
+### 6. 함수를 연결한다
+
+기본 캐시 동작에 두 함수를 붙인다.
+
+```hcl
+function_association {
+  event_type   = "viewer-request"
+  function_arn = module.canary.viewer_request_function_arn
+}
+function_association {
+  event_type   = "viewer-response"
+  function_arn = module.canary.viewer_response_function_arn
 }
 ```
 
-viewer-response도 같은 방식이다.
+카나리가 없는 동안 함수는 요청, 쿠키, 응답 헤더를 건드리지 않는다. 붙인 뒤에도 방문자가 받는 것은 그대로다(실측).
 
-## 도입한 뒤 달라지는 것
+### 7. 다시 점검하고 첫 카나리를 낸다
 
-| 전 | 후 |
-|---|---|
-| `aws s3 sync` + 캐시 무효화 | `kkanari deploy`. 무효화는 필요 없다 |
-| 403/404 → `/index.html` 오류 응답으로 SPA 경로 처리 | 엣지 함수가 처리한다. 오류 응답은 지운다 |
-| 루트에 `index.html`, `assets/` | `releases/<id>/` 아래에만 있다 |
-| 롤백 = 옛 커밋을 다시 빌드해 배포 | `kkanari rollback` 또는 `kkanari revert` |
+```bash
+kkanari doctor
+kkanari canary --weight 1
+kkanari rollback
+```
 
-## 도구 버전을 올릴 때
+## 권한
 
-엣지 함수 코드는 모듈 버전에 묶여 있다. 함수가 응답에 붙이는 `x-canary-proto` 값과 CLI가 기대하는 값이 다르면 `doctor`가 알린다. 모듈을 올려 함수를 다시 배포한 뒤 CLI를 올린다.
+모듈이 정책 문서 세 개를 출력한다. 이것만 붙인 역할로 실제 배포가 되는 것을 확인했다.
+
+| 출력 | 누가 쓰나 | 할 수 있는 것 | 할 수 없는 것 |
+|---|---|---|---|
+| `deploy_policy_json` | `canary`를 돌리는 CI | `_kk/` 아래에 **새 파일** 올리기, KVS 읽고 쓰기, 루트 `index.html` 읽기 | 루트에 쓰기, 올린 파일 덮어쓰기, 지우기 |
+| `control_policy_json` | `set`, `rollback`, `finish`, `approve`를 치는 사람 | KVS 읽고 쓰기, 이력 남기기 | 릴리스 파일 올리기, 루트에 쓰기 |
+| `prune_policy_json` | 옛 릴리스를 정리하는 작업 | `_kk/` 아래 지우기 | |
+
+`github_oidc`를 주면 GitHub Actions가 맡는 역할 두 개도 만든다. 이 경로는 실제로 돌려 보지 않았다.
+
+**역할로 실행할 때는 지역 STS 주소에서 자격을 받는다.** 전역 주소(`sts.amazonaws.com`)에서 받은 임시 자격은 KeyValueStore가 `Authentication failed`로 거절한다(실측). `AWS_REGION`을 정하면 된다. GitHub Actions의 `configure-aws-credentials`는 `aws-region`을 주면 된다.
+
+`doctor`는 배포 설정, 함수 코드, 버킷 정책을 읽으므로 위 정책보다 넓은 읽기 권한이 필요하다. 사람이 자기 자격으로 돌리는 것을 전제로 한다.
+
+## 떼기
+
+1. 나가고 있는 카나리를 끈다: `kkanari rollback`
+2. 배포에서 함수 연결 두 개를 뺀다. 이 순간부터 모든 요청이 원래대로 버킷 루트로 간다.
+3. `kkanari doctor --preflight`로 내부 파일이 보이지 않는지 확인한다.
+4. 모듈과 `_kk/` 폴더를 지운다.
+
+**함수를 뗀 뒤 `_kk/` 폴더를 지우기 전까지, 올려 둔 카나리 빌드의 `index.html`은 주소(`/_kk/<id>/index.html`)를 아는 사람이 열 수 있다**(실측). 내부 파일은 2번의 Deny가 막는다. 공개되면 안 되는 빌드가 있으면 떼기 전에 그 폴더를 지운다.
+
+## 붙인 뒤 달라지는 것
+
+- 카나리 방문자의 화면 응답에는 `cache-control: no-cache`가 붙는다. 다른 방문자의 응답 헤더는 바뀌지 않는다.
+- 카나리 방문자에게는 `__cv` 쿠키(30일)가 생긴다. 같은 사람이 계속 같은 쪽을 보게 한다.
+- `/<prefix>/_canary/now` 주소가 지금의 카나리 ID, 비율, 만료 시각, 켜진 대상 이름을 누구에게나 보여 준다. 싫으면 모듈의 `public_status`와 설정의 `provider.publicStatus`를 `false`로 한다. 그러면 상태를 KVS API로만 읽게 되어 요금이 늘어난다([design.md](design.md)의 "요금").
+- 검색 봇과 미리보기 봇은 늘 사내 배포를 받는다.
