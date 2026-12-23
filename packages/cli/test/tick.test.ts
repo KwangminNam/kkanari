@@ -582,7 +582,8 @@ describe('watch: 내가 시작한 카나리의 결과로 끝난다 (18-9)', () =
     const ctx = await started({ guard: false, steps: null })
     const mine = ctx.store.channel!.salt
     ctx.clock.advance(MIN)
-    await cli(ctx, `canary --release ${A} --replace --weight 9`)
+    await cli(ctx, `rollback ${A}`)
+    await cli(ctx, `canary --release ${A} --weight 9`)
     expect(ctx.store.channel!.salt).not.toBe(mine)
     expect(await watch(ctx, { ...opts, salt: mine })).toMatchObject({ exitCode: 7 })
   })

@@ -124,14 +124,13 @@ export async function runAction(ctx: Ctx, action: Action, opts: RunOptions = {})
   let first: Seen | null = null
   const notes: string[] = []
   /** 내가 쓰려고 한 값. 쓰기의 응답을 받지 못했을 때, 다시 읽은 값이 이것이면 내 쓰기가 들어간 것이다 */
-  let tried: { channel: ChannelState; status: Status; history: import('../ports/index.js').HistoryEntry | null; notes: string[] } | null = null
+  let tried: { channel: ChannelState; status: Status; history: import('../ports/index.js').HistoryEntry[]; notes: string[] } | null = null
   const revOf = (channel: ChannelState | null): number | null => (channel ? channel.rev : null)
   const checked = (status: Status, channel: ChannelState | null): Promise<Status> => crossCheck(ctx, status, revOf(channel))
   /** 방문자에게는 이미 반영됐다. 이력은 판단에 쓰지 않으므로 실패해도 명령은 성공이다 */
-  const record = async (history: import('../ports/index.js').HistoryEntry | null): Promise<string | undefined> => {
-    if (!history) return undefined
+  const record = async (history: import('../ports/index.js').HistoryEntry[]): Promise<string | undefined> => {
     try {
-      await ctx.storage.appendHistory(history)
+      for (const entry of history) await ctx.storage.appendHistory(entry)
       return undefined
     } catch (e) {
       return `이력을 남기지 못했다: ${(e as Error).message}`
@@ -195,7 +194,7 @@ export async function runAction(ctx: Ctx, action: Action, opts: RunOptions = {})
       return { ok: true, data: { status: await checked(buildStatus(ctx, view), view.channel), noop: true, would: buildStatus(ctx, after) }, notes }
     }
 
-    tried = { channel: outcome.channel, status: buildStatus(ctx, after), history: outcome.history ?? null, notes: [...notes] }
+    tried = { channel: outcome.channel, status: buildStatus(ctx, after), history: [...outcome.also, ...(outcome.history ? [outcome.history] : [])], notes: [...notes] }
     try {
       await ctx.store.write(outcome.channel, outcome.run, opened.etag)
     } catch (e) {

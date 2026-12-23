@@ -20,7 +20,7 @@ export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼�
 
 사용법: kkanari <명령> [옵션]
 
-  canary [--plan <이름> | --weight <n>] [--id <새 이름>] [--release <올라간 ID>] [--skip-build] [--replace] [--watch]
+  canary [--plan <이름> | --weight <n>] [--id <새 이름>] [--release <올라간 ID>] [--skip-build] [--replace] [--watch] [--reason <사유>]
                       빌드 → 올리기 → 일부 방문자에게 내보내기
                       --release는 이미 올라간 릴리스로 다시 시작한다 (빌드하지 않는다)
   canary --preview [--id <새 이름> | --release <올라간 ID>]
@@ -31,7 +31,7 @@ export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼�
   fix <대상> <릴리스> / unfix <대상>
                       대상을 릴리스에 고정한다 / 푼다. 카나리가 없어도, 유효 시간이 지나도 남는다
   status              지금 방문자가 무엇을 보는지
-  set <비율> [id]     카나리 비율을 바꾼다. 유효 시간도 다시 늘어난다
+  set <비율> [id] [--reason <사유>]  카나리 비율을 바꾼다. 유효 시간도 다시 늘어난다
   approve [id] --to <비율>
                       승인이 필요한 다음 단계로 올린다
   pause [id] / resume [id]
@@ -379,6 +379,7 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
           ...(typeof flags.id === 'string' ? { id: flags.id } : {}),
           skipBuild: flags['skip-build'] === true,
           replace: flags.replace === true,
+          ...(typeof flags.reason === 'string' ? { reason: flags.reason } : {}),
         })
         const code = finishMutation(
           ctx,
@@ -447,7 +448,8 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
         if (n === null) return 2
         if (ci && !rest[1]) return fail(2, 'CI에서는 어느 카나리인지 적어야 한다: kkanari set <비율> <id>')
         ctx = await createCtx()
-        const r = await set(ctx, n, rest[1])
+        if (flags.reason === true) return fail(2, '--reason에는 사유가 필요하다')
+        const r = await set(ctx, n, rest[1], undefined, typeof flags.reason === 'string' ? flags.reason : undefined)
         return finishMutation(ctx, r, () => null, (d) => !d.noop)
       }
       case 'list': {

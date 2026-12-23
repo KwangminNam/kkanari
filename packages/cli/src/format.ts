@@ -154,6 +154,7 @@ const ACTION_LABEL: Record<string, string> = {
   'auto-rollback': '자동 롤백',
   'auto-pause': '자동 멈춤',
   expire: '만료',
+  replaced: '교체됨',
 }
 
 export function formatHistory(rows: HistoryEntry[]): string {
@@ -163,7 +164,9 @@ export function formatHistory(rows: HistoryEntry[]): string {
       const at = clock(Math.floor(new Date(r.at).getTime() / 1000))
       const label = ACTION_LABEL[r.action] ?? r.action
       const what = label + ' '.repeat(Math.max(0, 5 - label.length) * 2)
-      return `${at}  ${what}  ${r.release.padEnd(14)}  ${String(r.weight).padStart(6)}%  ${r.actor}${r.reason ? `  (${r.reason})` : ''}`
+      // 바뀌기 전의 비율이 있으면 `5% → 25%`로 적는다
+      const change = r.from !== undefined && r.from !== r.weight ? `${r.from}% → ${r.weight}%` : `${r.weight}%`
+      return `${at}  ${what}  ${r.release.padEnd(14)}  ${change.padStart(11)}  ${r.actor}${r.reason ? `  (${r.reason})` : ''}`
     })
     .join('\n')
 }

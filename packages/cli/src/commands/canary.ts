@@ -8,7 +8,7 @@ import { applyAction, canaryCommand, unknownPlan, type Action } from '../core/ac
 import { ReleaseExistsError, type ReleaseMeta } from '../ports/index.js'
 import type { CommandResult, Ctx, Status } from './context.js'
 import { collectFiles, verifyOutput } from './files.js'
-import { runAction } from './run.js'
+import { buildStatus, runAction } from './run.js'
 
 const exec = promisify(execFile)
 
@@ -26,6 +26,8 @@ export interface CanaryArgs {
   skipBuild?: boolean
   /** 진행 중인 카나리를 버리고 교체 */
   replace?: boolean
+  /** 이력에 남길 사유 */
+  reason?: string
   /** 설정 파일이 있는 폴더. outDir와 빌드 명령의 기준 */
   cwd: string
 }
@@ -188,10 +190,10 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
   // 빌드하기 전에 지금 시작할 수 있는 상태인지 먼저 본다
   const action: Action = args.preview
     ? { type: 'preview', release, on: true }
-    : { type: 'canary', release, ...(args.weight !== undefined ? { weight: args.weight } : {}), ...(args.plan !== undefined ? { plan: args.plan } : {}), replace: args.replace === true, root }
+    : { type: 'canary', release, ...(args.weight !== undefined ? { weight: args.weight } : {}), ...(args.plan !== undefined ? { plan: args.plan } : {}), replace: args.replace === true, root, ...(args.reason ? { reason: args.reason } : {}) }
   const now = ctx.clock.now()
   const pre = applyAction(before, action, { config, now, actor: ctx.actor })
-  if (!pre.ok) return { ok: false, exitCode: pre.code === 'invalid' ? 2 : pre.code === 'conflict' ? 3 : 1, message: pre.message }
+  if (!pre.ok) return { ok: false, exitCode: pre.code === 'invalid' ? 2 : pre.code === 'conflict' ? 3 : 1, message: pre.message, ...(before.channelState === 'ok' ? { status: buildStatus(ctx, before) } : {}) }
 
   if (args.release === undefined) {
     const base = `/${prefix}/${release}/`

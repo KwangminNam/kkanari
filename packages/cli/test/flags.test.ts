@@ -27,7 +27,7 @@ describe('옵션 검사 (F)', () => {
     expect(checkFlags('canary', { 'skipbuild': true })).toContain('--skip-build')
   })
   it('F-02 다른 명령의 옵션이면 어느 명령 것인지 알려 준다', () => {
-    const m = checkFlags('set', { reason: 'x' })
+    const m = checkFlags('status', { force: true })
     expect(m).toContain('rollback')
     expect(checkFlags('status', { weight: '5' })).toContain('canary')
   })

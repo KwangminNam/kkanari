@@ -299,7 +299,7 @@ async function loadDetail() {
   try {
     D = await api('/api/detail')
     $('historyNote').textContent = D.historyError || (D.history.length ? '' : '기록이 없다')
-    const label = { canary: '시작', set: '비율', rollback: '롤백', finish: '끝냄', approve: '승인', pause: '멈춤', resume: '재개', advance: '자동 올림', 'await-approval': '승인 대기', 'auto-rollback': '자동 롤백', 'auto-pause': '자동 멈춤', expire: '만료' }
+    const label = { canary: '시작', set: '비율', rollback: '롤백', finish: '끝냄', approve: '승인', pause: '멈춤', resume: '재개', advance: '자동 올림', 'await-approval': '승인 대기', 'auto-rollback': '자동 롤백', 'auto-pause': '자동 멈춤', expire: '만료', replaced: '교체됨', segment: '대상', fix: '고정', unfix: '고정 풂', preview: '미리 보기', 'preview-rm': '미리 보기 끔' }
     $('history').innerHTML = D.history.map((h) => `<tr><td class="n soft">${esc(when(new Date(h.at).getTime()))}</td><td>${esc(label[h.action] || h.action)}</td><td class="hash">${esc(h.release)}</td><td class="n">${esc(h.weight)}%</td><td class="soft">${esc(h.actor)}${h.reason ? ` · ${esc(h.reason)}` : ''}</td></tr>`).join('')
   } catch (e) { $('historyNote').textContent = `기록을 읽지 못했다: ${e.message}` }
   render()

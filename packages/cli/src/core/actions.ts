@@ -7,8 +7,8 @@ import { serializeRun, type PlanStep, type RunRead, type RunState } from './run.
 /** 사람이 친 명령 */
 export type Action =
   /** 카나리를 시작한다. root는 지금 버킷 루트의 index.html (finish가 그 뒤 사내 배포가 있었는지 본다) */
-  | { type: 'canary'; release: string; weight?: number; /** 이름 붙인 일정. 없으면 기본 일정 */ plan?: string; replace?: boolean; root: RootInfo | null }
-  | { type: 'set'; weight: number }
+  | { type: 'canary'; release: string; weight?: number; /** 이름 붙인 일정. 없으면 기본 일정 */ plan?: string; replace?: boolean; root: RootInfo | null; reason?: string }
+  | { type: 'set'; weight: number; reason?: string }
   /** 승인이 필요한 다음 단계로 올린다. to는 올릴 비율(%)이고 늘 있어야 한다. 없으면 맞는 명령을 알려 주고 거절한다 */
   | { type: 'approve'; to?: number; reason?: string }
   | { type: 'pause'; reason?: string }
@@ -33,6 +33,8 @@ export type Outcome =
       /** 함께 쓸 진행 상태. null이면 비운다. channel이 null이면 무시한다 */
       run: RunState | null
       history: HistoryEntry | null
+      /** 함께 남길 이력. 이 명령 때문에 끝난 앞 카나리의 것이다(만료, 교체). history보다 먼저 적는다 */
+      also: HistoryEntry[]
       notes: string[]
       noop: boolean
     }
@@ -162,6 +164,7 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
         channel: emptyChannel(app, 1),
         run: null,
         history: { at, action: 'rollback', release: '(알 수 없음)', weight: 0, actor: ctx.actor, reason: `읽을 수 없는 값을 덮어씀. ${action.reason}` },
+        also: [],
         notes: ['읽을 수 없는 KVS 값을 "카나리 없음"으로 덮어썼다. 미리 보기와 대상 고정은 남지 않는다'],
         noop: false,
       }
@@ -196,16 +199,36 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
         return invalid(`KVS 값 '${name}'이 ${size}B로 한도 ${KVS_VALUE_LIMIT}B를 넘는다. 미리 보기나 대상 고정, 일정의 단계 수를 줄인다`)
       }
     }
+    // 이 쓰기로 끝나는 앞 카나리. 이력에 남기지 않으면 "언제 왜 꺼졌는지"가 사라지고,
+    // 정리(prune)는 그 릴리스가 방금까지 쓰였다는 것을 알 수 없다
+    const also: HistoryEntry[] = []
+    const gone = next.canary !== channel.canary || next.salt !== channel.salt
+    if (channel.canary && gone && !live && channel.expires !== null) {
+      // 만료를 정리해 줄 자동 진행이 돌지 않았다. 만료된 시각으로 적는다
+      also.push({ at: new Date(channel.expires * 1000).toISOString(), action: 'expire', release: channel.canary, weight: 0, from: channel.weight, actor: ctx.actor, reason: '유효 시간이 지남' })
+    }
+    if (live && gone && entry.action === 'canary') {
+      also.push({ at, action: 'replaced', release: live, weight: 0, from: channel.weight, actor: ctx.actor, reason: `${entry.release}로 교체` })
+    }
     return {
       ok: true,
       channel: next,
       run,
-      history: { at, action: entry.action, release: entry.release, weight: entry.weight, actor: ctx.actor, ...(entry.reason ? { reason: entry.reason } : {}) },
+      history: {
+        at,
+        action: entry.action,
+        release: entry.release,
+        weight: entry.weight,
+        ...(live && entry.release === live && !also.length ? { from: channel.weight } : {}),
+        actor: ctx.actor,
+        ...(entry.reason ? { reason: entry.reason } : {}),
+      },
+      also,
       notes,
       noop: false,
     }
   }
-  const nothing = (notes: string[]): Outcome => ({ ok: true, channel: null, run: null, history: null, notes, noop: true })
+  const nothing = (notes: string[]): Outcome => ({ ok: true, channel: null, run: null, history: null, also: [], notes, noop: true })
 
   /**
    * 카나리를 끈 값. 그 릴리스에 묶인 대상 고정과 미리 보기도 함께 끈다.
@@ -259,7 +282,10 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
         const bad = unknownPlan(config, action.plan)
         if (bad) return invalid(bad)
       }
-      if (live === action.release && !action.replace) return conflict(`${action.release}는 이미 카나리로 나가고 있다 (${channel.weight}%)`)
+      // 이미 나가고 있는 릴리스를 다시 시작하면 비율이 처음으로 돌아가고 방문자도 다시 뽑힌다. --replace여도 하지 않는다
+      if (live === action.release) {
+        return conflict(`${action.release}는 이미 카나리로 나가고 있다 (${channel.weight}%). 아무것도 바꾸지 않았다.\n비율을 바꾸려면: kkanari set <비율> ${action.release}`)
+      }
       if (live && live !== action.release && !action.replace) {
         return conflict(`카나리 ${live}가 진행 중이다 (${channel.weight}%). 먼저 끝내거나(rollback, finish) --replace로 교체한다`)
       }
@@ -304,8 +330,10 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
       if (channel.canary && channel.canary !== action.release) {
         notes.push(live ? `진행 중이던 카나리 ${channel.canary}를 교체했다` : `만료된 카나리 ${channel.canary}를 정리했다`)
       }
-      if (gated) notes.push(`첫 단계(${(first as PlanStep).weight}%)에 승인이 필요해 0%로 올려 두었다. 내보내려면: kkanari approve ${action.release}`)
-      return done(next, run, { action: 'canary', release: action.release, weight }, notes)
+      if (gated) notes.push(`첫 단계(${(first as PlanStep).weight}%)에 승인이 필요해 0%로 올려 두었다. 내보내려면: kkanari approve ${action.release} --to ${(first as PlanStep).weight}`)
+      const replaced = live && live !== action.release ? `${live} ${channel.weight}%를 교체` : ''
+      const why = [replaced, action.reason ?? ''].filter(Boolean).join('. ')
+      return done(next, run, { action: 'canary', release: action.release, weight, ...(why ? { reason: why } : {}) }, notes)
     }
 
     case 'approve':
@@ -396,7 +424,7 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
       const next: ChannelState = { ...channel, weight: action.weight, expires: lease === null ? null : nowSec + lease, rev }
       if (action.weight === channel.weight) notes.push('비율은 그대로다. 유효 시간만 다시 늘렸다')
       if (action.weight === 100) notes.push('모든 방문자가 카나리를 보지만 사내 배포는 그대로다. 유효 시간이 지나거나 롤백하면 사내 배포로 돌아간다')
-      return done(next, run, { action: 'set', release: channel.canary, weight: action.weight }, notes)
+      return done(next, run, { action: 'set', release: channel.canary, weight: action.weight, ...(action.reason ? { reason: action.reason } : {}) }, notes)
     }
 
     case 'segment': {

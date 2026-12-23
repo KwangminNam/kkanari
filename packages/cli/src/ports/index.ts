@@ -80,6 +80,8 @@ export interface HistoryEntry {
   release: string
   /** 그 동작 뒤의 비율(%) */
   weight: number
+  /** 그 동작 전의 비율(%). 같은 카나리의 비율이 바뀌었거나 꺼졌을 때 적는다 */
+  from?: number
   actor: string
   reason?: string
 }

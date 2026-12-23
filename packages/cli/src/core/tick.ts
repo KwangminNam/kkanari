@@ -112,7 +112,7 @@ export function planTick(input: TickInput): TickPlan {
   if (!ch.canary) return idle('no-canary')
   const release = ch.canary
   const rev = ch.rev + 1
-  const entry = (action: string, weight: number, reason?: string): HistoryEntry => ({ at, action, release, weight, actor: input.actor, ...(reason ? { reason } : {}) })
+  const entry = (action: string, weight: number, reason?: string, when = at): HistoryEntry => ({ at: when, action, release, weight, ...(weight !== ch.weight ? { from: ch.weight } : {}), actor: input.actor, ...(reason ? { reason } : {}) })
 
   /** 카나리를 끈 값. 그 릴리스에 묶인 대상 고정도 푼다 */
   const ended = (): ChannelState => {
@@ -131,7 +131,7 @@ export function planTick(input: TickInput): TickPlan {
 
   // 만료된 카나리는 이미 방문자에게 나가지 않는다. 값만 정리하고 한 번 알린다. 다시 켜지 않는다
   if (!liveCanary(ch, now)) {
-    return { kind: 'write', what: 'expire', channel: ended(), run: null, history: entry('expire', 0, '유효 시간이 지남'), events: [{ type: 'expired', release }] }
+    return { kind: 'write', what: 'expire', channel: ended(), run: null, history: entry('expire', 0, '유효 시간이 지남', ch.expires !== null ? new Date(ch.expires * 1000).toISOString() : at), events: [{ type: 'expired', release }] }
   }
 
   // 진행 상태가 새 형식이면 이 프로그램이 낡은 것이다. 올리지도, 연장하지도, 롤백하지도 않는다

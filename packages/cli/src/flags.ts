@@ -13,7 +13,7 @@ const COMMON: FlagSpec = { bool: ['json', 'yes', 'dry-run', 'help'], value: ['co
 const NONE: FlagSpec = { bool: [], value: [] }
 
 export const COMMAND_FLAGS: Record<string, FlagSpec> = {
-  canary: { bool: ['skip-build', 'replace', 'watch', 'preview'], value: ['weight', 'plan', 'release', 'id', 'interval', 'timeout'] },
+  canary: { bool: ['skip-build', 'replace', 'watch', 'preview'], value: ['weight', 'plan', 'release', 'id', 'interval', 'timeout', 'reason'] },
   status: NONE,
   list: NONE,
   prune: NONE,
@@ -21,7 +21,7 @@ export const COMMAND_FLAGS: Record<string, FlagSpec> = {
   fix: { bool: [], value: ['reason'] },
   unfix: { bool: [], value: ['reason'] },
   preview: { bool: [], value: ['reason'] },
-  set: NONE,
+  set: { bool: [], value: ['reason'] },
   approve: { bool: [], value: ['to', 'reason'] },
   pause: { bool: [], value: ['reason'] },
   resume: { bool: [], value: ['reason'] },
