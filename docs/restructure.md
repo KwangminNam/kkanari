@@ -53,8 +53,8 @@
 | 유효 시간 기본값 30분 (자동 진행이 10분마다 늘린다) | 완료 |
 | 알림 | |
 | `ui`: 처음 한 번만 KVS API로 읽고 그 뒤로는 엣지로 읽는다. 본 비율·카나리와 다르면 거절, 읽지 못하면 롤백만 남김, 확인 창, 가려지거나 10분 조작이 없으면 멈춤, 부른 KVS API 횟수 표시 | 완료. 실제 AWS와 실제 브라우저로 확인 |
-| `--plan`: 설정의 `rollout.plans`에서 일정을 골라 시작한다. 없는 이름과 `--weight`와 함께 쓴 것은 빌드 전에 2로 끝난다. 고른 단계를 KVS에 적어 `tick`이 그것을 따른다. 안내하는 `canary` 명령에 일정 이름이 붙는다(H4) | 완료 (가짜 AWS. 실제 AWS에서는 아직) |
-| `segment on\|off`, `fix`·`unfix`, `canary --preview`·`preview add\|rm`. 대상을 직접 바꾸면 일정을 따르지 않는다(멈춤은 그대로). 고정과 미리 보기는 카나리의 진행 상태를 건드리지 않는다. 롤백과 `finish`는 같은 릴리스의 고정과 미리 보기를 함께 끈다. 남은 고정과 미리 보기는 마지막 줄에 예외로 적는다 | 완료 (가짜 AWS와 실제 엣지 함수 코드. 실제 AWS에서는 아직) |
+| `--plan`: 설정의 `rollout.plans`에서 일정을 골라 시작한다. 없는 이름과 `--weight`와 함께 쓴 것은 빌드 전에 2로 끝난다. 고른 단계를 KVS에 적어 `tick`이 그것을 따른다. 안내하는 `canary` 명령에 일정 이름이 붙는다(H4) | 완료. 실제 AWS에서 확인 |
+| `segment on\|off`, `fix`·`unfix`, `canary --preview`·`preview add\|rm`. 대상을 직접 바꾸면 일정을 따르지 않는다(멈춤은 그대로). 고정과 미리 보기는 카나리의 진행 상태를 건드리지 않는다. 롤백과 `finish`는 같은 릴리스의 고정과 미리 보기를 함께 끈다. 남은 고정과 미리 보기는 마지막 줄에 예외로 적는다 | 완료. 실제 AWS에서 확인 |
 | `list`·`prune` | |
 | `init`(CloudFormation), `attach`·`detach`, `link`, `simulate` | |
 
@@ -156,3 +156,17 @@
 - `provider.originPath`(버킷을 여러 서비스가 나눠 쓰는 경우)는 아직 없다. 버킷 루트의 `index.html`을 사내 배포로 본다.
 - `@kkanari/runtime`의 패널은 "없는 버전" 표시(`__cv_pin=-`)를 아직 읽지 않는다.
 - `docs/`의 다른 문서는 옛 구조를 설명한다.
+
+### 일정 고르기와 대상 지정 (2026-12-23, 실제 CloudFront)
+
+| 본 것 | 결과 |
+|---|---|
+| 없는 일정 이름(`--plan fast`) | 종료 코드 2, 쓸 수 있는 이름을 보여 줌. 바뀐 것 없음 |
+| `canary --release feat-a --plan tiny` | 1%로 시작 |
+| `segment on qa` | `x-qa: on` 헤더가 있는 요청은 카나리(`feat-a`), 없는 요청은 사내 배포 |
+| `fix app-old feat-b` | 그 User-Agent의 요청은 `feat-b` |
+| `canary --preview --release feat-b`와 링크 | `?__canary=feat-b` → 302와 고정 쿠키 → 깊은 주소에서도 `feat-b` |
+| 없는 릴리스의 링크 | 302와 "지금 없다" 표시 쿠키(60초) |
+| `rollback`, `unfix`, `preview rm` 뒤 | 헤더·User-Agent 요청 모두 사내 배포. 미리 보기 쿠키를 가진 요청은 302와 "지금 없다" 표시. 퍼지는 데 15초쯤 |
+
+KVS API는 모두 합쳐 30번쯤 불렀다(약 0.03달러).
