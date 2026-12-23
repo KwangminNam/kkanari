@@ -34,6 +34,7 @@ export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼�
                       대상을 릴리스에 고정한다 / 푼다. 카나리가 없어도, 유효 시간이 지나도 남는다
   status              지금 방문자가 무엇을 보는지
   set <비율> [id] [--reason <사유>]  카나리 비율을 바꾼다. 유효 시간도 다시 늘어난다
+                      ID 없이 올리면 무엇을 얼마로 올리는지 보여 주고 묻는다 (--yes로 답한다). 내릴 때는 묻지 않는다
   approve [id] --to <비율>
                       승인이 필요한 다음 단계로 올린다
   pause [id] / resume [id]
@@ -459,7 +460,23 @@ export async function runCli(argv: string[], rawIo: CliIo, deps: CliDeps = {}): 
         if (ci && !rest[1]) return fail(2, 'CI에서는 어느 카나리인지 적어야 한다: kkanari set <비율> <id>')
         ctx = await createCtx()
         if (flags.reason === true) return fail(2, '--reason에는 사유가 필요하다')
-        const r = await set(ctx, n, rest[1], undefined, typeof flags.reason === 'string' ? flags.reason : undefined)
+        const reason = typeof flags.reason === 'string' ? flags.reason : undefined
+        // ID 없이 비율을 올리면, 그새 다른 카나리로 바뀌었어도 그것이 올라간다. 무엇을 얼마에서 얼마로 올리는지 보여 주고 확인받는다.
+        // 내리는 것과 ID를 붙인 것은 묻지 않는다. 급할 때 치는 명령이고, 내리는 쪽은 어느 카나리든 안전하다
+        if (!rest[1] && flags.yes !== true && !dryRun) {
+          const read = await status(ctx)
+          const seen = read.ok ? read.data : null
+          if (seen && seen.kvs === 'ok' && seen.live && seen.canary !== null && n > seen.weight) {
+            const what = `카나리 ${seen.canary}를 ${seen.weight}% → ${n}%로 올린다`
+            const withId = `kkanari set ${rest[0]} ${seen.canary}${reason ? ` --reason ${JSON.stringify(reason)}` : ''}`
+            if (!io.interactive) return fail(2, `${what}. 어느 카나리인지 적어야 올린다: ${withId}`, stillLine(seen))
+            const yes = await (io.confirm ?? terminalConfirm)(`${what}. 맞는가?`)
+            if (!yes) return fail(3, '올리지 않았다', stillLine(seen))
+            // 묻는 사이에 카나리나 비율이 바뀌었으면 하지 않는다
+            return finishMutation(ctx, await set(ctx, n, seen.canary, seen.weight, reason), () => null, (d) => !d.noop)
+          }
+        }
+        const r = await set(ctx, n, rest[1], undefined, reason)
         return finishMutation(ctx, r, () => null, (d) => !d.noop)
       }
       case 'list': {

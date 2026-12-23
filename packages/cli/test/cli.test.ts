@@ -293,13 +293,78 @@ describe('고장 나도 롤백은 된다 (온콜)', () => {
 })
 
 describe('본 것과 달라졌으면 하지 않는다 (R1)', () => {
+  describe('ID 없이 비율을 올릴 때는 무엇을 올리는지 확인받는다', () => {
+    it('R1-10 터미널: 카나리와 비율 변화를 보여 주고 묻는다. 아니라고 하면 바꾸지 않는다', async () => {
+      const ctx = makeCtx({ channel: live(B, 1) })
+      const asked: string[] = []
+      const no = await cli(ctx, 'set 50', { interactive: true, confirm: async (q) => (asked.push(q), false) })
+      expect(asked[0]).toContain(`카나리 ${B}`)
+      expect(asked[0]).toContain('1% → 50%')
+      expect(no.code).toBe(3)
+      expect(no.err.trim().split('\n').at(-1)).toContain(`1%가 카나리 ${B}`)
+      expect(ctx.store.channel!.weight).toBe(1)
+      const yes = await cli(ctx, 'set 50', { interactive: true, confirm: async () => true })
+      expect(yes.code).toBe(0)
+      expect(ctx.store.channel!.weight).toBe(50)
+    })
+    it('R1-11 묻는 사이에 다른 카나리로 바뀌면 하지 않는다', async () => {
+      const ctx = makeCtx({ channel: live(A, 5) })
+      const r = await cli(ctx, 'set 50', {
+        interactive: true,
+        confirm: async () => {
+          const ch = live(B, 1, { rev: 6 })
+          ctx.store.put(ch, runOf(ch))
+          return true
+        },
+      })
+      expect(r.code).toBe(3)
+      expect(ctx.store.channel).toMatchObject({ canary: B, weight: 1 })
+    })
+    it('R1-12 묻는 사이에 비율이 바뀌어도 하지 않는다', async () => {
+      const ctx = makeCtx({ channel: live(A, 5) })
+      const r = await cli(ctx, 'set 25', {
+        interactive: true,
+        confirm: async () => {
+          const ch = live(A, 50, { rev: 6 })
+          ctx.store.put(ch, runOf(ch))
+          return true
+        },
+      })
+      expect(r.code).toBe(3)
+      expect(ctx.store.channel!.weight).toBe(50)
+    })
+    it('R1-13 내릴 때, ID를 붙였을 때, --yes를 붙였을 때는 묻지 않는다', async () => {
+      const never = { interactive: true, confirm: async () => { throw new Error('묻지 않아야 한다') } }
+      const down = makeCtx({ channel: live(A, 50) })
+      expect((await cli(down, 'set 10', never)).code).toBe(0)
+      expect((await cli(down, 'set 0', never)).code).toBe(0)
+      const withId = makeCtx({ channel: live(A, 5) })
+      expect((await cli(withId, `set 25 ${A}`, never)).code).toBe(0)
+      const yes = makeCtx({ channel: live(A, 5) })
+      expect((await cli(yes, 'set 25 --yes', never)).code).toBe(0)
+      expect(yes.store.channel!.weight).toBe(25)
+    })
+    it('R1-14 물을 수 없는 곳(파이프)에서는 하지 않고, 그대로 치면 되는 명령을 알려 준다', async () => {
+      const ctx = makeCtx({ channel: live(A, 5) })
+      const r = await cli(ctx, 'set 25')
+      expect(r.code).toBe(2)
+      expect(r.err).toContain(`kkanari set 25 ${A}`)
+      expect(r.err.trim().split('\n').at(-1)).toContain(`5%가 카나리 ${A}`)
+      expect(ctx.store.channel!.weight).toBe(5)
+      expect((await cli(ctx, `set 25 ${A}`)).code).toBe(0)
+    })
+    it('R1-15 카나리가 없으면 묻지 않고 원래 안내대로 거절한다', async () => {
+      const r = await cli(makeCtx(), 'set 25', { interactive: true, confirm: async () => { throw new Error('묻지 않아야 한다') } })
+      expect(r.code).toBe(3)
+    })
+  })
   it('R1-01 set을 실행하는 사이에 다른 카나리로 바뀌면 그 카나리의 비율을 바꾸지 않는다', async () => {
     const ctx = makeCtx({ channel: live(B, 5) })
     ctx.store.beforeWrite = () => {
       const ch = live(A, 5, { rev: 6 })
       ctx.store.put(ch, runOf(ch))
     }
-    const r = await cli(ctx, 'set 30')
+    const r = await cli(ctx, 'set 30 --yes')
     expect(r.code).toBe(3)
     expect(r.err).toContain(`카나리 ${B} 5% → 카나리 ${A} 5%`)
     expect(ctx.store.channel).toMatchObject({ canary: A, weight: 5 })
@@ -317,7 +382,7 @@ describe('본 것과 달라졌으면 하지 않는다 (R1)', () => {
   it('R1-03 그새 롤백됐으면 set이 되살리지 않는다', async () => {
     const ctx = makeCtx({ channel: live(A, 5) })
     ctx.store.beforeWrite = () => ctx.store.put(emptyChannel('shop', 6), null)
-    const r = await cli(ctx, 'set 30')
+    const r = await cli(ctx, 'set 30 --yes')
     expect(r.code).toBe(3)
     expect(ctx.store.channel!.canary).toBeNull()
   })
@@ -328,7 +393,7 @@ describe('본 것과 달라졌으면 하지 않는다 (R1)', () => {
       // put은 ETag를 올린다. 값은 그대로다
       ctx.store.put(ctx.store.channel!, runOf(ctx.store.channel!))
     }
-    const r = await cli(ctx, 'set 30')
+    const r = await cli(ctx, 'set 30 --yes')
     expect(r.code).toBe(0)
     expect(ctx.store.channel!.weight).toBe(30)
     expect(ctx.store.log.filter((c) => c === 'UpdateKeys')).toHaveLength(2)
@@ -340,7 +405,7 @@ describe('본 것과 달라졌으면 하지 않는다 (R1)', () => {
       ctx.store.beforeWrite = bump
     }
     ctx.store.beforeWrite = bump
-    const r = await cli(ctx, 'set 30')
+    const r = await cli(ctx, 'set 30 --yes')
     expect(r.code).toBe(4)
     expect(ctx.store.channel!.weight).toBe(5)
     expect(ctx.store.log.filter((c) => c === 'UpdateKeys')).toHaveLength(4)
@@ -358,7 +423,7 @@ describe('본 것과 달라졌으면 하지 않는다 (R1)', () => {
   })
   it('R1-07 CI에서는 set과 finish에 ID가 필요하다', async () => {
     const ctx = makeCtx({ channel: live(A, 5) })
-    for (const cmd of ['set 30', 'finish --yes']) {
+    for (const cmd of ['set 30 --yes', 'finish --yes']) {
       const r = await cli(ctx, cmd, { env: { CI: 'true' } })
       expect(r.code, cmd).toBe(2)
       expect(r.err).toContain('<id>')
