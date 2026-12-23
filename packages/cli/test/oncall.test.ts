@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ConflictError } from '../src/ports/index.js'
 import { A, B, cli, live, makeCtx, type TestCtx } from './helpers.js'
@@ -166,5 +169,38 @@ describe('ID가 틀렸을 때: 맞는 명령과 지금 방문자가 보는 것�
     const r = await cli(makeCtx(), `set 25 ${B}`)
     expect(r.code).toBe(3)
     expect(r.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+  })
+})
+
+describe('롤백은 설정의 app과 provider만 본다', () => {
+  const write = (body: string): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'kk-cfg-'))
+    const path = join(dir, 'kkanari.config.mjs')
+    writeFileSync(path, `export default ${body}`)
+    return path
+  }
+  const provider = `{ type: 'aws', region: 'ap-northeast-2', bucket: 'shop-site', kvsArn: 'arn:aws:cloudfront::123456789012:key-value-store/abcd', siteUrl: 'https://shop.example.com' }`
+  it('O-40 rollout, guard가 틀려도 롤백용으로는 읽힌다. 무엇을 건너뛰었는지 알린다', async () => {
+    const { loadConfig } = await import('../src/load-config.js')
+    const path = write(`{ app: 'shop', provider: ${provider}, rollout: { lease: '3m', steps: [{ weight: 500, pause: 'abc' }] }, guard: { provider: { type: 'nope' } } }`)
+    await expect(loadConfig(path)).rejects.toThrow('rollout')
+    const skipped: string[] = []
+    const config = await loadConfig(path, { essentialsOnly: (m) => skipped.push(m) })
+    expect(config.app).toBe('shop')
+    expect(config.provider.bucket).toBe('shop-site')
+    expect(skipped.join(' ')).toContain('rollout')
+  })
+  it('O-41 app이나 provider가 틀리면 롤백용으로도 읽지 않는다. 어디에 쓸지 모른다', async () => {
+    const { loadConfig } = await import('../src/load-config.js')
+    const path = write(`{ app: 'shop', provider: { type: 'aws', region: 'ap-northeast-2', bucket: 'shop-site' }, rollout: { lease: '3m' } }`)
+    await expect(loadConfig(path, { essentialsOnly: () => undefined })).rejects.toThrow('kvsArn')
+  })
+  it('O-42 설정이 멀쩡하면 그대로 읽는다 (건너뛴 것이 없다)', async () => {
+    const { loadConfig } = await import('../src/load-config.js')
+    const path = write(`{ app: 'shop', provider: ${provider}, rollout: { lease: '10m' }, build: { command: 'true', outDir: 'dist' } }`)
+    const skipped: string[] = []
+    const config = await loadConfig(path, { essentialsOnly: (m) => skipped.push(m) })
+    expect(skipped).toEqual([])
+    expect(config.app).toBe('shop')
   })
 })

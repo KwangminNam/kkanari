@@ -179,7 +179,8 @@ export async function runCli(argv: string[], rawIo: CliIo, deps: CliDeps = {}): 
   const createCtx = async (): Promise<Ctx> => {
     if (deps.createCtx) return Object.assign(await deps.createCtx({ dryRun, log }), configFlag ? { configFlag } : {})
     const configPath = findConfigPath(io.cwd, typeof flags.config === 'string' ? flags.config : undefined)
-    config = await loadConfig(configPath)
+    // 롤백은 설정의 app과 provider만 본다. 다른 부분이 틀려도 끌 수 있어야 한다
+    config = await loadConfig(configPath, command === 'rollback' ? { essentialsOnly: (m) => log.warn(m) } : {})
     return Object.assign(await createAwsContext(config, { log, dryRun, configPath }), configFlag ? { configFlag } : {})
   }
   const number = (value: unknown, name: string): number | null => {
@@ -473,7 +474,7 @@ export async function runCli(argv: string[], rawIo: CliIo, deps: CliDeps = {}): 
             const yes = await (io.confirm ?? terminalConfirm)(`${what}. 맞는가?`)
             if (!yes) return fail(3, '올리지 않았다', stillLine(seen))
             // 묻는 사이에 카나리나 비율이 바뀌었으면 하지 않는다
-            return finishMutation(ctx, await set(ctx, n, seen.canary, seen.weight, reason), () => null, (d) => !d.noop)
+            return finishMutation(ctx, await set(ctx, n, seen.canary, seen.weight, reason, seen.salt ?? undefined), () => null, (d) => !d.noop)
           }
         }
         const r = await set(ctx, n, rest[1], undefined, reason)

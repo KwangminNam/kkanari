@@ -6,6 +6,10 @@ import { startUi, type UiServer } from '../src/ui/server.js'
 import { A, B, MIN, cli, live, makeCtx, makeDist, type TestCtx } from './helpers.js'
 
 const TOKEN = 'test-token-0123456789'
+/** 화면이 지금 보고 있는 것 (비율과 시작 표시) */
+const saw = (ctx: TestCtx) => ({ from: ctx.store.channel!.weight, salt: ctx.store.channel!.salt })
+/** 그 카나리를 시작할 때의 표시. 다른 카나리로 바뀐 뒤에는 화면이 기억하는 값을 흉내 낸다 */
+const saltOf = (ctx: TestCtx, id: string) => (ctx.store.channel!.canary === id ? ctx.store.channel!.salt : 'old-salt')
 let open: UiServer[] = []
 afterEach(async () => {
   await Promise.all(open.map((u) => u.close()))
@@ -103,7 +107,7 @@ describe('ui: 본 것과 같은 일만 한다', () => {
     const u = await ui(ctx)
     // 창을 연 사이 터미널에서 바꿨다
     await cli(ctx, `set 20 ${A}`)
-    const r = await u.post({ type: 'set', expect: A, from: 5, weight: 50 })
+    const r = await u.post({ type: 'set', expect: A, from: 5, weight: 50, salt: saltOf(ctx, A) })
     expect(r.status).toBe(409)
     expect(r.body.message).toContain('지금은 20%')
     expect(ctx.store.channel!.weight).toBe(20)
@@ -113,20 +117,20 @@ describe('ui: 본 것과 같은 일만 한다', () => {
     const u = await ui(ctx)
     const { cwd } = makeDist(B)
     await cli(ctx, `canary --id ${B} --skip-build --replace --weight 5`, { cwd })
-    const r = await u.post({ type: 'set', expect: A, from: 5, weight: 50 })
+    const r = await u.post({ type: 'set', expect: A, from: 5, weight: 50, salt: saltOf(ctx, A) })
     expect(r.status).toBe(409)
     expect(ctx.store.channel).toMatchObject({ canary: B, weight: 5 })
   })
   it('U-12 approve는 화면에 적힌 목표와 다음 단계가 다르면 하지 않는다', async () => {
     const ctx = await started([{ weight: 5, pause: '1m' }, { weight: 25, approval: true, pause: '1m' }, { weight: 50, approval: true }])
     const u = await ui(ctx)
-    expect((await u.post({ type: 'approve', expect: A, to: 50 })).status).toBe(409)
+    expect((await u.post({ type: 'approve', expect: A, to: 50, ...saw(ctx) })).status).toBe(409)
     expect(ctx.store.channel!.weight).toBe(5)
-    const ok = await u.post({ type: 'approve', expect: A, to: 25 })
+    const ok = await u.post({ type: 'approve', expect: A, to: 25, ...saw(ctx) })
     expect(ok.status).toBe(200)
     expect(ctx.store.channel!.weight).toBe(25)
     // 같은 버튼을 두 번 눌러도 한 단계만 올라간다
-    expect((await u.post({ type: 'approve', expect: A, to: 25 })).status).toBe(409)
+    expect((await u.post({ type: 'approve', expect: A, to: 25, ...saw(ctx) })).status).toBe(409)
     expect(ctx.store.channel!.weight).toBe(25)
   })
   it('U-13 롤백은 무엇을 보고 있었는지 몰라도 되고, 사유와 화면에서 했다는 것이 기록에 남는다', async () => {
@@ -141,20 +145,57 @@ describe('ui: 본 것과 같은 일만 한다', () => {
     const ctx = await started()
     const u = await ui(ctx)
     await u.get('/api/now')
-    await u.post({ type: 'set', expect: A, from: 5, weight: 30 })
+    await u.post({ type: 'set', expect: A, from: 5, weight: 30, salt: saltOf(ctx, A) })
     const now = await u.get('/api/now')
     expect(now.body).toMatchObject({ source: 'kvs', status: { weight: 30 } })
+  })
+  it('U-16 낡은 화면의 재개·멈춤·끝내기·승인: 보던 비율이 달라졌으면 하지 않는다', async () => {
+    const ctx = await started([{ weight: 5, pause: '10m' }, { weight: 50, approval: true }, { weight: 100 }])
+    const u = await ui(ctx)
+    const seen = (await u.get('/api/now')).body.status
+    await u.post({ type: 'pause', expect: A, from: seen.weight, salt: seen.salt })
+    // 화면이 "5% 멈춤"을 보는 사이, 터미널에서 문제가 있어 2%로 줄였다
+    await cli(ctx, `set 2 ${A}`)
+    for (const type of ['resume', 'pause', 'finish'] as const) {
+      const r = await u.post({ type, expect: A, from: 5, salt: seen.salt })
+      expect(r.status, type).toBe(409)
+      expect(r.body.message, type).toContain('지금은 2%')
+    }
+    expect((await u.post({ type: 'approve', expect: A, to: 50, from: 5, salt: seen.salt })).status).toBe(409)
+    expect(ctx.store.channel!.weight).toBe(2)
+    expect(ctx.store.run.kind === 'run' && ctx.store.run.run.phase).toBe('paused')
+  })
+  it('U-17 같은 릴리스를 껐다가 다시 시작했으면, 그 전에 연 화면의 조작은 하지 않는다', async () => {
+    const ctx = await started()
+    const u = await ui(ctx)
+    const seen = (await u.get('/api/now')).body.status
+    await cli(ctx, `rollback ${A}`)
+    ctx.clock.advance(MIN)
+    await cli(ctx, `canary --release ${A} --weight 5`)
+    expect(ctx.store.channel).toMatchObject({ canary: A, weight: 5 })
+    for (const body of [{ type: 'set', weight: 50 }, { type: 'pause' }, { type: 'finish' }]) {
+      const r = await u.post({ ...body, expect: A, from: 5, salt: seen.salt })
+      expect(r.status, body.type).toBe(409)
+      expect(r.body.message, body.type).toContain('다시 시작')
+    }
+    expect(ctx.store.channel!.weight).toBe(5)
+  })
+  it('U-18 보던 비율과 시작 표시가 없는 요청은 받지 않는다 (롤백만 예외)', async () => {
+    const ctx = await started()
+    const u = await ui(ctx)
+    expect((await u.post({ type: 'pause', expect: A })).status).toBe(400)
+    expect((await u.post({ type: 'rollback' })).status).toBe(200)
   })
   it('U-15 pause, resume, finish가 된다', async () => {
     const ctx = await started([{ weight: 5, pause: '10m' }, { weight: 100 }])
     const u = await ui(ctx)
-    expect((await u.post({ type: 'pause', expect: A })).status).toBe(200)
+    expect((await u.post({ type: 'pause', expect: A, ...saw(ctx) })).status).toBe(200)
     expect((await u.get('/api/now')).body.status.phase).toBe('paused')
-    expect((await u.post({ type: 'resume', expect: A })).status).toBe(200)
+    expect((await u.post({ type: 'resume', expect: A, ...saw(ctx) })).status).toBe(200)
     // 사내 배포가 없었으면 finish는 거절된다
-    expect((await u.post({ type: 'finish', expect: A })).status).toBe(409)
+    expect((await u.post({ type: 'finish', expect: A, ...saw(ctx) })).status).toBe(409)
     ctx.storage.deployRoot()
-    expect((await u.post({ type: 'finish', expect: A })).status).toBe(200)
+    expect((await u.post({ type: 'finish', expect: A, ...saw(ctx) })).status).toBe(200)
     expect(ctx.store.channel!.canary).toBe(null)
   })
 })

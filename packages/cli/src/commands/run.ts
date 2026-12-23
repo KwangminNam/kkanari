@@ -86,10 +86,12 @@ interface Seen {
   canary: string | null
   weight: number
   segments: string
+  /** 시작할 때마다 새로 정하는 값. 같은 릴리스를 껐다가 다시 시작하면 달라진다 */
+  salt: string
 }
 
 function seenOf(channel: ChannelState | null): Seen {
-  return { canary: channel ? channel.canary : null, weight: channel ? channel.weight : 0, segments: channel ? channel.segments.join(',') : '' }
+  return { canary: channel ? channel.canary : null, weight: channel ? channel.weight : 0, segments: channel ? channel.segments.join(',') : '', salt: channel && channel.canary ? channel.salt : '' }
 }
 
 function describe(s: Seen): string {
@@ -109,6 +111,8 @@ export interface RunOptions {
   expect?: string
   /** 이 비율일 때만 한다. 화면에서 본 비율이다. 그새 달라졌으면 하지 않는다 */
   expectWeight?: number
+  /** 이 시작일 때만 한다. 같은 릴리스를 누가 껐다가 다시 시작했으면 내가 본 카나리가 아니다 */
+  expectSalt?: string
 }
 
 /**
@@ -155,7 +159,7 @@ export async function runAction(ctx: Ctx, action: Action, opts: RunOptions = {})
     }
 
     if (first === null) first = seen
-    else if (first.canary !== seen.canary || first.weight !== seen.weight || first.segments !== seen.segments) {
+    else if (first.canary !== seen.canary || first.weight !== seen.weight || first.segments !== seen.segments || first.salt !== seen.salt) {
       if (!rollback || opts.expect !== undefined) {
         return {
           ok: false,
@@ -174,6 +178,10 @@ export async function runAction(ctx: Ctx, action: Action, opts: RunOptions = {})
       const now = await checked(buildStatus(ctx, view), view.channel)
       if (seen.canary === null) return { ok: false, exitCode: 3, message: `지금은 카나리가 없다. ${opts.expect}가 아니다. 아무것도 바꾸지 않았다`, status: now }
       return { ok: false, exitCode: 3, message: `지금 나가는 카나리는 ${seen.canary}이다. ${opts.expect}가 아니다. 아무것도 바꾸지 않았다`, status: now, actual: seen.canary }
+    }
+
+    if (!rollback && opts.expectSalt !== undefined && view.channelState === 'ok' && seen.canary !== null && seen.salt !== opts.expectSalt) {
+      return { ok: false, exitCode: 3, message: `카나리 ${seen.canary}는 그새 꺼졌다가 다시 시작됐다. 보고 있던 것과 다른 진행이다. 아무것도 바꾸지 않았다. 지금 값을 확인한 뒤 다시 한다`, status: buildStatus(ctx, view) }
     }
 
     if (opts.expectWeight !== undefined && view.channelState === 'ok' && seen.canary !== null && seen.weight !== opts.expectWeight) {

@@ -333,6 +333,31 @@ describe('본 것과 달라졌으면 하지 않는다 (R1)', () => {
       expect(r.code).toBe(3)
       expect(ctx.store.channel!.weight).toBe(50)
     })
+    it('R1-16 묻는 사이에 같은 릴리스를 누가 껐다가 다시 시작했으면 하지 않는다 (A6)', async () => {
+      const ctx = makeCtx({ channel: live(A, 5) })
+      const r = await cli(ctx, 'set 30', {
+        interactive: true,
+        confirm: async () => {
+          // 온콜이 끄고, 같은 릴리스를 5%로 다시 냈다. ID와 비율은 그대로다
+          const ch = live(A, 5, { rev: 7, salt: `${A}.restarted` })
+          ctx.store.put(ch, runOf(ch))
+          return true
+        },
+      })
+      expect(r.code).toBe(3)
+      expect(r.err).toContain('다시 시작')
+      expect(ctx.store.channel!.weight).toBe(5)
+    })
+    it('R1-17 명령이 겹쳐 다시 읽었을 때 같은 릴리스가 다시 시작돼 있으면 하지 않는다 (A6)', async () => {
+      const ctx = makeCtx({ channel: live(A, 5) })
+      ctx.store.beforeWrite = () => {
+        const ch = live(A, 5, { rev: 7, salt: `${A}.restarted` })
+        ctx.store.put(ch, runOf(ch))
+      }
+      const r = await cli(ctx, `set 50 ${A}`)
+      expect(r.code).toBe(3)
+      expect(ctx.store.channel!.weight).toBe(5)
+    })
     it('R1-13 내릴 때, ID를 붙였을 때, --yes를 붙였을 때는 묻지 않는다', async () => {
       const never = { interactive: true, confirm: async () => { throw new Error('묻지 않아야 한다') } }
       const down = makeCtx({ channel: live(A, 50) })

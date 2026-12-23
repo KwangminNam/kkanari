@@ -401,12 +401,14 @@ function alertOnce(text) {
 $('apply').onclick = () => {
   const st = S.status, to = Number($('num').value)
   const leaving = st.plan && st.step !== null ? ' 일정은 더 따르지 않는다. 다시 따르려면 "자동 진행 멈춤" 뒤 "자동 진행으로 돌아가기"를 누른다.' : ''
-  ask('비율을 바꾼다', `${st.weight}% → ${to}%`, `${to === 100 ? '모든 방문자가 카나리를 보지만 사내 배포는 그대로다.' : ''}${leaving}`, { type: 'set', expect: st.canary, from: st.weight, weight: to })
+  ask('비율을 바꾼다', `${st.weight}% → ${to}%`, `${to === 100 ? '모든 방문자가 카나리를 보지만 사내 배포는 그대로다.' : ''}${leaving}`, { type: 'set', ...saw(st), weight: to })
 }
-$('approve').onclick = () => { const st = S.status, f = st.plan[st.step + 1]; ask('다음 단계로 올린다', `${st.weight}% → ${f.weight}%`, '', { type: 'approve', expect: st.canary, to: f.weight }) }
-$('pause').onclick = () => ask('자동 진행을 멈춘다', `${S.status.weight}% 유지`, '자동으로 올리는 것만 멈춘다. 지표가 나쁘면 자동 롤백은 계속된다.', { type: 'pause', expect: S.status.canary })
-$('resume').onclick = () => ask('자동 진행으로 돌아간다', `${S.status.weight}% 유지`, '비율은 바꾸지 않고, 맞는 단계에서 대기 시간을 다시 센다.', { type: 'resume', expect: S.status.canary })
-$('finish').onclick = () => ask('카나리를 끝낸다', `${S.status.weight}% → 사내 배포 100%`, '사내 배포가 이 기능을 이미 내보냈을 때만 한다. 그 배포에 이 기능이 들어 있는지 확인했는가? 시작한 뒤 사내 배포가 없었으면 거절된다.', { type: 'finish', expect: S.status.canary })
+// 누를 때 보고 있던 것. 서버가 지금 값과 비교해, 달라졌으면 하지 않는다
+const saw = (st) => ({ expect: st.canary, from: st.weight, salt: st.salt })
+$('approve').onclick = () => { const st = S.status, f = st.plan[st.step + 1]; ask('다음 단계로 올린다', `${st.weight}% → ${f.weight}%`, '', { type: 'approve', ...saw(st), to: f.weight }) }
+$('pause').onclick = () => ask('자동 진행을 멈춘다', `${S.status.weight}% 유지`, '자동으로 올리는 것만 멈춘다. 지표가 나쁘면 자동 롤백은 계속된다.', { type: 'pause', ...saw(S.status) })
+$('resume').onclick = () => ask('자동 진행으로 돌아간다', `${S.status.weight}% 유지`, '비율은 바꾸지 않고, 맞는 단계에서 대기 시간을 다시 센다.', { type: 'resume', ...saw(S.status) })
+$('finish').onclick = () => ask('카나리를 끝낸다', `${S.status.weight}% → 사내 배포 100%`, '사내 배포가 이 기능을 이미 내보냈을 때만 한다. 그 배포에 이 기능이 들어 있는지 확인했는가? 시작한 뒤 사내 배포가 없었으면 거절된다.', { type: 'finish', ...saw(S.status) })
 $('rollback').onclick = () => {
   const st = S ? S.status : null
   const body = { type: 'rollback', reason: $('reason').value }

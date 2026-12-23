@@ -106,19 +106,23 @@ export async function act(ctx: Ctx, input: unknown): Promise<CommandResult<Actio
   // 롤백만은 무엇을 보고 있었는지 몰라도 된다. 화면이 낡았을 때 가장 필요한 조작이다
   if (o.type === 'rollback') return rollback(ctx, { ...opts, reason: reason ?? '화면에서 롤백' })
   if (id === undefined) return bad('어느 카나리인지 없다. 화면을 새로 읽은 뒤 다시 한다')
+  // 화면은 카나리 ID, 비율, 시작 표시를 보여 주고 사람은 그것을 보고 누른다. 셋 중 하나라도 달라졌으면 낡은 화면이다.
+  // ID만 보면, 터미널에서 줄여 놓은 카나리를 낡은 화면의 "재개"가 다시 올리게 된다
+  if (typeof o.from !== 'number' || typeof o.salt !== 'string' || !o.salt) return bad('보고 있던 비율과 시작 표시가 필요하다. 화면을 새로 읽은 뒤 다시 한다')
+  const saw = { ...opts, from: o.from, salt: o.salt }
   switch (o.type) {
     case 'set':
-      if (typeof o.weight !== 'number' || typeof o.from !== 'number') return bad('바꿀 비율과 보고 있던 비율이 필요하다')
-      return set(ctx, o.weight, id, o.from)
+      if (typeof o.weight !== 'number') return bad('바꿀 비율이 필요하다')
+      return set(ctx, o.weight, id, o.from, undefined, o.salt)
     case 'approve':
       if (typeof o.to !== 'number') return bad('올릴 비율이 필요하다')
-      return approve(ctx, { ...opts, to: o.to })
+      return approve(ctx, { ...saw, to: o.to })
     case 'pause':
-      return pause(ctx, opts)
+      return pause(ctx, saw)
     case 'resume':
-      return resume(ctx, opts)
+      return resume(ctx, saw)
     case 'finish':
-      return finish(ctx, opts)
+      return finish(ctx, saw)
   }
   return bad('화면에서 할 수 없는 조작이다')
 }
