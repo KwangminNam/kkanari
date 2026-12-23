@@ -174,7 +174,7 @@ module "canary" {
     enabled  = true
     site_url = "https://shop.example.com"   # lets it skip the KVS API when there is no canary
     email    = "oncall@example.com"         # confirm the subscription email
-    # metrics = { type = "cloudwatch", namespace = "Shop/Web", samplesMetric = "Sessions", errorsMetric = "ErrorSessions" }
+    # metrics = { type = "sentry", org = "acme", project = "shop-web", environment = "production" }
     # secrets = { SENTRY_AUTH_TOKEN = "/shop/sentry-token" }   # SSM parameter names, never values
   }
 }

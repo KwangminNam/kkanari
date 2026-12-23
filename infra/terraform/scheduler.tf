@@ -98,11 +98,14 @@ data "aws_iam_policy_document" "scheduler" {
     resources = [aws_sns_topic.alerts[0].arn]
   }
 
-  # 지표 공급자가 cloudwatch일 때 쓴다. 이 동작은 리소스를 좁힐 수 없다
-  statement {
-    sid       = "ReadMetrics"
-    actions   = ["cloudwatch:GetMetricData"]
-    resources = ["*"]
+  # 지표 공급자가 cloudwatch일 때만 붙인다. 이 동작은 리소스를 좁힐 수 없어서, 쓰지 않는 팀에는 주지 않는다
+  dynamic "statement" {
+    for_each = try(var.scheduler.metrics.type, null) == "cloudwatch" ? [1] : []
+    content {
+      sid       = "ReadMetrics"
+      actions   = ["cloudwatch:GetMetricData"]
+      resources = ["*"]
+    }
   }
 
   dynamic "statement" {

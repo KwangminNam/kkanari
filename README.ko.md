@@ -172,7 +172,7 @@ module "canary" {
     enabled  = true
     site_url = "https://shop.example.com"   # 카나리가 없을 때 KVS API를 부르지 않게 한다
     email    = "oncall@example.com"         # 구독 확인 메일의 링크를 눌러야 온다
-    # metrics = { type = "cloudwatch", namespace = "Shop/Web", samplesMetric = "Sessions", errorsMetric = "ErrorSessions" }
+    # metrics = { type = "sentry", org = "acme", project = "shop-web", environment = "production" }
     # secrets = { SENTRY_AUTH_TOKEN = "/shop/sentry-token" }   # SSM 파라미터의 이름. 값은 넣지 않는다
   }
 }

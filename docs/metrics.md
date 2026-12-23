@@ -74,38 +74,17 @@ guard: {
 
 ## 지표 연결
 
-어느 도구든 **앱이 릴리스 ID를 그 도구에 넘겨야** 한다. `@kkanari/runtime`의 `release` 값이다(사내 배포의 빌드에서는 비어 있다).
+어느 도구든 **앱이 릴리스 ID를 그 도구에 넘겨야** 한다. `@kkanari/runtime`의 `release` 값이다(사내 배포의 빌드에서는 `'local'`이다).
 
 | 도구 | `type` | 확인한 정도 |
 |---|---|---|
-| 직접 만든 HTTP 주소 | `http` | 실제 AWS에서 자동 진행과 자동 롤백까지 (`custom`으로 감싼 가짜 지표) |
-| CloudWatch 지표 | `cloudwatch` | 실제 AWS에서 `watch`로 자동 진행(5% → 25%)과 자동 롤백까지. 스케줄러로는 새 구조에서 확인하지 못함 |
 | Sentry | `sentry` | 실제 Sentry와 실제 AWS에서 `watch`와 스케줄러(토큰은 SSM) 둘 다 자동 진행(5% → 25%)과 자동 롤백까지 |
 | Datadog RUM | `datadog-rum` | 단위 테스트만 |
+| 직접 만든 HTTP 주소 | `http` | 실제 AWS에서 자동 진행과 자동 롤백까지 (`custom`으로 감싼 가짜 지표) |
 | 레포의 파일 | `custom` | `kkanari watch`에서만. 스케줄러에서는 쓸 수 없다 |
+| CloudWatch 지표 (이미 브라우저 지표를 CloudWatch에 쌓는 팀만) | `cloudwatch` | 실제 AWS에서 `watch`로 자동 진행(5% → 25%)과 자동 롤백까지. 스케줄러로는 새 구조에서 확인하지 못함 |
 
-### HTTP
-
-```ts
-provider: { type: 'http', url: 'https://metrics.internal/kkanari', headersEnv: { Authorization: 'METRICS_TOKEN' } }
-```
-
-```
-GET <url>?release=<id>&since=<ISO>&until=<ISO>   → { "samples": 1234, "errored": 5 }
-GET <url>?since=<ISO>&until=<ISO>                → 전체 (모든 릴리스 + 릴리스 ID가 없는 화면)
-```
-
-### CloudWatch
-
-```ts
-provider: { type: 'cloudwatch', namespace: 'Shop/Web', samplesMetric: 'Sessions', errorsMetric: 'ErroredSessions' }
-```
-
-같은 지표를 **두 벌** 남겨야 한다. 릴리스 차원(기본 이름 `Release`)이 붙은 것과 붙지 않은 것이다. CloudWatch는 "이 차원을 뺀 나머지"를 조회할 수 없다. CloudWatch RUM의 기본 지표에는 버전 차원이 없어서 직접 남긴 지표를 쓴다.
-
-- 구간의 시작은 분 단위로 내려 맞춰진다. 시작 직전 최대 1분의 값이 들어올 수 있다.
-- 네임스페이스나 지표 이름이 틀리면 오류가 아니라 0으로 온다. "표본이 모자라 기다린다 (0/…)"가 계속되면 이름부터 본다.
-- 넣은 값이 조회되기까지 30초쯤 걸렸다.
+처음이면 Sentry를 권한다. 앱에 SDK 한 줄을 넣으면 끝난다. 위에서 아래로 손이 더 간다.
 
 ### Sentry
 
@@ -129,6 +108,32 @@ provider: { type: 'datadog-rum', applicationId: '…' }   // DD_API_KEY, DD_APP_
 ```
 
 앱에서 `datadogRum.init({ version: release })`로 넘긴다. 표본은 세션 수, 오류는 오류가 하나라도 난 세션 수다.
+
+### HTTP
+
+```ts
+provider: { type: 'http', url: 'https://metrics.internal/kkanari', headersEnv: { Authorization: 'METRICS_TOKEN' } }
+```
+
+```
+GET <url>?release=<id>&since=<ISO>&until=<ISO>   → { "samples": 1234, "errored": 5 }
+GET <url>?since=<ISO>&until=<ISO>                → 전체 (모든 릴리스 + 릴리스 ID가 없는 화면)
+```
+
+### CloudWatch
+
+**브라우저는 CloudWatch에 직접 쓸 수 없다.** AWS 자격 증명이 필요하기 때문이다. `console.log`도 방문자 브라우저에만 남고, S3와 CloudFront는 화면에서 난 오류를 모른다. 그래서 이 연결은 브라우저의 신호를 받아 CloudWatch에 적어 주는 서버가 **이미 있는 팀**에만 맞다. 이것 때문에 그런 서버를 새로 만들 바에는 Sentry를 쓰는 편이 낫다.
+
+```ts
+provider: { type: 'cloudwatch', namespace: 'Shop/Web', samplesMetric: 'Sessions', errorsMetric: 'ErroredSessions' }
+```
+
+같은 지표를 **두 벌** 남겨야 한다. 릴리스 차원(기본 이름 `Release`)이 붙은 것과 붙지 않은 것이다. CloudWatch는 "이 차원을 뺀 나머지"를 조회할 수 없다. CloudWatch RUM의 기본 지표에는 버전 차원이 없어서 직접 남긴 지표를 쓴다.
+
+- 구간의 시작은 분 단위로 내려 맞춰진다. 시작 직전 최대 1분의 값이 들어올 수 있다.
+- 네임스페이스나 지표 이름이 틀리면 오류가 아니라 0으로 온다. "표본이 모자라 기다린다 (0/…)"가 계속되면 이름부터 본다.
+- 넣은 값이 조회되기까지 30초쯤 걸렸다.
+- 스케줄러에서 쓰면 Lambda 역할에 `cloudwatch:GetMetricData`(모든 지표 읽기)가 붙는다. 다른 도구를 쓰면 붙지 않는다.
 
 ## 스케줄러에서
 
