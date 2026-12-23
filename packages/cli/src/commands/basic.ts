@@ -66,3 +66,44 @@ export function pause(ctx: Ctx, opts: { id?: string; reason?: string } = {}): Pr
 export function resume(ctx: Ctx, opts: { id?: string; reason?: string } = {}): Promise<CommandResult<ActionResult>> {
   return runAction(ctx, { type: 'resume', ...why(opts.reason) }, expecting(opts.id))
 }
+
+/** 대상을 켜거나 끈다 */
+export function segment(ctx: Ctx, name: string, on: boolean, opts: { id?: string; reason?: string } = {}): Promise<CommandResult<ActionResult>> {
+  return runAction(ctx, { type: 'segment', name, on, ...why(opts.reason) }, expecting(opts.id))
+}
+
+/** 올라가 있는 이 앱의 릴리스인지. 아니면 거절할 메시지 */
+async function releaseProblem(ctx: Ctx, release: string): Promise<CommandResult<never> | null> {
+  let meta
+  try {
+    meta = await ctx.storage.getMeta(release)
+  } catch (e) {
+    return { ok: false, exitCode: 1, message: `릴리스 ${release}를 확인하지 못했다: ${(e as Error).message}. 아무것도 바꾸지 않았다` }
+  }
+  if (!meta) return { ok: false, exitCode: 3, message: `릴리스 ${release}가 없거나 업로드가 끝나지 않았다. 아무것도 바꾸지 않았다` }
+  if (meta.app !== ctx.config.app) return { ok: false, exitCode: 3, message: `릴리스 ${release}는 앱 '${meta.app}'이 올린 것이다. 아무것도 바꾸지 않았다` }
+  return null
+}
+
+/** 대상을 릴리스에 고정한다. 없는 릴리스에 고정하면 그 대상이 깨진 화면을 보므로 먼저 확인한다 */
+export async function fix(ctx: Ctx, name: string, release: string, opts: { reason?: string } = {}): Promise<CommandResult<ActionResult>> {
+  if (!Object.hasOwn(ctx.config.segments, name)) return runAction(ctx, { type: 'fix', segment: name, release, ...why(opts.reason) })
+  const bad = await releaseProblem(ctx, release)
+  if (bad) return bad
+  return runAction(ctx, { type: 'fix', segment: name, release, ...why(opts.reason) })
+}
+
+export function unfix(ctx: Ctx, name: string, opts: { reason?: string } = {}): Promise<CommandResult<ActionResult>> {
+  return runAction(ctx, { type: 'unfix', segment: name, ...why(opts.reason) })
+}
+
+/** 이미 올라간 릴리스를 링크로만 볼 수 있게 한다 */
+export async function previewAdd(ctx: Ctx, release: string, opts: { reason?: string } = {}): Promise<CommandResult<ActionResult>> {
+  const bad = await releaseProblem(ctx, release)
+  if (bad) return bad
+  return runAction(ctx, { type: 'preview', release, on: true, ...why(opts.reason) })
+}
+
+export function previewRemove(ctx: Ctx, release: string, opts: { reason?: string } = {}): Promise<CommandResult<ActionResult>> {
+  return runAction(ctx, { type: 'preview', release, on: false, ...why(opts.reason) })
+}

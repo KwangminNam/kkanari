@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline/promises'
 import { createAwsContext } from './aws/context.js'
-import { approve, finish, history, pause, resume, rollback, set, status } from './commands/basic.js'
+import { approve, finish, fix, history, pause, previewAdd, previewRemove, resume, rollback, segment, set, status, unfix } from './commands/basic.js'
 import { doctor, formatFindings } from './commands/doctor.js'
 import { startUi } from './ui/server.js'
 import { canary } from './commands/canary.js'
@@ -22,6 +22,13 @@ export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼�
   canary [--plan <이름> | --weight <n>] [--id <새 이름>] [--release <올라간 ID>] [--skip-build] [--replace] [--watch]
                       빌드 → 올리기 → 일부 방문자에게 내보내기
                       --release는 이미 올라간 릴리스로 다시 시작한다 (빌드하지 않는다)
+  canary --preview [--id <새 이름> | --release <올라간 ID>]
+                      올리기만 하고 링크(?__canary=<id>)를 연 사람에게만 보여 준다
+  preview rm <id>     미리 보기를 끈다
+  segment on|off <대상> [id]
+                      설정의 segments에 적은 대상을 켜거나 끈다. 켜면 그 대상은 비율과 상관없이 카나리를 본다
+  fix <대상> <릴리스> / unfix <대상>
+                      대상을 릴리스에 고정한다 / 푼다. 카나리가 없어도, 유효 시간이 지나도 남는다
   status              지금 방문자가 무엇을 보는지
   set <비율> [id]     카나리 비율을 바꾼다. 유효 시간도 다시 늘어난다
   approve [id] [--to <비율>]
@@ -51,7 +58,7 @@ export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼�
   --yes               확인 질문에 예라고 답한다
   --dry-run           바꾸지 않고 될 상태만 보여 준다
 
-id를 주면 그 카나리일 때만 한다. CI에서는 set·approve·pause·resume·finish에 id가 필요하다.
+id를 주면 그 카나리일 때만 한다. CI에서는 set·approve·pause·resume·finish·segment에 id가 필요하다.
 --weight 없이 시작하면 설정의 rollout.steps를 따른다. --plan <이름>은 rollout.plans의 일정을 따른다. 스스로 올라가려면 watch나 tick이 돌아야 한다.
 
 종료 코드  0 성공 · 1 오류(확인하지 못함 포함) · 2 입력 오류 · 3 지금 상태에서 할 수 없음 · 4 동시 수정 충돌
@@ -66,7 +73,7 @@ const RENAMED: Record<string, string> = {
   revert: '평소 배포의 되돌리기는 사내 배포 방식으로 한다. 카나리를 끄는 것은 `kkanari rollback`이다',
 }
 /** 새 구조로 아직 옮기지 않은 명령 */
-const NOT_YET = ['segment', 'fix', 'unfix', 'preview', 'list', 'prune', 'init', 'link', 'attach', 'detach', 'notify', 'simulate']
+const NOT_YET = ['list', 'prune', 'init', 'link', 'attach', 'detach', 'notify', 'simulate']
 
 export function parseFlags(argv: string[]): { flags: Record<string, string | boolean | undefined>; positionals: string[] } {
   const flags: Record<string, string | boolean | undefined> = {}
@@ -182,6 +189,14 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
     lines.push(formatStatus(s, Math.floor(ctx.clock.now().getTime() / 1000)))
     io.stdout(lines.join('\n') + '\n')
     return code
+  }
+
+  /** 미리 보기를 여는 법과 빠져나오는 법 */
+  const previewHint = (c: Ctx, release: string): string => {
+    const site = c.config.provider.siteUrl
+    const open = site ? `${site}/?__canary=${release}` : `<사이트 주소>/?__canary=${release}`
+    const leave = site ? `${site}/?__canary=stable` : `<사이트 주소>/?__canary=stable`
+    return `미리 보기 링크: ${open}\n원래 화면으로 돌아가는 링크: ${leave}\n이 링크를 연 사람만 ${release}를 본다. 다른 방문자는 그대로다`
   }
 
   const duration = (value: unknown, name: string, fallbackMs: number): number | null => {
@@ -306,6 +321,10 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
         }
         const plan = typeof flags.plan === 'string' ? flags.plan : undefined
         if (plan !== undefined && weight !== undefined) return fail(2, '--plan과 --weight는 함께 쓸 수 없다. --weight는 일정 없이 비율을 직접 정하는 것이다. 아무것도 바꾸지 않았다')
+        const preview = flags.preview === true
+        if (preview && (weight !== undefined || plan !== undefined || flags.replace === true || flags.watch === true)) {
+          return fail(2, '--preview는 --weight, --plan, --replace, --watch와 함께 쓸 수 없다. 미리 보기에는 비율이 없고, 나가고 있는 카나리를 바꾸지 않는다. 아무것도 바꾸지 않았다')
+        }
         const watching = flags.watch === true
         const intervalMs = duration(flags.interval, '--interval', 60_000)
         const timeoutMs = duration(flags.timeout, '--timeout', 3_600_000)
@@ -327,6 +346,7 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
           cwd: io.cwd,
           ...(weight !== undefined ? { weight } : {}),
           ...(plan !== undefined ? { plan } : {}),
+          ...(preview ? { preview } : {}),
           ...(typeof flags.release === 'string' ? { release: flags.release } : {}),
           ...(typeof flags.id === 'string' ? { id: flags.id } : {}),
           skipBuild: flags['skip-build'] === true,
@@ -335,7 +355,7 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
         const code = finishMutation(
           ctx,
           r,
-          (d) => `릴리스 ${d.release}  올림 ${d.uploaded} / 건너뜀 ${d.skipped}`,
+          (d) => `릴리스 ${d.release}  올림 ${d.uploaded} / 건너뜀 ${d.skipped}${preview ? `\n${previewHint(ctx as Ctx, d.release)}` : ''}`,
           () => !dryRun,
         )
         if (!watching || !r.ok || dryRun || (code !== 0 && code !== 6)) return code
@@ -401,6 +421,34 @@ export async function runCli(argv: string[], io: CliIo, deps: CliDeps = {}): Pro
         ctx = await createCtx()
         const r = await set(ctx, n, rest[1])
         return finishMutation(ctx, r, () => null, (d) => !d.noop)
+      }
+      case 'segment': {
+        const usage = '사용법: kkanari segment on|off <대상> [id]'
+        if (rest.length < 2 || rest.length > 3 || (rest[0] !== 'on' && rest[0] !== 'off')) return fail(2, usage)
+        if (ci && !rest[2]) return fail(2, `CI에서는 어느 카나리인지 적어야 한다: kkanari segment ${rest[0]} ${rest[1]} <id>`)
+        if (flags.reason === true) return fail(2, '--reason에는 사유가 필요하다')
+        ctx = await createCtx()
+        const r = await segment(ctx, rest[1] as string, rest[0] === 'on', { ...(rest[2] ? { id: rest[2] } : {}), ...(typeof flags.reason === 'string' ? { reason: flags.reason } : {}) })
+        return finishMutation(ctx, r, () => null, (d) => !d.noop)
+      }
+      case 'fix':
+      case 'unfix': {
+        const fixing = command === 'fix'
+        if (rest.length !== (fixing ? 2 : 1)) return fail(2, fixing ? '사용법: kkanari fix <대상> <릴리스>' : '사용법: kkanari unfix <대상>')
+        const opts = typeof flags.reason === 'string' ? { reason: flags.reason } : {}
+        ctx = await createCtx()
+        const r = fixing ? await fix(ctx, rest[0] as string, rest[1] as string, opts) : await unfix(ctx, rest[0] as string, opts)
+        return finishMutation(ctx, r, () => null, (d) => !d.noop)
+      }
+      case 'preview': {
+        const usage = '사용법: kkanari preview add <올라간 릴리스> | kkanari preview rm <릴리스>\n새로 빌드해 미리 보기로 올리려면: kkanari canary --preview'
+        if (rest.length !== 2 || (rest[0] !== 'add' && rest[0] !== 'rm')) return fail(2, usage)
+        const opts = typeof flags.reason === 'string' ? { reason: flags.reason } : {}
+        const id = rest[1] as string
+        ctx = await createCtx()
+        const r = rest[0] === 'add' ? await previewAdd(ctx, id, opts) : await previewRemove(ctx, id, opts)
+        const c = ctx
+        return finishMutation(ctx, r, (d) => (rest[0] === 'add' && !d.noop ? previewHint(c, id) : null), (d) => !d.noop)
       }
       case 'rollback': {
         if (rest.length > 1) return fail(2, '사용법: kkanari rollback [id] [--reason <사유>]')

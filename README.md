@@ -18,6 +18,9 @@ kkanari rollback            # turn it off. Everyone is back on your normal deplo
 kkanari finish              # after your normal deploy shipped the feature: end the canary
 kkanari watch               # step up on a schedule, roll back if the error rate is bad
 kkanari approve / pause / resume
+kkanari canary --preview    # upload only. Only people who open the link (?__canary=<id>) see it
+kkanari segment on qa       # a target from your config (office IPs, a header, a cookie) gets the canary regardless of ratio
+kkanari fix qa <release>    # pin a target to a release (unfix to undo)
 kkanari ui                  # the same controls in a browser, on this machine only
 kkanari status              # what visitors see right now
 kkanari history             # who did what, and when
@@ -68,7 +71,7 @@ This branch has the smallest working loop of the new structure. Progress is trac
 
 **Not on this branch yet** (being ported from `packages/cli/legacy/`): Slack and webhook alerts from the CLI, previews and visitor segments, the CloudFormation quick start, GitHub Actions workflows. The `main` branch still has the previous structure, where every deploy went through kkanari.
 
-465 local tests pass.
+494 local tests pass.
 
 ## Try it
 

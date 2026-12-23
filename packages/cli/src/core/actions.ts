@@ -13,6 +13,13 @@ export type Action =
   | { type: 'approve'; to?: number; reason?: string }
   | { type: 'pause'; reason?: string }
   | { type: 'resume'; reason?: string }
+  /** 대상을 켜거나 끈다. 켜면 그 대상에 드는 방문자는 비율과 상관없이 카나리를 본다 */
+  | { type: 'segment'; name: string; on: boolean; reason?: string }
+  /** 대상을 릴리스에 고정한다. 카나리와 상관없이 그 대상은 그 릴리스를 본다. 그 릴리스가 올라가 있는지는 부르는 쪽이 확인한다 */
+  | { type: 'fix'; segment: string; release: string; reason?: string }
+  | { type: 'unfix'; segment: string; reason?: string }
+  /** 링크로만 볼 수 있는 미리 보기. on이 false면 지운다 */
+  | { type: 'preview'; release: string; on: boolean; reason?: string }
   /** force: 다른 앱의 카나리이거나 값을 읽을 수 없어도 끈다 */
   | { type: 'rollback'; reason: string; force?: boolean }
   /** 사내 배포가 이 기능을 내보낸 뒤 카나리를 끝낸다. root는 지금의 루트 index.html */
@@ -91,6 +98,9 @@ export function unknownPlan(config: ResolvedConfig, name: string): string | null
 }
 
 export { DEFAULT_PLAN }
+
+/** 미리 보기 릴리스의 최대 개수 (KVS 값 크기) */
+export const MAX_PREVIEWS = 10
 
 /**
  * 사람에게 안내하는 `kkanari canary …` 명령. 안내는 모두 이것으로 만든다.
@@ -197,16 +207,48 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
   }
   const nothing = (notes: string[]): Outcome => ({ ok: true, channel: null, run: null, history: null, notes, noop: true })
 
-  /** 카나리를 끈 값. 그 릴리스에 묶인 대상 고정도 푼다 */
-  const ended = (release: string): { next: ChannelState; unfixed: string[] } => {
+  /**
+   * 카나리를 끈 값. 그 릴리스에 묶인 대상 고정과 미리 보기도 함께 끈다.
+   * 남겨 두면 "모두 사내 배포를 본다"고 말한 뒤에도 그 대상과 링크를 연 사람은 문제의 릴리스를 계속 본다
+   */
+  const ended = (release: string): { next: ChannelState; notes: string[] } => {
     const fixed: Record<string, string> = {}
     const unfixed: string[] = []
     for (const [name, id] of Object.entries(channel.fixed)) {
       if (id === release) unfixed.push(name)
       else fixed[name] = id
     }
-    return { next: { ...emptyChannel(channel.app, rev, channel), fixed }, unfixed }
+    const previews = channel.previews.filter((p) => p !== release)
+    const notes: string[] = []
+    if (unfixed.length) notes.push(`이 릴리스에 묶여 있던 대상 고정을 풀었다: ${unfixed.join(', ')}`)
+    if (previews.length !== channel.previews.length) notes.push('이 릴리스의 미리 보기 링크도 껐다')
+    return { next: { ...emptyChannel(channel.app, rev, channel), fixed, previews }, notes }
   }
+
+  /** 진행 상태를 읽을 수 없을 때 새로 적는 값. 일정 없이 수동이다 */
+  const freshRun = (canary: string): RunState => ({
+    canary,
+    salt: channel.salt,
+    phase: 'progressing',
+    resumePhase: null,
+    step: null,
+    stepAt: nowSec,
+    planName: null,
+    plan: null,
+    guard: null,
+    leaseSec: lease,
+    startedAt: nowSec,
+    by: ctx.actor,
+    initialWeight: channel.weight,
+    rootEtag: null,
+    rootModified: null,
+  })
+  /** 카나리의 비율·단계와 상관없는 변경(고정, 미리 보기)에서 그대로 둘 진행 상태 */
+  const keptRun = (): RunState | null => (channel.canary ? (runOf(view.run, channel) ?? freshRun(channel.canary)) : null)
+  const segmentNames = Object.keys(config.segments)
+  const unknownSegment = (name: string): string =>
+    segmentNames.length ? `대상 '${name}'이 설정에 없다. 쓸 수 있는 이름: ${segmentNames.join(', ')}` : `대상 '${name}'이 설정에 없다. 설정의 segments에 대상이 하나도 없다`
+  const because = (what: string, reason?: string) => ({ reason: reason ? `${what}. ${reason}` : what })
 
   switch (action.type) {
     case 'canary': {
@@ -351,33 +393,87 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
             phase: prev.phase === 'paused' ? 'paused' : 'progressing',
             leaseSec: lease,
           }
-        : {
-            canary: channel.canary,
-            salt: channel.salt,
-            phase: 'progressing',
-            resumePhase: null,
-            step: null,
-            stepAt: nowSec,
-            planName: null,
-            plan: null,
-            guard: null,
-            leaseSec: lease,
-            startedAt: nowSec,
-            by: ctx.actor,
-            initialWeight: channel.weight,
-            rootEtag: null,
-            rootModified: null,
-          }
+        : freshRun(channel.canary)
       const next: ChannelState = { ...channel, weight: action.weight, expires: lease === null ? null : nowSec + lease, rev }
       if (action.weight === channel.weight) notes.push('비율은 그대로다. 유효 시간만 다시 늘렸다')
       if (action.weight === 100) notes.push('모든 방문자가 카나리를 보지만 사내 배포는 그대로다. 유효 시간이 지나거나 롤백하면 사내 배포로 돌아간다')
       return done(next, run, { action: 'set', release: channel.canary, weight: action.weight }, notes)
     }
 
+    case 'segment': {
+      if (!Object.hasOwn(config.segments, action.name)) return invalid(unknownSegment(action.name))
+      if (!channel.canary) return conflict('카나리가 없다. 대상은 나가고 있는 카나리에 켠다. 먼저 시작한다: kkanari canary')
+      if (!live) return conflict(`카나리 ${channel.canary}는 유효 시간이 지나 꺼졌다. 방문자는 모두 사내 배포를 본다. 바꾼 것이 없다`)
+      const has = channel.segments.includes(action.name)
+      if (has === action.on) return nothing([`대상 ${action.name}은 이미 ${action.on ? '켜져' : '꺼져'} 있다. 바꾼 것이 없다`])
+      const prev = runOf(view.run, channel)
+      const notes: string[] = []
+      if (!prev) notes.push('진행 상태를 읽을 수 없어 시작 정보를 새로 적었다 (시작 시각과 실행자는 이 명령의 것이다)')
+      else if (prev.plan && prev.step !== null) notes.push('대상을 직접 바꿨으니 일정은 더 따르지 않는다. 다시 따르려면 pause 뒤 resume')
+      // set과 같다. 사람이 직접 바꿨으니 일정을 따르지 않고, 멈춤 중이면 멈춤은 그대로 둔다
+      const run: RunState = prev
+        ? { ...prev, step: null, stepAt: nowSec, resumePhase: prev.phase === 'paused' ? 'progressing' : null, phase: prev.phase === 'paused' ? 'paused' : 'progressing', leaseSec: lease }
+        : freshRun(channel.canary)
+      const segments = action.on ? [...channel.segments, action.name] : channel.segments.filter((n) => n !== action.name)
+      return done(
+        { ...channel, segments, expires: lease === null ? null : nowSec + lease, rev },
+        run,
+        { action: 'segment', release: channel.canary, weight: channel.weight, ...because(`${action.name} ${action.on ? '켬' : '끔'}`, action.reason) },
+        notes,
+      )
+    }
+
+    case 'fix': {
+      if (!Object.hasOwn(config.segments, action.segment)) return invalid(unknownSegment(action.segment))
+      if (!isReleaseId(action.release)) return invalid(`릴리스 ID '${action.release}'는 쓸 수 없다 (영문 소문자·숫자·- 32자 이내)`)
+      if (channel.fixed[action.segment] === action.release) return nothing([`대상 ${action.segment}은 이미 ${action.release}에 고정돼 있다. 바꾼 것이 없다`])
+      const before = channel.fixed[action.segment]
+      return done(
+        { ...channel, fixed: { ...channel.fixed, [action.segment]: action.release }, rev },
+        keptRun(),
+        { action: 'fix', release: action.release, weight: live ? channel.weight : 0, ...because(action.segment, action.reason) },
+        [
+          ...(before ? [`대상 ${action.segment}의 고정을 ${before}에서 ${action.release}로 바꿨다`] : []),
+          `대상 ${action.segment}은 카나리나 비율과 상관없이 ${action.release}를 본다. 유효 시간이 지나도 남는다. 풀려면: kkanari unfix ${action.segment}`,
+        ],
+      )
+    }
+
+    case 'unfix': {
+      const before = channel.fixed[action.segment]
+      if (before === undefined) return nothing([`대상 ${action.segment}은 고정돼 있지 않다. 바꾼 것이 없다`])
+      const fixed = { ...channel.fixed }
+      delete fixed[action.segment]
+      return done({ ...channel, fixed, rev }, keptRun(), { action: 'unfix', release: before, weight: live ? channel.weight : 0, ...because(action.segment, action.reason) })
+    }
+
+    case 'preview': {
+      if (!isReleaseId(action.release)) return invalid(`릴리스 ID '${action.release}'는 쓸 수 없다 (영문 소문자·숫자·- 32자 이내)`)
+      const has = channel.previews.includes(action.release)
+      if (!action.on) {
+        if (!has) return nothing([`${action.release}는 미리 보기가 아니다. 바꾼 것이 없다`])
+        return done(
+          { ...channel, previews: channel.previews.filter((p) => p !== action.release), rev },
+          keptRun(),
+          { action: 'preview-rm', release: action.release, weight: live ? channel.weight : 0, ...(action.reason ? { reason: action.reason } : {}) },
+          ['이 링크를 열어 둔 사람은 다음 화면부터 사내 배포를 본다'],
+        )
+      }
+      if (live === action.release) return nothing([`${action.release}는 지금 카나리로 나가고 있다. 같은 링크로 볼 수 있다. 바꾼 것이 없다`])
+      if (has) return nothing([`${action.release}는 이미 미리 보기다. 바꾼 것이 없다`])
+      if (channel.previews.length >= MAX_PREVIEWS) {
+        return conflict(`미리 보기는 ${MAX_PREVIEWS}개까지다. 지금: ${channel.previews.join(', ')}\n안 쓰는 것을 지운다: kkanari preview rm <id>`)
+      }
+      return done(
+        { ...channel, previews: [...channel.previews, action.release], rev },
+        keptRun(),
+        { action: 'preview', release: action.release, weight: live ? channel.weight : 0, ...(action.reason ? { reason: action.reason } : {}) },
+      )
+    }
+
     case 'rollback': {
       if (!channel.canary) return nothing(['카나리가 없다. 바꾼 것이 없다'])
-      const { next, unfixed } = ended(channel.canary)
-      const notes = unfixed.length ? [`이 릴리스에 묶여 있던 대상 고정을 풀었다: ${unfixed.join(', ')}`] : []
+      const { next, notes } = ended(channel.canary)
       if (!live) notes.push('이 카나리는 이미 유효 시간이 지나 꺼져 있었다. 값을 정리했다')
       if (channel.app !== app) notes.push(`앱 '${channel.app}'의 카나리를 껐다. 키의 주인은 바꾸지 않았다`)
       return done(next, null, { action: 'rollback', release: channel.canary, weight: 0, reason: action.reason }, notes)
@@ -399,8 +495,9 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
       } else {
         notes.push('사내 배포가 있었는지 확인하지 않고 끝냈다 (--force)')
       }
-      const { next, unfixed } = ended(channel.canary)
-      if (unfixed.length) notes.push(`이 릴리스에 묶여 있던 대상 고정을 풀었다: ${unfixed.join(', ')}`)
+      const end = ended(channel.canary)
+      const next = end.next
+      notes.push(...end.notes)
       return done(
         next,
         null,
