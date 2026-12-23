@@ -9,6 +9,13 @@ function errorsOf(patch: Record<string, unknown>): string[] {
 }
 
 describe('설정 (새 구조)', () => {
+  it('A15 KVS 키 이름에 점을 쓸 수 없다. 키가 state.run이면 다른 앱의 state와 진행 상태 키가 겹친다', () => {
+    const provider = (key: string) => ({ provider: { ...baseConfig.provider, key } })
+    expect(errorsOf(provider('state.run'))).toEqual(['provider.key'])
+    expect(errorsOf(provider('shop.state'))).toEqual(['provider.key'])
+    expect(errorsOf(provider('a/b'))).toEqual(['provider.key'])
+    expect(errorsOf(provider('shop-state_2'))).toEqual([])
+  })
   it('기본값: 폴더 _kk, 유효 시간 30분, 상태 주소 공개, 시작 비율 5%', () => {
     const c = resolveConfig()
     expect(c.provider).toMatchObject({ prefix: '_kk', key: 'state', publicStatus: true, siteUrl: 'https://shop.example.com' })

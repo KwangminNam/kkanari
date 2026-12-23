@@ -349,6 +349,9 @@ export function validateConfig(raw: unknown, opts: { skipEdgeSize?: boolean } = 
   known(p, 'provider', ['type', 'region', 'bucket', 'kvsArn', 'distributionId', 'prefix', 'key', 'siteUrl', 'publicStatus'])
   if (isObj(raw.provider) && p.type !== 'aws') err('provider.type', "'aws'만 지원한다")
   const prefix = p.prefix === undefined ? '_kk' : str(p.prefix, 'provider.prefix')
+  // 진행 상태는 `<key>.run`에 적는다. 점을 허용하면 한 앱의 `state.run`이 다른 앱의 진행 상태 키와 겹친다
+  const key = p.key === undefined ? 'state' : str(p.key, 'provider.key')
+  if (key && !PREFIX_RE.test(key)) err('provider.key', "영문·숫자·-·_만 쓴다. '.'은 쓸 수 없다 (예: 'state', 'shop-state')")
   if (prefix && !PREFIX_RE.test(prefix)) err('provider.prefix', "영문·숫자·-·_만 쓴 한 칸짜리 이름이어야 한다. '/'는 쓸 수 없다 (예: '_kk', '_kk-admin')")
   const kvsArn = str(p.kvsArn, 'provider.kvsArn')
   if (kvsArn && !/^arn:aws[a-z-]*:cloudfront::\d{12}:key-value-store\/.+/.test(kvsArn)) {
@@ -361,7 +364,7 @@ export function validateConfig(raw: unknown, opts: { skipEdgeSize?: boolean } = 
     kvsArn,
     distributionId: p.distributionId === undefined ? null : str(p.distributionId, 'provider.distributionId'),
     prefix,
-    key: p.key === undefined ? 'state' : str(p.key, 'provider.key'),
+    key,
     siteUrl: null,
     publicStatus: true,
   }

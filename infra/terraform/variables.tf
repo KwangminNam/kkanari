@@ -29,6 +29,11 @@ variable "kvs_key" {
   description = "KVS 키 이름. kkanari.config.ts의 provider.key와 같아야 한다."
   type        = string
   default     = "state"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_-]+$", var.kvs_key))
+    error_message = "kvs_key는 영문·숫자·-·_만 쓴다. 점은 쓸 수 없다(진행 상태를 '<키>.run'에 적어서 다른 앱의 키와 겹칠 수 있다)."
+  }
 }
 
 variable "app" {

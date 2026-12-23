@@ -34,7 +34,7 @@
 
 ```hcl
 module "canary" {
-  source      = "github.com/KwangminNam/kkanari//infra/terraform"
+  source      = "github.com/KwangminNam/kkanari//infra/terraform?ref=next"
   name        = "shop"                    # 자원 이름 앞에 붙는다
   app         = "shop"                    # kkanari.config.ts의 app과 같아야 한다
   bucket_name = aws_s3_bucket.web.bucket  # 사내 배포가 루트에 올리는 그 버킷
@@ -157,7 +157,8 @@ kkanari rollback
 
 ## 붙인 뒤 달라지는 것
 
-- 카나리 방문자의 화면 응답에는 `cache-control: no-cache`가 붙는다. 다른 방문자의 응답 헤더는 바뀌지 않는다.
-- 카나리 방문자에게는 `__cv` 쿠키(30일)가 생긴다. 같은 사람이 계속 같은 쪽을 보게 한다.
+- 카나리 방문자의 화면 응답에는 `cache-control: no-cache`가 붙는다. 다른 방문자의 `cache-control`은 바뀌지 않는다.
+- **카나리가 나가는 동안에는 뽑히지 않은 방문자에게도 `__cv` 쿠키(30일)가 생긴다.** 같은 사람이 계속 같은 쪽을 보게 하는 값이다. 카나리가 없을 때는 생기지 않는다. 쿠키 고지나 동의 대상인지는 사내 기준으로 확인한다.
+- **깊은 주소(`/products/1`)로만 들어오는 방문자는 쿠키를 받지 못할 수 있다.** SPA에서 그런 주소는 버킷의 403/404를 `index.html`로 바꿔 주는 오류 응답으로 나가는데, CloudFront는 오류 응답에 응답 함수를 돌리지 않는다. 쿠키가 없으면 IP와 브라우저 정보로 방문자를 가르므로, IP가 바뀌면(이동 통신망 등) 다시 뽑힐 수 있다. `/`를 한 번이라도 열면 쿠키가 생겨 고정된다.
 - `/<prefix>/_canary/now` 주소가 지금의 카나리 ID, 비율, 만료 시각, 켜진 대상 이름을 누구에게나 보여 준다. 싫으면 모듈의 `public_status`와 설정의 `provider.publicStatus`를 `false`로 한다. 그러면 상태를 KVS API로만 읽게 되어 요금이 늘어난다([design.md](design.md)의 "요금").
 - 검색 봇과 미리보기 봇은 늘 사내 배포를 받는다.

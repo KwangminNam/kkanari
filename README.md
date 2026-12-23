@@ -31,6 +31,17 @@ kkanari doctor              # check config, KVS, bucket, distribution and site a
 
 > **About the name.** *Kkanari* (까나리) is a small fish used to make *kkanari-aekjeot*, a Korean fish sauce you add a little at a time while tasting. That is what a canary release does. It also sounds like "canary".
 
+## Why not just a feature flag?
+
+If the change is a branch in your code (`if (flag)`), use a feature flag. It targets users more precisely and turns off without a deploy. kkanari is for **changes you cannot wrap in a flag**:
+
+- Upgrading a library (React, a payment SDK, a design system). Two versions rarely fit in one bundle
+- Changing the build tool or its settings (a new bundler, code splitting, polyfills)
+- Wide refactors (replacing state management or the router)
+- The deploy that removes a flag's branches
+
+A flag splits one branch of the code. A canary splits the whole build, so you change no code and you also catch problems outside the branch.
+
 ## How it works
 
 1. `kkanari canary` builds your app with its asset base set to `/_kk/<id>/` and uploads the result to that folder. Folders never change after upload.

@@ -37,7 +37,7 @@
 
 ```hcl
 module "canary" {
-  source      = "github.com/KwangminNam/kkanari//infra/terraform"
+  source      = "github.com/KwangminNam/kkanari//infra/terraform?ref=next"
   name        = "shop"
   app         = "shop"
   bucket_name = aws_s3_bucket.web.bucket
