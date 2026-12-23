@@ -1,8 +1,9 @@
 import { CloudFrontClient, DescribeFunctionCommand, GetCachePolicyCommand, GetDistributionConfigCommand, GetFunctionCommand } from '@aws-sdk/client-cloudfront'
+import { limits } from './limits.js'
 import { GetBucketPolicyCommand, S3Client } from '@aws-sdk/client-s3'
 import type { CachePolicyLike, DeployedFunction, DistributionConfigLike, Infra } from '../ports/infra.js'
 
-const TIMEOUT = { requestTimeout: 8_000, connectionTimeout: 3_000 }
+const LIMITS = limits(8_000, 3_000)
 
 function isNotFound(e: unknown): boolean {
   const status = (e as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode
@@ -12,11 +13,11 @@ function isNotFound(e: unknown): boolean {
 
 export class AwsInfra implements Infra {
   // CloudFront는 전역 서비스다. 제어 API는 us-east-1로 간다
-  private readonly cf = new CloudFrontClient({ region: 'us-east-1', requestHandler: TIMEOUT })
+  private readonly cf = new CloudFrontClient({ region: 'us-east-1', requestHandler: LIMITS })
   private readonly s3: S3Client
 
   constructor(region: string) {
-    this.s3 = new S3Client({ region, requestHandler: TIMEOUT })
+    this.s3 = new S3Client({ region, requestHandler: LIMITS })
   }
 
   async distribution(id: string): Promise<DistributionConfigLike> {

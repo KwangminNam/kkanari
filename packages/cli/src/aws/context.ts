@@ -1,4 +1,5 @@
 import { userInfo } from 'node:os'
+import { limits } from './limits.js'
 import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts'
 import type { Ctx } from '../commands/context.js'
 import type { ResolvedConfig } from '../core/config.js'
@@ -13,7 +14,7 @@ async function resolveActor(region: string): Promise<string> {
   if (process.env.GITHUB_ACTOR) return `github:${process.env.GITHUB_ACTOR}`
   const local = `local:${userInfo().username}`
   try {
-    const sts = new STSClient({ region, maxAttempts: 1, requestHandler: { requestTimeout: 3_000, connectionTimeout: 2_000 } })
+    const sts = new STSClient({ region, maxAttempts: 1, requestHandler: limits(3_000, 2_000) })
     const id = await Promise.race([
       sts.send(new GetCallerIdentityCommand({})),
       new Promise<null>((done) => setTimeout(() => done(null), 3_500).unref()),

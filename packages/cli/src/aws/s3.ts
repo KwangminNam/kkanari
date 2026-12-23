@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
+import { HISTORY_WRITE_MS, limits } from './limits.js'
 import { createReadStream } from 'node:fs'
 import { extname } from 'node:path'
 import { DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
@@ -100,7 +101,7 @@ export class S3ReleaseStorage implements ReleaseStorage {
     client?: S3Client,
   ) {
     // 응답이 없을 때 오래 붙잡지 않는다. 롤백은 S3 없이도 끝나야 한다
-    this.client = client ?? new S3Client({ region, maxAttempts: 2, requestHandler: { requestTimeout: 10_000, connectionTimeout: 5_000 } })
+    this.client = client ?? new S3Client({ region, maxAttempts: 2, requestHandler: limits(10_000, 5_000) })
   }
 
   private key(...parts: string[]): string {
@@ -281,6 +282,8 @@ export class S3ReleaseStorage implements ReleaseStorage {
         CacheControl: 'no-store',
         IfNoneMatch: '*',
       }),
+      // 상태는 이미 바뀌었다. 이력 때문에 명령이 오래 붙잡히지 않게 한다
+      { requestTimeout: HISTORY_WRITE_MS },
     )
   }
 

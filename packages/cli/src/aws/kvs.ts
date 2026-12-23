@@ -1,4 +1,5 @@
 // KVS 데이터 API는 SigV4A 서명을 쓴다. 이 패키지를 불러 두어야 SDK가 서명할 수 있다.
+import { limits } from './limits.js'
 import '@aws-sdk/signature-v4a'
 import {
   CloudFrontKeyValueStoreClient,
@@ -49,7 +50,7 @@ export class KvsChannelStore implements ChannelStore {
     // 전역 서비스다. 리전 값은 서명에 쓰이지 않지만 SDK가 요구한다.
     // 응답이 없으면 8초에 끊는다. 급할 때 롤백이 한없이 기다리면 안 된다
     this.client =
-      client ?? new CloudFrontKeyValueStoreClient({ region: 'us-east-1', maxAttempts: 2, requestHandler: { requestTimeout: 8_000, connectionTimeout: 4_000 } })
+      client ?? new CloudFrontKeyValueStoreClient({ region: 'us-east-1', maxAttempts: 2, requestHandler: limits(8_000, 4_000) })
   }
 
   /** 값. 키가 없으면 undefined */

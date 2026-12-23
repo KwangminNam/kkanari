@@ -1,4 +1,5 @@
 import { CloudWatchClient, GetMetricDataCommand, type Dimension } from '@aws-sdk/client-cloudwatch'
+import { limits } from '../aws/limits.js'
 import type { Stats } from '../core/guard.js'
 import type { MetricProvider } from '../ports/index.js'
 
@@ -67,5 +68,5 @@ export class CloudWatchMetricProvider implements MetricProvider {
 }
 
 export function createCloudWatchProvider(opts: CloudWatchOptions, region: string): CloudWatchMetricProvider {
-  return new CloudWatchMetricProvider(opts, new CloudWatchClient({ region, requestHandler: { requestTimeout: 10_000, connectionTimeout: 3_000 } }))
+  return new CloudWatchMetricProvider(opts, new CloudWatchClient({ region, requestHandler: limits(10_000, 3_000) }))
 }

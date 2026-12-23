@@ -8,6 +8,7 @@ import { createMetrics } from '../providers/index.js'
 import { newSchedulerState, runScheduled, settingsFromEnv, type Notice, type ScheduledRun, type SchedulerState } from '../scheduler.js'
 import { siteFetch } from './context.js'
 import { AwsInfra } from './infra.js'
+import { limits } from './limits.js'
 import { KvsChannelStore } from './kvs.js'
 import { S3ReleaseStorage } from './s3.js'
 
@@ -64,3 +65,5 @@ export function createHandler(deps: HandlerDeps): () => Promise<ScheduledRun> {
     return run
   }
 }
+
+export { limits }

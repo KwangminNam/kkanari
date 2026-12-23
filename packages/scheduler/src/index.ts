@@ -13,11 +13,11 @@
  */
 import { PublishCommand, SNSClient } from '@aws-sdk/client-sns'
 import { GetParametersCommand, SSMClient } from '@aws-sdk/client-ssm'
-import { createHandler } from '@kkanari/cli/lambda'
+import { createHandler, limits } from '@kkanari/cli/lambda'
 
-const timeout = { requestTimeout: 5_000, connectionTimeout: 2_000 }
-const sns = new SNSClient({ requestHandler: timeout })
-const ssm = new SSMClient({ requestHandler: timeout })
+const LIMITS = limits(5_000, 2_000)
+const sns = new SNSClient({ requestHandler: LIMITS })
+const ssm = new SSMClient({ requestHandler: LIMITS })
 
 export const handler: () => Promise<unknown> = createHandler({
   publish: async (notice) => {
