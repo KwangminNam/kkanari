@@ -69,9 +69,9 @@ kkanari doctor              # 설정·KVS·버킷·배포·사이트가 서로 �
 - 5% → 25% → 50%(승인) → 100% 일정이 `canary --watch`로 스스로 올라가다 승인에서 멈췄고, 오류율을 나쁘게 하자 다음 확인에서 롤백됐다(종료 코드 5)
 - KeyValueStore 값을 깨뜨리면 모든 방문자가 사내 배포를 받았다. 값을 지우면 명령이 쓰지 않고 1로 끝났고, `terraform apply`로 복구됐다
 
-**이 브랜치에 아직 없는 것** (`packages/cli/legacy/`에서 옮기는 중): CLI에서 보내는 Slack·웹훅 알림, 미리 보기와 대상 지정, CloudFormation 빠른 시작, GitHub Actions. `main` 브랜치는 모든 배포를 kkanari로 하던 이전 구조다.
+**이 브랜치에 아직 없는 것**: CLI에서 보내는 Slack·웹훅 알림, CloudFormation 빠른 시작, GitHub Actions, 설치 명령(`init`, `attach`, `detach`). `main` 브랜치는 모든 배포를 kkanari로 하던 이전 구조다.
 
-로컬 테스트 518개가 통과한다.
+로컬 테스트: `pnpm test`.
 
 ## 써 보기
 
@@ -100,12 +100,28 @@ function_association {
 
 버킷 정책은 CloudFront가 `_kk/*`를 읽게 하고, `_kk/_canary/*`와 `_kk/*/_release.json`은 막아야 한다. [poc/terraform/main.tf](poc/terraform/main.tf)가 SPA 오류 응답(403 → `/index.html`)까지 들어 있는 전체 예시다.
 
-**2. 소스에서 설치** (아직 npm에 없다).
+**2. 소스에서 설치** (아직 npm에 없다). 패키지를 빌드하고 파일로 묶은 뒤, 그 파일을 앱에 설치한다.
 
 ```bash
 git clone -b next https://github.com/KwangminNam/kkanari && cd kkanari
 pnpm install && pnpm build
+mkdir -p packed && for p in edge runtime cli vite; do (cd packages/$p && pnpm pack --pack-destination ../../packed); done
+
+cd /내/앱/폴더
+npm install -D /kkanari/폴더/packed/kkanari-{edge,runtime,cli,vite}-0.1.0.tgz
+npx kkanari --help        # 이제 `npx kkanari`로 명령을 칠 수 있다
 ```
+
+네 파일을 한 번에 설치한다. `@kkanari/cli`와 `@kkanari/vite`가 나머지 둘에 기대는데 npm에는 아직 아무것도 없기 때문이다. pnpm을 쓰면 앱의 `package.json`에 아래를 먼저 넣고, `cli`와 `vite` 파일만 `pnpm add -D`한 뒤 `pnpm exec kkanari`로 친다.
+
+```json
+{ "pnpm": { "overrides": {
+  "@kkanari/edge": "file:/kkanari/폴더/packed/kkanari-edge-0.1.0.tgz",
+  "@kkanari/runtime": "file:/kkanari/폴더/packed/kkanari-runtime-0.1.0.tgz"
+} } }
+```
+
+아래의 명령은 `kkanari …`로 적는다. 앱 폴더에서 `npx kkanari …`(또는 `pnpm exec kkanari …`)로 친다.
 
 **3. 설정.** 앱 폴더의 `kkanari.config.ts`:
 
@@ -128,7 +144,9 @@ export default defineConfig({
 **4. 빌드 플러그인.** `vite.config.ts`:
 
 ```ts
+import { defineConfig } from 'vite'
 import { canary } from '@kkanari/vite'
+
 export default defineConfig({ plugins: [canary()] })
 ```
 
@@ -141,7 +159,7 @@ kkanari set 50
 kkanari rollback              # 또는: 평소 방식으로 기능을 배포한 뒤 kkanari finish
 ```
 
-바꾼 것은 약 1분 안에 모든 방문자에게 반영된다. 카나리를 직접 보려면 `https://<사이트>/?__canary=canary`를 연다. `?__canary=off`로 푼다.
+바꾼 것은 약 1분 안에 모든 방문자에게 반영된다. 카나리를 직접 보려면 `https://<사이트>/?__canary=canary`를 연다. `?__canary=stable`을 열면 사내 배포로 돌아간다.
 
 ## 터미널 없이 돌리기
 

@@ -71,9 +71,9 @@ This branch has the smallest working loop of the new structure. Progress is trac
 - a schedule of 5% → 25% → 50% (approval) → 100% advanced by itself under `canary --watch`, stopped for approval, and a bad error rate rolled the canary back on the next check (exit code 5)
 - with the KeyValueStore value corrupted, every visitor got the normal deploy; with it deleted, commands exited 1 without writing, and `terraform apply` restored it
 
-**Not on this branch yet** (being ported from `packages/cli/legacy/`): Slack and webhook alerts from the CLI, previews and visitor segments, the CloudFormation quick start, GitHub Actions workflows. The `main` branch still has the previous structure, where every deploy went through kkanari.
+**Not on this branch yet**: Slack and webhook alerts from the CLI, the CloudFormation quick start, GitHub Actions workflows, the setup commands (`init`, `attach`, `detach`). The `main` branch still has the previous structure, where every deploy went through kkanari.
 
-518 local tests pass.
+Local tests: `pnpm test`.
 
 ## Try it
 
@@ -102,12 +102,28 @@ function_association {
 
 Your bucket policy has to let CloudFront read `_kk/*` and should deny `_kk/_canary/*` and `_kk/*/_release.json`. [poc/terraform/main.tf](poc/terraform/main.tf) is a complete example, including the SPA error response (403 → `/index.html`).
 
-**2. Install from source** (not on npm yet).
+**2. Install from source** (not on npm yet). Build the packages, pack them, and install the packed files into your app.
 
 ```bash
 git clone -b next https://github.com/KwangminNam/kkanari && cd kkanari
 pnpm install && pnpm build
+mkdir -p packed && for p in edge runtime cli vite; do (cd packages/$p && pnpm pack --pack-destination ../../packed); done
+
+cd /path/to/your-app
+npm install -D /path/to/kkanari/packed/kkanari-{edge,runtime,cli,vite}-0.1.0.tgz
+npx kkanari --help        # the command is now available as `npx kkanari`
 ```
+
+All four files go in one `npm install`, because `@kkanari/cli` and `@kkanari/vite` depend on the other two and none of them is on npm. With pnpm, point the two dependencies at the files in your app's `package.json` first, then `pnpm add -D` the `cli` and `vite` files and run `pnpm exec kkanari`:
+
+```json
+{ "pnpm": { "overrides": {
+  "@kkanari/edge": "file:/path/to/kkanari/packed/kkanari-edge-0.1.0.tgz",
+  "@kkanari/runtime": "file:/path/to/kkanari/packed/kkanari-runtime-0.1.0.tgz"
+} } }
+```
+
+The commands below are written as `kkanari …`. Run them as `npx kkanari …` (or `pnpm exec kkanari …`) from your app folder.
 
 **3. Config** in your app, `kkanari.config.ts`:
 
@@ -130,7 +146,9 @@ export default defineConfig({
 **4. Build plugin** in `vite.config.ts`:
 
 ```ts
+import { defineConfig } from 'vite'
 import { canary } from '@kkanari/vite'
+
 export default defineConfig({ plugins: [canary()] })
 ```
 
@@ -143,7 +161,7 @@ kkanari set 50
 kkanari rollback              # or: deploy the feature your normal way, then `kkanari finish`
 ```
 
-Changes reach all visitors in about a minute. To see the canary yourself, open `https://<site>/?__canary=canary`; `?__canary=off` clears it.
+Changes reach all visitors in about a minute. To see the canary yourself, open `https://<site>/?__canary=canary`. `?__canary=stable` puts you back on your normal deploy.
 
 ## Running it without a terminal
 

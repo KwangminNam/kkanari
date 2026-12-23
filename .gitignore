@@ -12,3 +12,4 @@ poc/*.json
 
 # Terraform이 Lambda zip을 만드는 곳
 .build
+packed/
