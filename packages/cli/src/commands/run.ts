@@ -164,7 +164,8 @@ export async function edgeLine(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, did
   const fixed = fixedOf(body.f)
   const except = fixed ? `예외: 고정된 대상 ${fixed}. ` : ''
   const targets = Array.isArray(body.g) && body.g.length ? ` + 대상 ${body.g.filter((x) => typeof x === 'string').join(', ')}` : ''
-  const tail = `${except}${what} (엣지에 물어본 값. 방금 바꾼 것이 있으면 1~2분 동안은 다를 수 있다, 앱 ${app})`
+  // 엣지의 상태 주소는 미리 보기 링크를 알려 주지 않는다(릴리스 ID를 밖에 보이지 않으려고). 없다고 읽히지 않게 적는다
+  const tail = `${except}${what} (엣지에 물어본 값. 미리 보기 링크는 여기 나오지 않는다. 방금 바꾼 것이 있으면 1~2분 동안은 다를 수 있다, 앱 ${app})`
   if (!serving) return `방문자: 모두 사내 배포를 본다. ${tail}`
   const still = did === 'nothing' ? '아직 ' : ''
   if (weight >= 100) return `방문자: ${still}모두 카나리 ${serving}를 본다. ${tail}`
