@@ -101,6 +101,22 @@ describe('A3 엣지가 다른 말을 하면 "모두 사내 배포를 본다"고 
       const json = JSON.parse((await cli(ctx, 'status --json')).out)
       expect(json.spreading).toMatchObject({ canary: A, weight: 100 })
     })
+    it('O-20 고정을 푼 직후: 엣지는 아직 그 대상에게 고정된 릴리스를 준다. status가 그것을 말한다', async () => {
+      const ctx = makeCtx({ channel: live(A, 0, { canary: null, fixed: {} }) })
+      const real = ctx.fetch
+      ctx.fetch = async (url, h) =>
+        url.endsWith('/_canary/now') ? { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ c: null, w: 0, e: null, g: [], f: { qa: 'fx1' }, h: ctx.site.options.id, r: 4 })) } : real(url, h)
+      const st = await cli(ctx, 'status')
+      expect(st.last).toContain('퍼지는 중')
+      expect(st.last).toContain('고정된 대상 qa → fx1')
+    })
+    it('O-21 무엇이 다른지 못 봐도 엣지가 뒤처졌으면 퍼지는 데 걸린다고 말한다 (미리 보기 등)', async () => {
+      const ctx = makeCtx({ channel: live(A, 5) })
+      lagging(ctx, { c: A, w: 500, r: 4 })
+      const st = await cli(ctx, 'status')
+      expect(st.last).toContain(`5%가 카나리 ${A}`)
+      expect(st.last).toContain('1~2분')
+    })
     it('O-17 시작 직후: 엣지는 아직 카나리가 없다', async () => {
       const ctx = makeCtx({ channel: live(A, 5) })
       lagging(ctx, { c: null, w: 0, r: 4 })
@@ -233,6 +249,12 @@ describe('입력이 틀려 아무것도 하지 않았을 때도 마지막 줄은
     const r = await cli(makeCtx(), 'rollback --forse')
     expect(r.code).toBe(2)
     expect(lastOf(r)).toContain('방문자: 모두 사내 배포를 본다')
+  })
+  it('O-58 대상이 고정돼 있으면 입력 오류의 마지막 줄에도 그 예외가 있다', async () => {
+    const ctx = makeCtx({ channel: live(A, 5, { fixed: { qa: 'fx1' } }) })
+    const r = await cli(ctx, 'rollback --forse')
+    expect(lastOf(r)).toContain(`방문자: 아직 5%가 카나리 ${A}`)
+    expect(lastOf(r)).toContain('예외: 고정된 대상 qa → fx1')
   })
   it('O-52 사이트에 물을 수 없으면 바뀐 것이 없다는 것만 말하고, 상태를 보는 명령을 알려 준다', async () => {
     const ctx = makeCtx({ channel: live(A, 5) })

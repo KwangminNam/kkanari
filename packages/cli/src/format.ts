@@ -39,8 +39,14 @@ export function visitorsLine(s: Status): string {
   if (s.kvs === 'broken') return `방문자: 모두 사내 배포를 본다. KVS 값을 읽을 수 없어 엣지가 카나리를 내보내지 않는다${except}${app}`
   // 방금 바꾼 것이 엣지에 퍼지는 중이면, 지금 이 순간 방문자 일부는 바꾸기 전의 것을 본다.
   // 엣지 서버마다 도착하는 때가 달라서, 물어봐서 못 봤어도 방금 바꿨으면 그렇게 적는다
+  const sameCanary = s.spreading && s.spreading.fixed !== undefined && s.spreading.canary === (s.live ? s.canary : null) && (!s.spreading.canary || s.spreading.weight === s.weight)
   const edge = s.spreading
-    ? `. 퍼지는 중(1~2분): 엣지 일부는 아직 ${s.spreading.canary ? `카나리 ${s.spreading.canary} ${s.spreading.weight}%` : '카나리 없음'}`
+    ? `. 퍼지는 중(1~2분): 엣지 일부는 아직 ${[
+        sameCanary ? '' : s.spreading.canary ? `카나리 ${s.spreading.canary} ${s.spreading.weight}%` : '카나리 없음',
+        s.spreading.fixed !== undefined ? `고정된 대상 ${s.spreading.fixed}` : '',
+      ]
+        .filter(Boolean)
+        .join(', ')}`
     : s.justChanged
       ? '. 엣지 전체에 퍼지는 데 1~2분 걸린다'
       : ''

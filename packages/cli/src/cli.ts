@@ -175,6 +175,7 @@ export async function runCli(argv: string[], rawIo: CliIo, deps: CliDeps = {}): 
   if (h === null && (code === 0 || said || !command || OTHER_COMMANDS.has(command))) return code
   const configFlag = typeof flags.config === 'string' ? flags.config : undefined
   let line: string | null = null
+  let noConfig = false
   try {
     const quiet = { info: () => undefined, warn: () => undefined }
     const at = deps.createCtx
@@ -183,10 +184,13 @@ export async function runCli(argv: string[], rawIo: CliIo, deps: CliDeps = {}): 
     line = await edgeLine(at, h ? h.did : 'nothing')
   } catch {
     // 설정을 읽지 못했다. 아래의 일반 문구로 간다
+    noConfig = true
   }
   const fallback = h && h.did === 'unknown' ? h.line : `${h ? h.line : GENERIC_VISITORS}. 지금 방문자가 보는 것은 kkanari status로 본다`
-  const last = line ?? fallback
-  rawIo[h ? h.to : 'stderr']((configFlag ? withConfig(last, configFlag) : last) + '\n')
+  // 설정 파일을 읽지 못했으면 status도 같은 오류로 끝난다. 치라고 안내하지 않는다
+  const blind = '방문자: 확인하지 못했다. 설정 파일을 읽지 못해 사이트에 물어볼 수 없었다. 이 명령으로 바뀐 것은 없다. 설정 파일을 고치거나 --config로 맞는 파일을 준다'
+  const last = line ?? (noConfig ? blind : fallback)
+  rawIo[h ? h.to : 'stderr']((configFlag && !noConfig ? withConfig(last, configFlag) : last) + '\n')
   return code
 }
 
@@ -310,6 +314,17 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
       io.stderr(`지켜보는 동안의 KVS API 요금: 하루 약 ${cost.usd.toFixed(2)}달러${cost.why ? ` (${cost.why})` : ''}\n`)
     }
     const callsBefore = c.store.calls
+    // Ctrl+C로 끊어도 마지막 줄은 방문자가 보는 것이어야 한다. 로그 줄("25%로 올렸다")로 끝나면 그것만 읽게 된다
+    const interrupted = (): void => {
+      void edgeLine(c, 'stopped')
+        .catch(() => null)
+        .then((line) => {
+          io.stdout(`\n${line ?? `방문자: 확인하지 못했다. 지켜보기만 그만뒀다. 카나리는 그대로 나간다. kkanari status로 본다 (앱 ${c.config.app})`}\n`)
+          process.exit(130)
+        })
+    }
+    process.once('SIGINT', interrupted)
+    process.once('SIGTERM', interrupted)
     const r: WatchResult = await watch(c, {
       release,
       ...(salt !== undefined ? { salt } : {}),
@@ -322,6 +337,8 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
         if (t.recordFailed) io.stderr(`${clockNow(c)}  경고: ${t.recordFailed}\n`)
       },
     })
+    process.removeListener('SIGINT', interrupted)
+    process.removeListener('SIGTERM', interrupted)
     // 자동 롤백 직후에는 엣지 일부가 아직 카나리를 내보낸다
     const visitors = r.status ? visitorsLine(r.outcome === 'rolled-back' ? { ...r.status, justChanged: true } : r.status) : `${UNKNOWN_VISITORS} (앱 ${c.config.app})`
     if (json) io.stdout(JSON.stringify({ ok: r.exitCode === 0, outcome: r.outcome, exitCode: r.exitCode, detail: r.detail, kvsApiCalls: c.store.calls - callsBefore, ...(r.status ?? {}), visitors: r.status ? visitors : null }) + '\n')

@@ -46,6 +46,8 @@ interface EdgeNow {
   c?: unknown
   w?: unknown
   e?: unknown
+  g?: unknown
+  f?: unknown
   h: string
   r?: unknown
 }
@@ -74,6 +76,15 @@ async function askEdge(ctx: Pick<Ctx, 'config' | 'fetch'>): Promise<EdgeNow[]> {
   return all.filter((b): b is EdgeNow => b !== null)
 }
 const revOf = (b: EdgeNow): number => (typeof b.r === 'number' ? b.r : -1)
+/** 엣지가 말한 고정 대상. 'qa → r1, beta → r2' 꼴. 없으면 빈 문자열 */
+const fixedOf = (f: unknown): string =>
+  f && typeof f === 'object'
+    ? Object.entries(f as Record<string, unknown>)
+        .filter(([, id]) => typeof id === 'string' && id)
+        .sort(([a], [b]) => (a < b ? -1 : 1))
+        .map(([name, id]) => `${name} → ${id as string}`)
+        .join(', ')
+    : ''
 
 /**
  * "카나리가 없다"고 말하기 전에 사이트의 엣지에 묻는다 (R2).
@@ -83,8 +94,18 @@ const revOf = (b: EdgeNow): number => (typeof b.r === 'number' ? b.r : -1)
  * 확인하지 못한 것이다. 사이트가 응답하지 않거나 상태 주소를 껐으면 알 수 없으므로 KVS의 값대로 둔다.
  */
 export async function crossCheck(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, status: Status, rev: number | null): Promise<Status> {
-  if (status.kvs !== 'ok') return status
   const { siteUrl } = ctx.config.provider
+  if (status.kvs === 'missing') {
+    // KVS에 값이 없다고 끝내면 온콜은 다시 물어야 한다. 설정의 kvsArn이 틀렸을 때 이렇게 된다. 엣지가 답하면 그것을 말한다
+    const seen = await askEdge(ctx)
+    if (!seen.length) return status
+    const newest = seen.reduce((a, b) => (revOf(b) > revOf(a) ? b : a))
+    if (newest.h === configId(ctx.config)) return status
+    const gone = typeof newest.e === 'number' && newest.e * 1000 <= ctx.clock.now().getTime()
+    const on = typeof newest.c === 'string' && newest.c && !gone ? newest.c : null
+    return { ...status, unverified: `KVS에 값이 없다. ${siteUrl}의 엣지는 ${on ? `카나리 ${on}를 내보내고 있다` : '카나리가 없다고 한다'}. 그런데 그 함수는 이 설정(앱, kvsArn, key)으로 만든 것이 아니다. 설정이 이 사이트의 것인지 본다: kkanari doctor` }
+  }
+  if (status.kvs !== 'ok') return status
   const answers = await askEdge(ctx)
   if (!answers.length) return status
   // 가장 뒤처진 답으로 판단한다. 한 서버라도 옛 값을 내보내고 있으면 그것을 보는 방문자가 있다
@@ -97,8 +118,14 @@ export async function crossCheck(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, s
   if (body.h === configId(ctx.config) && typeof body.r === 'number' && rev !== null && body.r < rev) {
     const edgeWeight = serving && typeof body.w === 'number' ? body.w / 100 : 0
     const mine = status.live ? status.canary : null
-    if (serving !== mine || (serving !== null && edgeWeight !== status.weight)) return { ...status, spreading: { canary: serving, weight: edgeWeight } }
-    return status
+    // 고정 대상(fix, unfix)도 같은 길로 퍼진다. 카나리가 같아도 고정이 다르면 그 대상은 아직 옛 것을 본다
+    const edgeFixed = fixedOf(body.f)
+    const fixedDiffers = edgeFixed !== fixedOf(status.fixed)
+    if (serving !== mine || (serving !== null && edgeWeight !== status.weight) || fixedDiffers) {
+      return { ...status, spreading: { canary: serving, weight: edgeWeight, ...(fixedDiffers ? { fixed: edgeFixed || '없음' } : {}) } }
+    }
+    // 무엇이 다른지는 못 봤어도(미리 보기 등) 엣지가 뒤처진 것은 사실이다
+    return { ...status, justChanged: true }
   }
   if (status.live) return status
   if (body.h !== configId(ctx.config)) {
@@ -118,7 +145,7 @@ export async function crossCheck(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, s
  * 명령이 아무것도 하지 않고 끝났을 때의 마지막 줄. KVS API(요금이 든다)를 부르지 않고 사이트의 엣지에만 묻는다.
  * 옵션 오타나 틀린 설정으로 끝나도 새벽의 온콜은 마지막 줄만 읽는다. 물을 수 없으면 null.
  */
-export async function edgeLine(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, did: 'nothing' | 'unknown' = 'nothing'): Promise<string | null> {
+export async function edgeLine(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, did: 'nothing' | 'unknown' | 'stopped' = 'nothing'): Promise<string | null> {
   const answers = await askEdge(ctx)
   if (!answers.length) return null
   // 가장 새 값을 받은 서버의 답. 나머지 서버도 곧 이 값이 된다
@@ -132,12 +159,16 @@ export async function edgeLine(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, did
   }
   // 엣지 서버마다 값이 도착하는 때가 다르다. 방금 누가 바꿨다면 이 답은 1~2분 동안 틀릴 수 있다
   // 도중에 실패한 명령은 썼는지 알 수 없다. "바뀐 것이 없다"고 하지 않는다
-  const what = did === 'nothing' ? '이 명령으로 바뀐 것은 없다' : '이 명령이 반영됐는지는 확인하지 못했다. 다시 본다: kkanari status'
-  const tail = `${what} (엣지에 물어본 값. 방금 바꾼 것이 있으면 1~2분 동안은 다를 수 있다, 앱 ${app})`
+  const what = did === 'nothing' ? '이 명령으로 바뀐 것은 없다' : did === 'stopped' ? '지켜보기만 그만뒀다. 카나리는 그대로 나간다' : '이 명령이 반영됐는지는 확인하지 못했다. 다시 본다: kkanari status'
+  // 카나리와 상관없이 다른 릴리스를 보는 사람. 빼면 "모두 사내 배포를 본다"가 거짓이 된다
+  const fixed = fixedOf(body.f)
+  const except = fixed ? `예외: 고정된 대상 ${fixed}. ` : ''
+  const targets = Array.isArray(body.g) && body.g.length ? ` + 대상 ${body.g.filter((x) => typeof x === 'string').join(', ')}` : ''
+  const tail = `${except}${what} (엣지에 물어본 값. 방금 바꾼 것이 있으면 1~2분 동안은 다를 수 있다, 앱 ${app})`
   if (!serving) return `방문자: 모두 사내 배포를 본다. ${tail}`
   const still = did === 'nothing' ? '아직 ' : ''
   if (weight >= 100) return `방문자: ${still}모두 카나리 ${serving}를 본다. ${tail}`
-  return `방문자: ${still}${weight}%가 카나리 ${serving}, 나머지는 사내 배포를 본다. ${tail}`
+  return `방문자: ${still}${weight}%${targets}가 카나리 ${serving}, 나머지는 사내 배포를 본다. ${tail}`
 }
 
 /** 사람이 보고 판단한 것. 다시 읽었을 때 이것이 달라졌으면 그 사람의 판단은 낡은 것이다 */
