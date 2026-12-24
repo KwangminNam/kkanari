@@ -169,10 +169,10 @@ describe('고정 주소 파일의 카나리 (가짜 사이트는 실제 엣지 �
     const cases: [string, string, string, string][] = [
       ['x', '.a{background:url(/v1/logo-v3.svg)}', 'v1/logo-v3.svg', 'v1/payment.css → /v1/logo-v3.svg'],
       ['x', '.a{background:image-set("badge.png" 1x)}', 'v1/badge.png', 'v1/payment.css → badge.png'],
-      ['new URL("./config.json?v=3", me)', 'a{}', 'v1/config.json', 'v1/payment.js → ./config.json?v=3'],
+      ['new URL("./config.json?v=3", me)', 'a{}', 'v1/config.json', 'v1/payment.js → ./config.json'],
       ['new URL("/v1/abs.json", me)', 'a{}', 'v1/abs.json', 'v1/payment.js → /v1/abs.json'],
       ['new URL("locales/ko.json", me)', 'a{}', 'v1/locales/ko.json', 'v1/payment.js → locales/ko.json'],
-      ['x', '.a{background:URL( "../v1/font.woff2#x" )}', 'v1/font.woff2', 'v1/payment.css → ../v1/font.woff2#x'],
+      ['x', '.a{background:URL( "../v1/font.woff2#x" )}', 'v1/font.woff2', 'v1/payment.css → ../v1/font.woff2'],
     ]
     for (const [js, css, extra, shown] of cases) {
       const { cwd } = sdkDist({ 'v1/payment.js': js, 'v1/payment.css': css, [extra]: 'data' })
@@ -181,13 +181,52 @@ describe('고정 주소 파일의 카나리 (가짜 사이트는 실제 엣지 �
       expect(r.err).toContain(shown)
     }
     expect(ctx.storage.releases.size).toBe(0)
-    // 전체 주소 뒤에 붙이는 뒷부분은 막지 않는다 (base + "heavy.js")
+    // 전체 주소를 둘로 나눠 쓴 것(base + "heavy.js")도 막는다. 글자만으로는 ./ 없는 상대 주소와 구분할 수 없다. 한 덩어리로 쓰면 통과한다
     const joined = sdkDist({ 'v1/payment.js': `const b="https://shop.example.com/_kk/c3d4e5f/v1/";import(b+"heavy.js")`, 'v1/payment.css': 'a{}', 'v1/heavy.js': 'x' })
-    expect((await cli(ctx, `canary --preview --id ${B} --skip-build`, { cwd: joined.cwd })).code).toBe(2) // B의 주소가 아니다
-    expect((await cli(ctx, 'canary --preview --id c3d4e5f --skip-build', { cwd: joined.cwd })).code).toBe(0)
+    expect((await cli(ctx, 'canary --preview --id c3d4e5f --skip-build', { cwd: joined.cwd })).code).toBe(2)
+    const whole = sdkDist({ 'v1/payment.js': 'import("https://shop.example.com/_kk/c3d4e5f/v1/heavy.js")', 'v1/payment.css': 'a{}', 'v1/heavy.js': 'x' })
+    expect((await cli(ctx, 'canary --preview --id c3d4e5f --skip-build', { cwd: whole.cwd })).code).toBe(0)
     // 빌드 결과에 없는 것을 가리키는 글자는 막지 않는다 (버전 문자열, 다른 사이트의 경로)
     const ok = sdkDist({ 'v1/payment.js': 'const v="2.1.0";fetch("/api/pay");const t="text/css"', 'v1/payment.css': 'a{}', 'v1/README.txt': 'doc' })
     expect((await cli(ctx, `canary --id ${A} --skip-build`, { cwd: ok.cwd })).code).toBe(0)
+  })
+  it('FM-12j 두 번째 재심사에서 뚫린 것: minify한 JS, 이스케이프와 퍼센트 인코딩, 내 사이트 맨 위의 전체 주소, 조각 안의 /로 시작하는 주소', async () => {
+    const CSS = '/v1/payment.css'
+    const ctx = makeCtx({ config: { routing: { mode: 'files', files: [SDK, CSS] } } })
+    ctx.site.rootFiles.set(SDK, { body: 'old' })
+    ctx.site.rootFiles.set(CSS, { body: 'a{}' })
+    const base = `https://shop.example.com/_kk/${A}/`
+    const cases: [string, Record<string, string>][] = [
+      ['./config.json', { 'v1/payment.js': 'var a={label:"Pay now",url:"./config.json"}', 'v1/config.json': '{}' }],
+      ['/v1/j33.json', { 'v1/payment.js': 'fetch("\\/v1\\/j33.json")', 'v1/j33.json': '{}' }],
+      ['locales/ko.json', { 'v1/payment.js': `const b="${base}";new URL("locales/ko.json", me)`, 'v1/locales/ko.json': '{}' }],
+      ['https://shop.example.com/v1/c13.svg', { 'v1/payment.css': 'a{background:url(https://shop.example.com/v1/c13.svg)}', 'v1/c13.svg': '<svg/>' }],
+      ['/v1/abs.json', { 'v1/payment.js': `import("${base}v1/chunks/heavy.js")`, 'v1/chunks/heavy.js': 'fetch("/v1/abs.json")', 'v1/abs.json': '{}' }],
+    ]
+    for (const [shown, files] of cases) {
+      const { cwd } = sdkDist({ 'v1/payment.js': 'x', 'v1/payment.css': 'a{}', ...files })
+      const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
+      expect(r.code, shown).toBe(2)
+      expect(r.err, shown).toContain(shown)
+    }
+    // 조각 안의 상대 주소는 릴리스 폴더에서 풀리므로 막지 않는다. 전체 주소 한 덩어리도 맞다
+    const ok = sdkDist({ 'v1/payment.js': `import("${base}v1/chunks/heavy.js");fetch("${base}v1/data.json")`, 'v1/payment.css': `a{background:url("${base}v1/logo.svg")}`, 'v1/chunks/heavy.js': 'import("./more.js");fetch("../data.json")', 'v1/chunks/more.js': 'x', 'v1/data.json': '{}', 'v1/logo.svg': '<svg/>' })
+    const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd: ok.cwd })
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
+  })
+
+  it('FM-12k 이름에 공백이나 한글이 있는 파일은 올리지 않는다. 릴리스 폴더에서 400으로 거절된다 (실제 CloudFront에서 찾은 것)', async () => {
+    const ctx = makeCtx({ config: FILES })
+    ctx.site.rootFiles.set(SDK, { body: 'old' })
+    for (const name of ['v1/card icons.svg', 'v1/약관.json']) {
+      const { cwd } = sdkDist({ 'v1/payment.js': 'x', [name]: 'data' })
+      const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
+      expect(r.code).toBe(2)
+      expect(r.err).toContain(`주소에서 %로 바뀌는 글자가 있다: ${name}`)
+      expect(r.err).toContain('build.exclude')
+    }
+    expect(ctx.storage.releases.size).toBe(0)
   })
   it('FM-12e 조각을 도메인 없는 주소나 다른 릴리스의 주소로 부르면 막고, KKANARI_BASE를 쓰라고 알려 준다', async () => {
     const ctx = makeCtx({ config: FILES })

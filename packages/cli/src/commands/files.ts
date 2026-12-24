@@ -43,6 +43,61 @@ export async function collectFiles(dir: string, exclude: string[] = []): Promise
   return out.sort((a, b) => a.path.localeCompare(b.path))
 }
 
+/** 주소에 그대로 쓸 수 있는 글자. 이 밖의 글자(공백, 한글 등)는 브라우저가 %로 바꿔 보낸다 */
+const PLAIN_NAME = /^[A-Za-z0-9._~!$&'()*+,;=:@/-]+$/
+
+/** 빌드 결과의 글자에서 이스케이프를 푼다. minify한 JS는 한글을 \\uXXXX로, 슬래시를 \\/로 쓰기도 한다 */
+function plainText(text: string): string {
+  return text
+    .replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\x([0-9a-fA-F]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\([/ ])/g, '$1')
+    .replace(/(?:%[0-9a-fA-F]{2})+/g, (m) => {
+      try {
+        return decodeURIComponent(m)
+      } catch {
+        return m
+      }
+    })
+}
+
+const BEFORE = new Set(['/', '"', "'", '`', '(', ' ', '=', ',', '\n', '\t'])
+const AFTER = new Set(['"', "'", '`', ')', '?', '#', ' ', ',', ';', '\\', '\n', '\t'])
+const STOP = new Set(['"', "'", '`', '(', ')', ',', ';', '<', '>', ' ', '\n', '\t', '\r'])
+
+/**
+ * 이 파일의 글자 가운데, 빌드 결과의 적지 않은 파일을 "릴리스 폴더가 아닌 곳"에서 찾게 만드는 주소.
+ * 주소의 모양을 맞추지 않는다. 적지 않은 파일의 이름이 글자로 나오는 곳을 모두 찾아, 그 앞에 붙은 경로가 어디를 가리키는지 본다.
+ * inListed: 적어 둔 파일(방문자가 /v1/payment.js로 받는다)이면 상대 주소도 버킷 맨 위에서 찾게 된다.
+ * 적지 않은 조각은 릴리스 폴더에서 나가므로 상대 주소는 괜찮고, /로 시작하는 주소만 문제다.
+ */
+function strayRefs(path: string, text: string, unlisted: string[], fullBase: string | null, site: string | null, inListed: boolean): string[] {
+  const hits: string[] = []
+  for (const target of unlisted) {
+    if (target === path) continue
+    const name = posix.basename(target)
+    for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+      const before = at === 0 ? '"' : text[at - 1]!
+      const after = at + name.length >= text.length ? '"' : text[at + name.length]!
+      if (!BEFORE.has(before) || !AFTER.has(after)) continue
+      let start = at
+      while (start > 0 && !STOP.has(text[start - 1]!)) start--
+      const lead = text.slice(start, at)
+      const whole = lead + name
+      if (/^[a-z][a-z0-9+.-]*:/i.test(lead) || lead.startsWith('//')) {
+        // 전체 주소. 이 릴리스의 폴더면 맞다. 내 사이트의 맨 위를 가리키면 틀리다. 다른 사이트와 data:는 보지 않는다
+        if (fullBase && whole.startsWith(fullBase)) continue
+        if (site && whole.startsWith(`${site}/`) && posix.normalize(whole.slice(site.length + 1)) === target) hits.push(whole)
+        continue
+      }
+      const resolved = lead.startsWith('/') ? posix.normalize(whole.slice(1)) : inListed ? posix.normalize(posix.join(posix.dirname(path), whole)) : null
+      if (resolved === target) hits.push(whole)
+    }
+  }
+  return [...new Set(hits)]
+}
+
 const ASSET_ATTR_RE = /<(script|link|img|source|video|audio)\b[^>]*?\s(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>/gi
 
 /**
@@ -74,41 +129,25 @@ export async function verifyOutput(
     // 어떤 도구로 만들었는지는 보지 않는다. 빌드 결과에 그 주소가 글자로 들어 있는지만 본다 (모든 경우를 잡지는 못한다)
     const listed = new Set(splitFiles.map((f) => f.slice(1)))
     const extra = files.filter((f) => /\.(m?js|css)$/i.test(f.path) && !listed.has(f.path)).map((f) => f.path)
+    // KKANARI_BASE는 https://<사이트>/<prefix>/<id>/ 이다. 앞의 사이트 주소만 떼어 낸다
+    const site = fullBase ? fullBase.slice(0, fullBase.length - `/${prefix}/${releaseId}/`.length) : null
     {
       let pointed = false
       // 적어 둔 파일이 조각을 상대 주소로 부르는가. ESM으로 나눈 빌드(Vite, Rollup, esbuild의 기본)가 이렇다.
       // 방문자의 브라우저는 그 주소를 적어 둔 파일의 주소(/v1/payment.js) 기준으로 풀어 버킷 맨 위에서 찾는다
       const relative = new Set<string>()
-      // JS·CSS만이 아니라 이미지, 폰트도 같다. CSS의 url(./logo.svg)도 적어 둔 파일의 주소 기준으로 풀린다
-      const unlisted = new Set(files.filter((f) => !listed.has(f.path)).map((f) => f.path))
-      for (const f of files.filter((x) => listed.has(x.path))) {
-        const text = await readFile(f.abs, 'utf8')
-        if (fullBase && text.includes(fullBase)) pointed = true
-        // 따옴표 안의 글자와 CSS의 url(…) 안의 글자를 모두 본다. 그 글자가 빌드 결과의 적지 않은 파일을 가리키면 걸린다.
-        // 모양(./로 시작하는가, /로 시작하는가)이 아니라 "실제로 있는 파일을 가리키는가"로 판단한다
-        const refs = [
-          ...[...text.matchAll(/["'`]([^"'`\s]{1,300})["'`]/g)].map((m) => m[1]!),
-          ...(/\.css$/i.test(f.path) ? [...text.matchAll(/url\(\s*["']?([^"')\s]+)/gi)].map((m) => m[1]!) : []),
-        ]
-        const hasBase = !!fullBase && text.includes(fullBase)
-        const css = /\.css$/i.test(f.path)
-        for (const raw of refs) {
-          // JS에서 앞머리(./, ../, /)가 없는 글자는 주소의 뒷부분일 수 있다(base + "heavy.js"). 파일에 전체 주소가 있으면 그렇게 쓴 것으로 본다
-          if (!css && hasBase && !/^\.{0,2}\//.test(raw)) continue
-          // 전체 주소(https:, data: 등)와 //host 는 버킷 맨 위에서 찾지 않는다
-          if (/^([a-z][a-z0-9+.-]*:|\/\/|#)/i.test(raw)) continue
-          const ref = raw.replace(/[?#].*$/, '')
-          if (!ref || !/[./]/.test(ref)) continue
-          // /v1/logo.svg는 사이트 맨 위 기준, logo.svg와 ./logo.svg는 적어 둔 파일의 주소 기준이다. 둘 다 버킷 맨 위에서 찾게 된다
-          const target = ref.startsWith('/') ? posix.normalize(ref.slice(1)) : posix.normalize(posix.join(posix.dirname(f.path), ref))
-          if (unlisted.has(target)) relative.add(`${f.path} → ${raw}`)
-        }
+      const unlisted = files.filter((f) => !listed.has(f.path)).map((f) => f.path)
+      for (const f of files.filter((x) => listed.has(x.path) || /\.(m?js|css)$/i.test(x.path))) {
+        const isListed = listed.has(f.path)
+        const text = plainText(await readFile(f.abs, 'utf8'))
+        if (isListed && fullBase && text.includes(fullBase)) pointed = true
+        for (const hit of strayRefs(f.path, text, unlisted, fullBase, site, isListed)) relative.add(`${f.path} → ${hit}`)
       }
       if (relative.size) {
-        const shown = [...relative].slice(0, 8).join(', ') + (relative.size > 8 ? ` 외 ${relative.size - 8}개` : '')
+        const shown = [...relative].slice(0, 20).join(', ') + (relative.size > 20 ? ` 외 ${relative.size - 20}개` : '')
         problems.push(
           `적어 둔 파일이 빌드 결과의 다른 파일을 도메인 없는 주소로 부른다: ${shown}. 방문자의 브라우저는 이것을 버킷 맨 위에서 찾으므로 카나리 방문자에게만 깨진다(새 파일은 릴리스 폴더에만 있다). ` +
-            `이미지·폰트·JSON이라면 주소를 전체 주소로 쓰거나(${fullBase ? fullBase : 'KKANARI_BASE'} 뒤에 경로를 붙인다) 파일 안에 넣는다(data:). 버킷 맨 위에 이미 있고 바뀌지 않은 파일이라면 build.exclude에 적어 빌드 결과에서 뺀다. ` +
+            `이미지·폰트·JSON이라면 주소를 전체 주소 한 덩어리로 쓰거나(${fullBase ? `"${fullBase}v1/logo.svg"처럼` : 'KKANARI_BASE 뒤에 경로를 붙여'}) 파일 안에 넣는다(data:). 버킷 맨 위에 이미 있고 바뀌지 않은 파일이라면 build.exclude에 적어 빌드 결과에서 뺀다. ` +
             'ESM으로 조각을 나누는 빌드(Vite, Rollup의 코드 나누기)가 이렇게 만든다. 파일 하나로 묶어 빌드하거나(Rollup·Vite는 output.inlineDynamicImports), ' +
             `조각을 전체 주소로 부르게 한다(webpack은 output.publicPath, esbuild는 publicPath에 KKANARI_BASE${fullBase ? `=${fullBase}` : ''})`,
         )
@@ -125,6 +164,14 @@ export async function verifyOutput(
     }
   } else if (!files.some((f) => f.path === 'index.html')) {
     problems.push(`${dir}${sep}index.html이 없다. build.outDir가 맞는지 확인한다`)
+  }
+  // 릴리스 폴더의 주소에 %가 있으면 엣지 함수가 거절한다(400). 공백이나 한글이 든 이름은 브라우저가 %로 바꿔 보낸다 (실제 CloudFront에서 확인)
+  const odd = files.filter((f) => !PLAIN_NAME.test(f.path)).map((f) => f.path)
+  if (odd.length) {
+    problems.push(
+      `파일 이름에 공백, 한글처럼 주소에서 %로 바뀌는 글자가 있다: ${odd.slice(0, 5).join(', ')}${odd.length > 5 ? ` 외 ${odd.length - 5}개` : ''}. 릴리스 폴더에서는 이런 주소가 400으로 거절되어 카나리 방문자가 이 파일을 받지 못한다. ` +
+        '파일 이름을 영문, 숫자, -, _, .으로 바꾼다. 카나리와 상관없는 파일이면 build.exclude에 적는다',
+    )
   }
   if (files.some((f) => f.path === '_release.json')) {
     problems.push('_release.json은 도구가 쓰는 이름이다. 빌드 결과에서 뺀다')
