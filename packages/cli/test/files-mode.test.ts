@@ -144,6 +144,23 @@ describe('고정 주소 파일의 카나리 (가짜 사이트는 실제 엣지 �
     expect((await cli(ctx, 'rollback')).code).toBe(0)
     expect((await ctx.site.fetch(`${base}v1/chunk-new.js`)).status).toBe(200)
   })
+  it('FM-12h CSS가 상대 주소로 부르는 이미지·폰트도 막는다. 전체 주소로 쓰면 통과한다 (마지막 심사에서 찾은 것)', async () => {
+    const CSS = '/v1/payment.css'
+    const ctx = makeCtx({ config: { routing: { mode: 'files', files: [SDK, CSS] } } })
+    ctx.site.rootFiles.set(SDK, { body: 'old' })
+    ctx.site.rootFiles.set(CSS, { body: 'a{}' })
+    for (const css of ['.pay{background:url(./logo-v3.svg)}', '.pay{background:url("logo-v3.svg")}', "@font-face{src:url('../v1/logo-v3.svg')}"]) {
+      const { cwd } = sdkDist({ 'v1/payment.js': 'x', 'v1/payment.css': css, 'v1/logo-v3.svg': '<svg/>' })
+      const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
+      expect(r.code).toBe(2)
+      expect(r.err).toContain('상대 주소로 부른다: v1/payment.css → ')
+      expect(r.err).toContain('CSS가 부르는 이미지·폰트라면')
+    }
+    expect(ctx.storage.releases.size).toBe(0)
+    // 빌드 결과에 없는 것을 가리키는 주소(기존 파일을 그대로 쓴다)와 data:, 전체 주소는 막지 않는다
+    const ok = sdkDist({ 'v1/payment.js': 'x', 'v1/payment.css': `.a{background:url(./already-in-root.svg)}.b{background:url(data:image/png;base64,AA)}.c{background:url(https://shop.example.com/_kk/${A}/v1/logo-v3.svg)}`, 'v1/logo-v3.svg': '<svg/>' })
+    expect((await cli(ctx, `canary --id ${A} --skip-build`, { cwd: ok.cwd })).code).toBe(0)
+  })
   it('FM-12e 조각을 도메인 없는 주소나 다른 릴리스의 주소로 부르면 막고, KKANARI_BASE를 쓰라고 알려 준다', async () => {
     const ctx = makeCtx({ config: FILES })
     ctx.site.rootFiles.set(SDK, { body: 'old' })

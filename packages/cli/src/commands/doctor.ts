@@ -644,6 +644,8 @@ async function checkSite(ctx: Ctx, view: KvsView | null, preflight: boolean): Pr
   }
 
   const liveId = view && view.channelState === 'ok' && view.channel ? liveCanary(view.channel, ctx.clock.now()) : null
+  // KVS를 읽지 못했으면 카나리가 없는지도 모른다. "없는데 붙는다"는 검사를 하지 않는다
+  const knowNone = !!view && view.channelState === 'ok' && !liveId
   if (ctx.config.routing.mode === 'files') {
     // 고정 주소 파일을 나누는 설치: 화면은 내 것이 아니다. 적어 둔 주소를 받아 본다
     for (const file of ctx.config.routing.files) {
@@ -687,7 +689,7 @@ async function checkSite(ctx: Ctx, view: KvsView | null, preflight: boolean): Pr
           findings.push({ id: 'site.cors', level: 'ok', message: `${file}에 CORS 헤더가 붙는다 (fetch, type="module", import()로도 부를 수 있다)` })
         }
       }
-      if (!liveId && (res.headers['set-cookie'] !== undefined || res.headers['x-canary-release'] !== undefined)) {
+      if (knowNone && (res.headers['set-cookie'] !== undefined || res.headers['x-canary-release'] !== undefined)) {
         findings.push({ id: 'site.untouched', level: 'fail', message: `카나리가 없는데 ${file}의 응답에 kkanari의 쿠키나 헤더가 붙는다. 카나리가 없으면 붙이기 전과 같아야 한다` })
       }
     }
@@ -732,7 +734,7 @@ async function checkSite(ctx: Ctx, view: KvsView | null, preflight: boolean): Pr
       findings.push({ id: 'site.root', level: 'ok', message: `첫 화면의 브라우저 캐시가 ${age === 0 ? '매번 확인' : seconds(age)}이다` })
     }
     const touched = (root.headers['set-cookie'] ?? '').includes(`${ctx.config.sticky.cookie}=`) || root.headers['x-canary-release'] !== undefined
-    if (!liveId && touched) {
+    if (knowNone && touched) {
       findings.push({ id: 'site.untouched', level: 'fail', message: '카나리가 없는데 응답에 kkanari의 쿠키나 헤더가 붙는다. 카나리가 없으면 붙이기 전과 같아야 한다' })
     }
   }

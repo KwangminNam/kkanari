@@ -68,6 +68,7 @@ kkanari finish <id>               # 기존 파일을 새 버전으로 올린 뒤
 |---|---|
 | 빌드 결과에 `routing.files`의 파일이 없다 | 올리지 않는다 |
 | 적지 않은 JS·CSS(조각)가 있고, 적어 둔 파일이 그것을 **상대 주소**로 부른다 (Vite·Rollup의 코드 나누기) | 올리지 않는다. 브라우저가 그 조각을 버킷 맨 위에서 찾아 카나리 방문자만 깨진다. 파일 하나로 묶는다 |
+| 적어 둔 CSS가 이미지·폰트·다른 CSS를 **상대 주소**로 부른다 (`url(./logo.svg)`, `@import "./theme.css"`) 그리고 그 파일이 빌드 결과에 있다 | 올리지 않는다. 주소를 전체 주소로 쓰거나, 파일 안에 넣거나(`data:`), 그 파일도 `routing.files`에 적는다. 빌드 결과에 없는 파일(버킷 맨 위의 기존 파일)을 가리키는 주소는 막지 않는다 |
 | 적지 않은 JS·CSS가 있고, 적어 둔 파일에 카나리 폴더의 **전체 주소**(`https://<사이트>/_kk/<id>/`)가 없다 | 올리지 않는다. `KKANARI_BASE`를 쓰는 법을 알려 준다. 쓰지 않는 파일이면 `build.exclude`에 적는다 |
 | 적지 않은 JS·CSS가 있고, 적어 둔 파일에 그 전체 주소가 있다 (webpack의 `output.publicPath`, esbuild의 `publicPath`) | 통과 |
 | `routing.files`의 주소가 `routing.alwaysStable`에 걸린다 | 설정을 거절한다. 그 주소는 항상 기존 파일이 나가서 카나리가 나가지 않는다 |

@@ -55,13 +55,14 @@ interface EdgeNow {
 }
 
 /** 사이트의 상태 주소를 여러 번 동시에 받아, 읽힌 답을 모두 돌려준다. 하나도 못 읽으면 빈 배열 */
-async function askEdge(ctx: Pick<Ctx, 'config' | 'fetch'>): Promise<EdgeNow[]> {
+async function askEdge(ctx: Pick<Ctx, 'config' | 'fetch'>, fresh = false): Promise<EdgeNow[]> {
   const { siteUrl, publicStatus, prefix } = ctx.config.provider
   if (!siteUrl || !publicStatus) return []
   const one = async (): Promise<EdgeNow | null> => {
     try {
       const res = await Promise.race([
-        ctx.fetch(`${siteUrl}/${prefix}/_canary/now`),
+        // fresh: 요청마다 새 연결을 쓴다. 이어 둔 연결은 같은 엣지 서버만 다시 묻게 된다 (실측: 그래서 "다 퍼졌다"가 일렀다)
+        ctx.fetch(`${siteUrl}/${prefix}/_canary/now`, fresh ? { connection: 'close' } : undefined),
         new Promise<null>((done) => {
           const t = setTimeout(() => done(null), EDGE_CHECK_MS)
           if (typeof t === 'object' && 'unref' in t) t.unref()
@@ -167,7 +168,7 @@ export async function waitEdge(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, rev
   let streak = 0
   let last: EdgeWait | null = null
   for (;;) {
-    const answers = await askEdge(ctx)
+    const answers = await askEdge(ctx, true)
     const seconds = Math.round((ctx.clock.now().getTime() - start) / 1000)
     if (!answers.length) {
       // 처음부터 답이 없으면 기다려도 알 수 없다

@@ -247,6 +247,17 @@ describe('doctor', () => {
     expect(r.out).not.toContain('AWS 자격 증명과 provider.kvsArn')
   })
 
+  it('AE-34 KVS를 읽지 못했으면 "카나리가 없는데 헤더가 붙는다"고 하지 않는다 (엣지는 카나리가 나간다고 한다)', async () => {
+    const ch = live(A, 100)
+    const ctx = makeCtx({ channel: ch, run: runOf(ch) })
+    await cli(ctx, `canary --id ${A} --skip-build --replace`, { cwd: makeDist(A).cwd }).catch(() => undefined)
+    ctx.storage.releases.set(A, new Map([['index.html', 'x']]))
+    ctx.store.down = noLogin()
+    const r = await cli(ctx, 'doctor')
+    expect(r.out).toContain(`엣지는 카나리 ${A} 100%를 내보낸다고 한다`)
+    expect(r.out).not.toContain('카나리가 없는데')
+  })
+
   it('AE-32 버킷을 읽지 못했다: UnknownError가 아니라 권한 문제라고 적는다. 종료 코드는 1이다', async () => {
     const ctx = makeCtx()
     ctx.storage.down = explainAwsError(err('403', 'UnknownError', 403), { doing: '버킷 shop-site에서 index.html을 읽다가', s3Read: true }) as Error

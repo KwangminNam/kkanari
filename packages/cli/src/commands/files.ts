@@ -74,28 +74,36 @@ export async function verifyOutput(
     // 어떤 도구로 만들었는지는 보지 않는다. 빌드 결과에 그 주소가 글자로 들어 있는지만 본다 (모든 경우를 잡지는 못한다)
     const listed = new Set(splitFiles.map((f) => f.slice(1)))
     const extra = files.filter((f) => /\.(m?js|css)$/i.test(f.path) && !listed.has(f.path)).map((f) => f.path)
-    if (extra.length) {
+    {
       let pointed = false
       // 적어 둔 파일이 조각을 상대 주소로 부르는가. ESM으로 나눈 빌드(Vite, Rollup, esbuild의 기본)가 이렇다.
       // 방문자의 브라우저는 그 주소를 적어 둔 파일의 주소(/v1/payment.js) 기준으로 풀어 버킷 맨 위에서 찾는다
       const relative = new Set<string>()
-      const extras = new Set(extra)
+      // JS·CSS만이 아니라 이미지, 폰트도 같다. CSS의 url(./logo.svg)도 적어 둔 파일의 주소 기준으로 풀린다
+      const unlisted = new Set(files.filter((f) => !listed.has(f.path)).map((f) => f.path))
       for (const f of files.filter((x) => listed.has(x.path))) {
         const text = await readFile(f.abs, 'utf8')
         if (fullBase && text.includes(fullBase)) pointed = true
-        for (const m of text.matchAll(/["'`](\.{1,2}\/[^"'`\s?#]+\.(?:m?js|css))["'`]/g)) {
-          const target = posix.normalize(posix.join(posix.dirname(f.path), m[1]!))
-          if (extras.has(target)) relative.add(`${f.path} → ${m[1]}`)
+        const refs = [
+          ...[...text.matchAll(/["'`](\.{1,2}\/[^"'`\s?#]+)["'`]/g)].map((m) => m[1]!),
+          // CSS: url(logo.svg), url(./a.woff2), @import "theme.css"
+          ...(/\.css$/i.test(f.path) ? [...text.matchAll(/url\(\s*["']?([^"')\s?#]+)/gi), ...text.matchAll(/@import\s+["']([^"'\s?#]+)["']/gi)].map((m) => m[1]!) : []),
+        ]
+        for (const ref of refs) {
+          if (/^([a-z][a-z0-9+.-]*:|\/|#)/i.test(ref)) continue
+          const target = posix.normalize(posix.join(posix.dirname(f.path), ref))
+          if (unlisted.has(target)) relative.add(`${f.path} → ${ref}`)
         }
       }
       if (relative.size) {
         const shown = [...relative].slice(0, 3).join(', ') + (relative.size > 3 ? ` 외 ${relative.size - 3}개` : '')
         problems.push(
           `적어 둔 파일이 조각을 상대 주소로 부른다: ${shown}. 방문자의 브라우저는 이것을 버킷 맨 위에서 찾으므로 카나리 방문자에게만 깨진다. ` +
+            'CSS가 부르는 이미지·폰트라면 주소를 전체 주소로 쓰거나(KKANARI_BASE), 파일 안에 넣거나(data:), 그 파일도 routing.files에 적는다. ' +
             'ESM으로 조각을 나누는 빌드(Vite, Rollup의 코드 나누기)가 이렇게 만든다. 파일 하나로 묶어 빌드하거나(Rollup·Vite는 output.inlineDynamicImports), ' +
             `조각을 전체 주소로 부르게 한다(webpack은 output.publicPath, esbuild는 publicPath에 KKANARI_BASE${fullBase ? `=${fullBase}` : ''})`,
         )
-      } else if (!pointed) {
+      } else if (extra.length && !pointed) {
         const shown = extra.slice(0, 5).join(', ') + (extra.length > 5 ? ` 외 ${extra.length - 5}개` : '')
         const how = fullBase
           ? `SDK가 조각을 나눠 불러온다면, 빌드할 때 넘겨주는 KKANARI_BASE(${fullBase})를 파일 주소의 앞부분으로 쓴다: webpack은 output.publicPath, esbuild는 publicPath, 그 밖에는 조각 주소를 만드는 곳에 process.env.KKANARI_BASE를 넣는다. 지금 빌드 결과의 ${splitFiles.join(', ')}에는 이 주소가 없다`

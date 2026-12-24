@@ -327,7 +327,7 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
         waited === null
           ? '참고: 엣지에 물어볼 수 없어 기다리지 않았다 (설정의 provider.siteUrl과 publicStatus를 본다)'
           : waited.done
-            ? `엣지에 퍼졌다: ${waited.seconds}초. 엣지에 연달아 물은 답이 모두 새 값이다 (방문자 전체를 센 것은 아니다. 열어 둔 화면은 새로고침해야 바뀐다)`
+            ? `엣지에 퍼졌다: ${waited.seconds}초. 엣지에 연달아 물은 답이 모두 새 값이다 (방문자 전체를 센 것은 아니다. 엣지 서버 일부는 1분쯤 더 옛 값을 줄 수 있다. 열어 둔 화면은 새로고침해야 바뀐다)`
             : `${waited.seconds}초를 기다렸지만 엣지 일부가 아직 옛 값이다 (응답 ${waited.asked}개 중 ${waited.behind}개). kkanari status로 다시 본다`,
       )
     }
