@@ -174,10 +174,13 @@ export default defineConfig({
     bucket: 'my-bucket',
     kvsArn: 'arn:aws:cloudfront::123456789012:key-value-store/…', // 모듈 출력 kvs_arn
     siteUrl: 'https://shop.example.com',
+    distributionId: 'E1234567890ABC', // CloudFront 배포 ID. doctor가 함수 연결과 캐시 설정을 볼 때 쓴다
   },
-  build: { command: 'pnpm build', outDir: 'dist' },
+  build: { command: 'pnpm build', outDir: 'dist' }, // 평소 쓰는 빌드 명령 (npm run build 등)
 })
 ```
+
+Terraform 모듈에 `segments`(대상 지정)나 `files`를 주었다면 설정 파일에도 **같은 내용으로** 적는다. 다르면 `kkanari doctor`가 "함수에 들어 있는 옵션이 설정 파일과 다르다"고 알려 준다. 값은 모듈을 적용한 사람(플랫폼 팀)에게 받는다.
 
 **4. 빌드 플러그인.** `vite.config.ts`:
 
@@ -231,7 +234,8 @@ kkanari의 요금은 거의 전부 **CloudFront KeyValueStore API 호출**이다
 | 상황 | KVS API 호출 | 어림 |
 |---|---|---|
 | 카나리 없음 (스케줄러, `tick`) | 0번. 엣지 함수에 대신 묻는다 | 한 달 $0 |
-| 카나리가 나가고 지켜보는 중 | 처음 2번, 그 뒤 10분마다 유효 시간 연장과 한 시간에 한 번 확인 | 하루 약 $0.6 |
+| 카나리가 나가고 지켜보는 중 (모듈의 스케줄러, `watch`) | 처음 2번, 그 뒤 10분마다 유효 시간 연장과 한 시간에 한 번 확인 | 하루 약 $0.6 |
+| 카나리가 나가는 동안 `kkanari tick`을 cron 등으로 **매번 새로 실행** | 돌 때마다 2번. 앞에서 읽은 것을 기억하지 못한다 | 1분 간격이면 하루 약 $2.9. 모듈의 스케줄러나 `watch`를 쓴다 |
 | `provider.publicStatus: false`이거나 `siteUrl`이 없음 | 볼 때마다 2번 | 1분 간격이면 하루 약 $3.5 |
 | 사람이 치는 명령 | 2~6번 | 한 번에 1센트 미만 |
 | `kkanari ui`를 켜 둠 | 열 때 2번, 그 뒤로는 엣지로 읽는다. 탭이 가려지거나 10분 동안 조작이 없으면 읽기를 멈춘다 | 한 시간에 1센트 안팎 |

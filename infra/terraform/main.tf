@@ -257,7 +257,7 @@ data "aws_iam_policy_document" "control" {
   }
 }
 
-# kkanari prune. 필요한 역할에만 따로 붙인다.
+# kkanari prune. 지우는 권한만 들어 있다. 읽기(KVS, 목록, 릴리스 정보)는 control 정책에 있으므로 둘을 함께 붙인다.
 data "aws_iam_policy_document" "prune" {
   count = local.iam_enabled ? 1 : 0
 
@@ -265,6 +265,14 @@ data "aws_iam_policy_document" "prune" {
     sid       = "DeleteReleases"
     actions   = ["s3:DeleteObject"]
     resources = ["${local.bucket_arn}/${var.prefix}/*"]
+  }
+
+  # 폴더의 주인 기록과 이력은 prune이 지우지 않는다. 지울 수 없게 한다
+  statement {
+    sid       = "KeepOwnerAndHistory"
+    effect    = "Deny"
+    actions   = ["s3:DeleteObject"]
+    resources = ["${local.bucket_arn}/${var.prefix}/_canary/*"]
   }
 }
 

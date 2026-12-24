@@ -46,7 +46,7 @@ export class ConflictError extends Error {
 /** 같은 ID로 내용이 다른 릴리스를 올리려 했다. 릴리스는 불변이다 */
 export class ReleaseExistsError extends Error {
   constructor(public readonly releaseId: string, public readonly differing: string[]) {
-    super(`릴리스 ${releaseId}가 이미 있고 내용이 다르다 (${differing.slice(0, 3).join(', ')}${differing.length > 3 ? ' 외' : ''})`)
+    super(`릴리스 ${releaseId}가 이미 있고 내용이 다르다${differing.length ? ` (${differing.slice(0, 3).join(', ')}${differing.length > 3 ? ' 외' : ''})` : ''}`)
     this.name = 'ReleaseExistsError'
   }
 }

@@ -29,7 +29,7 @@ output "control_policy_json" {
 }
 
 output "prune_policy_json" {
-  description = "kkanari prune에 추가로 필요한 IAM 정책. bucket_name이 없으면 null"
+  description = "kkanari prune의 지우는 권한. 읽기는 control_policy_json에 있으므로 둘을 함께 붙인다. bucket_name이 없으면 null"
   value       = one(data.aws_iam_policy_document.prune[*].json)
 }
 

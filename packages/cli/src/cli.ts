@@ -659,6 +659,8 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
         if (dryRun && drop.length) lines.push('--dry-run: 지우지 않았다')
         if (d.deleted.length) lines.push(`지웠다: 릴리스 ${d.deleted.length}개, 파일 ${d.files}개, ${bytes(d.bytes)}`)
         for (const f of d.failed) lines.push(`지우지 못했다: ${f.id} (${f.error}). 다시 실행하면 이어서 지운다`)
+        // 지우는 권한은 따로 있다. 배포 역할과 조작 역할에는 없다
+        if (d.failed.some((f) => /AccessDenied|not authorized/i.test(f.error))) lines.push('지우는 권한이 없다. Terraform 모듈의 출력 prune_policy_json을 control_policy_json과 함께 이 역할에 붙인다 (지우기만 따로 허용하는 정책이다)')
         lines.push(unchanged)
         io.stdout(lines.join('\n') + '\n')
         return failed ? 1 : 0

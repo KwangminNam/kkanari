@@ -986,7 +986,7 @@ export async function metricsFindings(ctx: Pick<Ctx, 'config' | 'metrics' | 'clo
 export function costFinding(config: Ctx['config']): Finding {
   const c = estimateCost(config)
   const usd = (n: number): string => (n === 0 ? '0달러' : `약 ${n < 10 ? n.toFixed(2) : Math.round(n)}달러`)
-  const base = `예상 KVS API 요금(자동 진행을 1분마다 돌릴 때): 카나리가 없는 달 ${usd(c.idleMonthUsd)}, 카나리가 나가는 하루 ${usd(c.canaryDayUsd)}, ui는 ${c.viaEdge ? '열어 둬도 거의 0' : '보는 동안 분마다 2번'}. 단가는 1,000번에 1달러(${KVS_PRICE_CHECKED} 확인)이고 리전과 요금제에 따라 다를 수 있다`
+  const base = `예상 KVS API 요금(모듈의 스케줄러나 watch로 자동 진행을 1분마다 돌릴 때. kkanari tick을 cron으로 매번 새로 실행하면 카나리가 나가는 하루에 약 2.9달러다): 카나리가 없는 달 ${usd(c.idleMonthUsd)}, 카나리가 나가는 하루 ${usd(c.canaryDayUsd)}, ui는 ${c.viaEdge ? '열어 둬도 거의 0' : '보는 동안 분마다 2번'}. 단가는 1,000번에 1달러(${KVS_PRICE_CHECKED} 확인)이고 리전과 요금제에 따라 다를 수 있다`
   if (c.viaEdge) return { id: 'cost', level: 'info', message: base }
   return { id: 'cost', level: 'warn', message: `${base}. ${c.why}`, fix: '설정의 provider.siteUrl에 사이트 주소를 넣고 Terraform 모듈의 public_status를 켠다. 카나리가 없는 달이 0달러가 된다' }
 }

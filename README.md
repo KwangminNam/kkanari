@@ -176,10 +176,13 @@ export default defineConfig({
     bucket: 'my-bucket',
     kvsArn: 'arn:aws:cloudfront::123456789012:key-value-store/…', // module output kvs_arn
     siteUrl: 'https://shop.example.com',
+    distributionId: 'E1234567890ABC', // CloudFront distribution ID. doctor uses it to check function associations and cache settings
   },
-  build: { command: 'pnpm build', outDir: 'dist' },
+  build: { command: 'pnpm build', outDir: 'dist' }, // your usual build command (npm run build, …)
 })
 ```
+
+If the Terraform module was given `segments` (targeting) or `files`, write **the same values** in the config file. When they differ, `kkanari doctor` reports that the function's options do not match the config. Ask whoever applied the module (your platform team) for the values.
 
 **4. Build plugin** in `vite.config.ts`:
 
@@ -233,7 +236,8 @@ The cost of kkanari is almost entirely **CloudFront KeyValueStore API calls**: $
 | Situation | KVS API calls | Roughly |
 |---|---|---|
 | No canary (scheduler or `tick`) | 0. It asks the edge function instead | $0 a month |
-| A canary is live and being watched | 2 at first, then a lease renewal every 10 minutes and one check an hour | $0.6 a day |
+| A canary is live and being watched (the module's scheduler, or `watch`) | 2 at first, then a lease renewal every 10 minutes and one check an hour | $0.6 a day |
+| A canary is live and `kkanari tick` is **started fresh each time** from cron | 2 per run. It does not remember the previous read | $2.9 a day at a 1-minute interval. Use the module's scheduler or `watch` |
 | `provider.publicStatus: false`, or no `siteUrl` | 2 per check | $3.5 a day at a 1-minute interval |
 | Commands you type | 2 to 6 | under a cent each |
 | `kkanari ui` left open | 2 when it opens, then it reads through the edge. It stops reading when the tab is hidden or untouched for 10 minutes | about a cent an hour |

@@ -87,6 +87,8 @@ function headline(x: AwsExplained): string {
  */
 export function explainAwsError(e: unknown, context: { doing?: string; s3Read?: boolean } = {}): unknown {
   if (!(e instanceof Error) || awsExplained(e)) return e
+  // 전역 STS 주소에서 받은 임시 자격. 이미 원인과 고치는 법을 적었다(explainKvsError). 권한 문제라고 덮어쓰지 않는다
+  if (e.message.startsWith('KVS가 이 자격을 받아 주지 않았다')) return e
   const problem = classify(e)
   if (!problem) return e
   const original = (e.message ?? '').trim() || `${e.name}${statusOf(e) ? ` (HTTP ${statusOf(e)})` : ''}`
@@ -112,7 +114,7 @@ export function explainAwsError(e: unknown, context: { doing?: string; s3Read?: 
 /** 명령에 따라 붙일 정책이 다르다 */
 function policyFor(command: string | undefined): string {
   if (command === 'canary') return 'Terraform 모듈의 출력 deploy_policy_json을 이 역할에 붙인다'
-  if (command === 'prune') return 'Terraform 모듈의 출력 prune_policy_json을 이 역할에 붙인다'
+  if (command === 'prune') return 'Terraform 모듈의 출력 control_policy_json(읽기)과 prune_policy_json(지우기)을 이 역할에 붙인다'
   if (command === 'doctor') return 'doctor는 배포 설정, 함수 코드, 버킷 정책도 읽는다. 모듈의 정책보다 넓은 읽기 권한이 있는 자기 자격으로 돌린다'
   if (command === 'status' || command === 'list' || command === 'history' || command === 'watch' || command === 'ui') {
     return 'Terraform 모듈의 출력 control_policy_json(canary를 돌리는 역할이면 deploy_policy_json)을 이 역할에 붙인다'

@@ -136,7 +136,7 @@ kkanari rollback
 |---|---|---|---|
 | `deploy_policy_json` | `canary`를 돌리는 CI | `_kk/` 아래에 **새 파일** 올리기, KVS 읽고 쓰기, 루트 `index.html` 읽기 | 루트에 쓰기, 올린 파일 덮어쓰기, 지우기 |
 | `control_policy_json` | `set`, `rollback`, `finish`, `approve`를 치는 사람 | KVS 읽고 쓰기, 이력 남기기 | 릴리스 파일 올리기, 루트에 쓰기 |
-| `prune_policy_json` | 옛 릴리스를 정리하는 작업 | `_kk/` 아래 지우기 | |
+| `prune_policy_json` | 옛 릴리스를 정리하는 작업. 읽기가 없어 `control_policy_json`과 함께 붙인다 | `_kk/` 아래 릴리스 파일 지우기 | 주인 기록과 이력(`_kk/_canary/`) 지우기 |
 
 `github_oidc`를 주면 GitHub Actions가 맡는 역할 두 개도 만든다. 이 경로는 실제로 돌려 보지 않았다.
 
@@ -155,7 +155,7 @@ kkanari rollback
 
 파일은 올렸는데 KVS에 쓰지 못했으면 방문자에게 나간 것은 없다. 권한을 붙인 뒤 같은 명령을 다시 치면 올린 파일을 그대로 쓴다.
 
-빌드 명령(`build.command`)에는 AWS 자격 증명 환경변수를 넘기지 않는다. 빌드는 npm 패키지의 코드를 돌리기 때문이다. 빌드가 AWS를 직접 불러야 하면 `build.passAwsCredentials: true`로 켠다.
+빌드 명령(`build.command`)에는 AWS 자격 증명 환경변수를 넘기지 않는다. 빌드는 npm 패키지의 코드를 돌리기 때문이다. **막는 것은 환경변수뿐이다**(액세스 키, 세션 토큰, OIDC 토큰, 컨테이너 자격, 프로필 파일의 위치와 이름). 개인 컴퓨터의 `~/.aws` 파일은 빌드가 읽을 수 있고 kkanari가 막지 못한다. 그래서 배포는 환경변수로 임시 자격을 받는 CI에서 하는 것을 권한다. 빌드가 AWS를 직접 불러야 하면 `build.passAwsCredentials: true`로 켠다.
 
 ## 떼기
 
