@@ -234,6 +234,48 @@ describe('ID가 틀렸을 때: 맞는 명령과 지금 방문자가 보는 것�
   })
 })
 
+describe('--wait: 바꾼 것이 엣지에 퍼질 때까지 기다린다 (KVS API를 부르지 않는다)', () => {
+  it('W-01 롤백 --wait: 엣지가 새 값을 받으면 몇 초 걸렸는지 적고, 마지막 줄에서 "퍼지는 중"을 뗀다', async () => {
+    const ctx = makeCtx({ channel: live(A, 100) })
+    const before = ctx.store.calls
+    const r = await cli(ctx, `rollback ${A} --wait`)
+    expect(r.code).toBe(0)
+    expect(r.out).toMatch(/엣지에 퍼졌다: \d+초/)
+    expect(r.out).toContain('방문자 전체를 센 것은 아니다')
+    expect(r.last).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+    // 기다리는 동안 KVS API는 부르지 않는다. --wait 없는 롤백과 호출 수가 같다
+    const plain = makeCtx({ channel: live(A, 100) })
+    const p0 = plain.store.calls
+    await cli(plain, `rollback ${A}`)
+    expect(ctx.store.calls - before).toBe(plain.store.calls - p0)
+  })
+  it('W-02 엣지가 끝내 옛 값이면 3분 뒤 그렇게 말하고, 마지막 줄은 퍼지는 중으로 둔다. 롤백 자체는 성공이다', async () => {
+    const ctx = makeCtx({ channel: live(A, 100) })
+    const real = ctx.fetch
+    ctx.fetch = async (url, h) =>
+      url.endsWith('/_canary/now') ? { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ c: A, w: 10000, e: null, g: [], f: {}, h: ctx.site.options.id, r: 5 })) } : real(url, h)
+    const r = await cli(ctx, `rollback ${A} --wait`)
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('엣지 일부가 아직 옛 값이다')
+    expect(r.last).toContain('퍼지는 중')
+    expect(ctx.store.channel!.canary).toBe(null)
+  })
+  it('W-03 사이트에 물을 수 없으면 기다리지 않고 그렇게 말한다', async () => {
+    const ctx = makeCtx({ channel: live(A, 100) })
+    ctx.site.down = new Error('ENOTFOUND')
+    const r = await cli(ctx, `rollback ${A} --wait`)
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('엣지에 물어볼 수 없어 기다리지 않았다')
+  })
+  it('W-04 set --wait --json에는 기다린 결과가 들어간다. 바뀐 것이 없으면 기다리지 않는다', async () => {
+    const ctx = makeCtx({ channel: live(A, 5) })
+    const j = JSON.parse((await cli(ctx, `set 20 ${A} --wait --json`)).out)
+    expect(j.edge).toMatchObject({ done: true, behind: 0 })
+    const same = JSON.parse((await cli(ctx, `rollback zzz --wait --json`)).out || '{}')
+    expect(same.edge).toBeUndefined()
+  })
+})
+
 describe('입력이 틀려 아무것도 하지 않았을 때도 마지막 줄은 방문자가 보는 것이다', () => {
   const lastOf = (r: { err: string }) => r.err.trim().split('\n').at(-1) ?? ''
   it.each(['rollback --forse', `rollback ${A} extra`, 'set', 'set abc', 'approve', `finish ${A}`])('O-50 카나리가 나가는 중에 %s: 아직 5%%가 카나리를 본다', async (cmd) => {
