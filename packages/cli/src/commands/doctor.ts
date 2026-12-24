@@ -667,6 +667,26 @@ async function checkSite(ctx: Ctx, view: KvsView | null, preflight: boolean): Pr
       } else {
         findings.push({ id: 'site.root', level: age === null ? 'info' : 'ok', message: age === null ? `${file}에 Cache-Control이 없다. 브라우저가 캐시하는 동안 그 방문자는 카나리에 들어오지 않는다` : `${file}의 브라우저 캐시가 ${age === 0 ? '매번 확인' : seconds(age)}이다` })
       }
+      // 남의 사이트가 fetch, type="module", import()로 부르려면 CORS 헤더가 있어야 한다.
+      // 실측: CloudFront의 Managed-SimpleCORS는 허용하지 않은 요청 헤더가 있으면 헤더를 붙이지 않는다. Chrome은 fetch와 모듈 요청에 priority를 붙인다
+      const asked = { origin: 'https://kkanari-doctor.invalid' }
+      const plain = await get(file, asked)
+      const chrome = await get(file, { ...asked, priority: 'u=1' })
+      if (!(plain instanceof Error) && !(chrome instanceof Error)) {
+        const allowed = (r: SiteResponse) => r.headers['access-control-allow-origin'] !== undefined
+        if (allowed(plain) && !allowed(chrome)) {
+          findings.push({
+            id: 'site.cors',
+            level: 'warn',
+            message: `${file}에 CORS 헤더가 붙다가, 브라우저가 붙이는 요청 헤더(priority)가 있으면 붙지 않는다. Chrome에서 fetch, type="module", import()로 부르면 막힌다. <script src>로만 부르면 괜찮다`,
+            fix: '배포의 응답 헤더 정책이 요청 헤더를 허용하게 한다. CloudFront의 Managed-SimpleCORS가 이렇게 동작한다. Managed-CORS-With-Preflight나 Access-Control-Allow-Headers를 준 정책으로 바꾼다',
+          })
+        } else if (!allowed(chrome)) {
+          findings.push({ id: 'site.cors', level: 'info', message: `${file}에 CORS 헤더가 없다. <script src>로 부르는 것은 된다. 남의 사이트가 fetch, type="module", import()로 부르면 브라우저가 막는다` })
+        } else {
+          findings.push({ id: 'site.cors', level: 'ok', message: `${file}에 CORS 헤더가 붙는다 (fetch, type="module", import()로도 부를 수 있다)` })
+        }
+      }
       if (!liveId && (res.headers['set-cookie'] !== undefined || res.headers['x-canary-release'] !== undefined)) {
         findings.push({ id: 'site.untouched', level: 'fail', message: `카나리가 없는데 ${file}의 응답에 kkanari의 쿠키나 헤더가 붙는다. 카나리가 없으면 붙이기 전과 같아야 한다` })
       }

@@ -71,7 +71,7 @@ kkanari finish <id>               # 기존 파일을 새 버전으로 올린 뒤
 | `routing.files`의 주소가 `routing.alwaysStable`에 걸린다 | 설정을 거절한다. 그 주소는 항상 기존 파일이 나가서 카나리가 나가지 않는다 |
 | 버킷에 기존 파일이 없다 | 시작하지 않는다 |
 
-조각을 나눠 불러오는 SDK(`import()`)는 아직 지원하지 않는다. 조각의 주소를 카나리 폴더로 잡는 방법과 CORS 확인이 남아 있다.
+조각을 나눠 불러오는 SDK(`import()`)는 아직 지원하지 않는다. CORS는 풀렸고(아래 "CORS가 필요한 불러오기"), 조각의 주소를 카나리 폴더의 전체 주소로 잡는 일이 남아 있다.
 
 ## 권한
 
@@ -120,10 +120,12 @@ Terraform 모듈에 `files`를 주면, 모듈이 만드는 배포·제어 정책
 
 ### CORS가 필요한 불러오기 (`type="module"`, `fetch`, `crossorigin`)
 
-시험 환경에서는 Chrome이 막았다. **kkanari 때문이 아니다.** 함수를 뗀 상태에서도 같았다.
+처음 시험 환경에서는 Chrome이 막았다. **kkanari 때문이 아니었고, 원인은 CloudFront의 응답 헤더 정책이었다.** (2026-12-24에 찾음)
 
-- 배포에 응답 헤더 정책(Managed-SimpleCORS)만 붙인 구성에서, 요청에 `priority` 헤더가 있으면 응답에 `Access-Control-Allow-Origin`이 붙지 않았다. Chrome은 `fetch`와 모듈 요청에 이 헤더를 붙인다. `curl`로 헤더를 하나씩 넣어 가려냈다.
-- 원인은 확인하지 못했다. SDK를 주는 실제 구성(버킷 CORS 설정, 캐시 키에 Origin 넣기 등)에서 다시 봐야 한다.
+- **원인.** Managed-SimpleCORS 정책은 요청에 허용하지 않은 헤더가 하나라도 있으면 `Access-Control-Allow-Origin`을 붙이지 않는다. `curl`로 확인했다: `Origin`만 보내면 붙고, `priority: u=1`이나 `x-foo: 1`을 더하면 빠진다(`sec-fetch-*`는 상관없다). Chrome은 `fetch`와 모듈 요청에 `priority`를 붙인다. 그래서 `<script src>`는 되고 `fetch`, `type="module"`, `import()`만 막혔다.
+- **고친 방법.** 정책을 요청 헤더를 허용하는 것(Managed-CORS-With-Preflight)으로 바꿨다. 그 뒤 `curl`에서 `priority`가 있어도 헤더가 붙었고, Chrome 156에서 남의 출처의 페이지가 `fetch`, `import()`, `<script type="module">`, `<script crossorigin>`으로 `/v1/payment.js`를 모두 받았다.
+- **`doctor`가 미리 알려 준다.** `files` 방식이면 적어 둔 주소마다 `Origin`만 넣은 요청과 `priority`를 더한 요청을 보내 본다. 둘 다 붙으면 정상, 뒤의 것만 빠지면 경고(고치는 법 포함), 둘 다 없으면 "`<script src>`로만 부를 수 있다"고 알린다.
 - kkanari 쪽에서 확인한 것: 카나리 응답과 기존 응답 모두 CloudFront가 붙인 CORS 헤더를 그대로 내보낸다(`curl`에 `Origin`을 넣어 확인). 함수는 응답 헤더를 지우지 않는다.
+- 확인하지 않은 것: 정책을 바꾼 뒤 **카나리가 나가는 동안**의 브라우저 동작(기존 파일로만 봤다), 버킷의 CORS 설정을 쓰는 구성, 자격 증명을 함께 보내는 요청(`credentials: 'include'`. `*`로는 안 된다).
 
-하지 않은 것: Safari와 Firefox, CORS가 되는 구성에서의 `type="module"`·`fetch`, 실제 방문자 IP가 여럿일 때의 분포, 페르소나 심사.
+하지 않은 것: Safari와 Firefox, 실제 방문자 IP가 여럿일 때의 분포, 페르소나 심사.

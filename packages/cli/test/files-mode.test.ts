@@ -169,4 +169,26 @@ describe('고정 주소 파일의 카나리 (가짜 사이트는 실제 엣지 �
     expect(r.out + r.err).toContain(`카나리 ${A}의 ${SDK}을 받았다`)
     expect(r.out + r.err).not.toContain('깊은 주소')
   })
+
+  it('FM-17 doctor는 CORS 헤더가 붙는지 본다. 브라우저가 붙이는 요청 헤더가 있을 때 빠지면 알린다 (실제 CloudFront에서 찾은 것)', async () => {
+    const { ctx } = setup(A)
+    // 헤더가 없다: <script src>로는 된다고 알려만 준다
+    const none = await cli(ctx, 'doctor --json')
+    expect(JSON.parse(none.out).findings.find((f: { id: string }) => f.id === 'site.cors')).toMatchObject({ level: 'info' })
+    // Managed-SimpleCORS: Origin만 보내면 붙고, priority가 있으면 빠진다
+    ctx.site.cors = 'simple'
+    const simple = JSON.parse((await cli(ctx, 'doctor --json')).out).findings.find((f: { id: string }) => f.id === 'site.cors')
+    expect(simple.level).toBe('warn')
+    expect(simple.message).toContain('priority')
+    expect(simple.fix).toContain('Managed-CORS-With-Preflight')
+    // 요청 헤더를 허용하는 정책
+    ctx.site.cors = 'full'
+    expect(JSON.parse((await cli(ctx, 'doctor --json')).out).findings.find((f: { id: string }) => f.id === 'site.cors')).toMatchObject({ level: 'ok' })
+  })
+
+  it('FM-18 화면을 나누는 설치(spa)에서는 CORS를 보지 않는다', async () => {
+    const ctx = makeCtx()
+    const r = JSON.parse((await cli(ctx, 'doctor --json')).out)
+    expect(r.findings.some((f: { id: string }) => f.id === 'site.cors')).toBe(false)
+  })
 })

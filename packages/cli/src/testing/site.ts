@@ -37,6 +37,11 @@ export class FakeSite {
   /** 도구 폴더 안의 내부 파일. 함수를 뗐고 버킷 Deny도 없으면 이것이 보인다 */
   internal = new Map<string, string>([['_canary/owner.json', '{"app":"shop"}']])
   requests: string[] = []
+  /**
+   * 배포의 CORS 응답 헤더 정책. simple은 CloudFront의 Managed-SimpleCORS처럼, 허용하지 않은 요청 헤더(브라우저가 붙이는 priority 등)가
+   * 있으면 Access-Control-Allow-Origin을 붙이지 않는다(실측). full은 요청 헤더를 모두 허용한다
+   */
+  cors: 'none' | 'simple' | 'full' = 'none'
   /** 켜면 모든 요청이 실패한다 */
   down: Error | null = null
 
@@ -131,6 +136,7 @@ export class FakeSite {
 
     const out: Record<string, string> = { 'content-type': /\.(js|css|json|svg)$/.test(uri) ? 'application/octet-stream' : 'text/html' }
     if (found.cacheControl) out['cache-control'] = found.cacheControl
+    if (headers.origin && (this.cors === 'full' || (this.cors === 'simple' && headers.priority === undefined))) out['access-control-allow-origin'] = '*'
     if (this.attached) {
       const r = respond({ ...base, release: internalHeaders.release, channel: internalHeaders.channel, ...internalHeaders }, this.options, deps)
       if (r.touched) {
