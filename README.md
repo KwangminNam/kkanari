@@ -45,7 +45,7 @@ A flag splits one branch of the code. A canary splits the whole build, so you ch
 ## How it works
 
 1. `kkanari canary` builds your app with its asset base set to `/_kk/<id>/` and uploads the result to that folder. Folders never change after upload.
-2. A CloudFront Function looks at each **page** request. For the chosen visitors it rewrites the path to `/_kk/<id>/index.html`. Everyone else, and every file request (JS, CSS, images), passes through untouched to the bucket root.
+2. A CloudFront Function looks at each **page** request. For the chosen visitors it rewrites the path to `/_kk/<id>/index.html`. Everyone else, and every file request (JS, CSS, images), goes to the bucket root with its path unchanged. While a canary is live, a response to a request without the `__cv` visitor cookie also sets that cookie, so a visitor stays on the same side when their IP changes; with no canary, nothing is added.
 3. "Which canary, and how many percent" is one CloudFront KeyValueStore value. Changing the ratio and rolling back are edits to that value.
 
 **When there is no canary, the function changes nothing**: no rewrite, no cookie, no headers. Responses are the same as before kkanari was attached.

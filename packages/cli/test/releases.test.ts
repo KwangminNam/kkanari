@@ -296,3 +296,19 @@ describe('finish 뒤의 정리 안내', () => {
     expect(r.out + r.err).not.toContain('kkanari prune')
   })
 })
+
+describe('prune: 방금 쓰인 릴리스', () => {
+  it('RP-20 minAgeDays가 0이어도 하루 안에 롤백한 카나리는 지우지 않는다. 열어 둔 탭이 조각을 더 요청할 수 있다 (마지막 심사에서 찾은 것)', async () => {
+    const ctx = await stocked({ keep: 1, minAgeDays: 0 })
+    expect((await cli(ctx, 'canary --release old3 --weight 5')).code).toBe(0)
+    expect((await cli(ctx, 'rollback')).code).toBe(0)
+    const r = await cli(ctx, 'prune --yes')
+    expect(r.code).toBe(0)
+    expect(ctx.storage.deleted).not.toContain('old3')
+    expect(ctx.storage.deleted).toContain('old1')
+    // 하루가 지나면 지운다
+    ctx.clock.advance(2 * DAY)
+    await cli(ctx, 'prune --yes')
+    expect(ctx.storage.deleted).toContain('old3')
+  })
+})

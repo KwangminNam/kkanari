@@ -154,7 +154,7 @@ export async function prunePlan(ctx: Ctx): Promise<CommandResult<PruneItem[]>> {
   const now = ctx.clock.now()
   let recentlyUsed: Set<string>
   try {
-    const since = new Date(now.getTime() - config.retention.minAgeDays * 86_400_000)
+    const since = new Date(now.getTime() - Math.max(config.retention.minAgeDays, RECENT_FLOOR_DAYS) * 86_400_000)
     recentlyUsed = new Set((await ctx.storage.listHistorySince(since)).map((h) => h.release))
   } catch (e) {
     return refuse(1, `이력을 읽지 못해 최근에 쓰인 릴리스를 가려낼 수 없다: ${(e as Error).message}`)
@@ -167,6 +167,12 @@ export async function prunePlan(ctx: Ctx): Promise<CommandResult<PruneItem[]>> {
   }
   return { ok: true, data: planPrune({ rows, app: config.app, channel: view.channel, recentlyUsed, now, retention: config.retention }), notes: [] }
 }
+
+/**
+ * 설정의 minAgeDays가 0이어도, 하루 안에 이력에 나온 릴리스(방금 롤백하거나 교체한 카나리)는 지우지 않는다.
+ * 그 화면을 열어 둔 탭이 조각을 더 요청할 수 있다
+ */
+const RECENT_FLOOR_DAYS = 1
 
 /** 정리 안내가 기다리는 가장 긴 시간. 명령이 이것 때문에 늦게 끝나면 안 된다 */
 const HINT_MS = 2_000
@@ -181,7 +187,7 @@ export async function pruneHint(ctx: Ctx, status: Pick<Status, 'canary' | 'expir
   const count = async (): Promise<number> => {
     const owner = await ctx.storage.getOwner()
     if (owner !== null && owner !== config.app) return 0
-    const since = new Date(now.getTime() - config.retention.minAgeDays * 86_400_000)
+    const since = new Date(now.getTime() - Math.max(config.retention.minAgeDays, RECENT_FLOOR_DAYS) * 86_400_000)
     const recentlyUsed = new Set((await ctx.storage.listHistorySince(since)).map((h) => h.release))
     const rows = await readRows(ctx)
     const channel = { canary: status.canary, expires: status.expires, previews: status.previews, fixed: status.fixed } as ChannelState
