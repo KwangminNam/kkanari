@@ -84,4 +84,15 @@ kkanari finish <id>               # 기존 파일을 새 버전으로 올린 뒤
 | `finish` | 기존 파일이 그대로면 거절. 버킷의 파일을 새로 올린 뒤에는 끝남 |
 | 다른 출처의 페이지에서 `<script src>` (Chromium) | 카나리 100%에서 새 SDK가 로드됨. 롤백 뒤 새로고침하면 기존 SDK |
 
-하지 않은 것: Safari와 Firefox, 자동 진행(스케줄러)과 지표 연결, 파일 여러 개, CORS가 필요한 불러오기(`type="module"`, `fetch`), 실제 방문자 IP가 여럿일 때의 분포.
+| 파일 두 개(`/v1/payment.js`, `/v1/payment.css`)를 30%로 | User-Agent를 바꾼 80명 모두 JS와 CSS가 같은 버전. 새 버전은 25명 |
+| 스케줄러(Lambda)와 CloudWatch 지표 | 카나리의 오류율을 75%로 넣자 약 2분 뒤 자동 롤백. 이력에 "카나리 오류율 75.00% (40개 중 30개)가 상한 20.00%를 넘었다" |
+
+### CORS가 필요한 불러오기 (`type="module"`, `fetch`, `crossorigin`)
+
+시험 환경에서는 Chrome이 막았다. **kkanari 때문이 아니다.** 함수를 뗀 상태에서도 같았다.
+
+- 배포에 응답 헤더 정책(Managed-SimpleCORS)만 붙인 구성에서, 요청에 `priority` 헤더가 있으면 응답에 `Access-Control-Allow-Origin`이 붙지 않았다. Chrome은 `fetch`와 모듈 요청에 이 헤더를 붙인다. `curl`로 헤더를 하나씩 넣어 가려냈다.
+- 원인은 확인하지 못했다. SDK를 주는 실제 구성(버킷 CORS 설정, 캐시 키에 Origin 넣기 등)에서 다시 봐야 한다.
+- kkanari 쪽에서 확인한 것: 카나리 응답과 기존 응답 모두 CloudFront가 붙인 CORS 헤더를 그대로 내보낸다(`curl`에 `Origin`을 넣어 확인). 함수는 응답 헤더를 지우지 않는다.
+
+하지 않은 것: Safari와 Firefox, CORS가 되는 구성에서의 `type="module"`·`fetch`, 실제 방문자 IP가 여럿일 때의 분포, 페르소나 심사.
