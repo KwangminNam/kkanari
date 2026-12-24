@@ -62,6 +62,11 @@ export interface EdgeOptions {
   stableUserAgents: string[]
   /** 대상 정의. 없으면 대상 지정을 쓰지 않는다 */
   segments?: Record<string, SegmentRule>
+  /**
+   * `mode: 'files'`일 때만 있다. 비율로 나눌 고정 주소(예: '/v1/payment.js').
+   * 있으면 화면(HTML)은 건드리지 않고, 여기 적힌 주소만 `/<prefix>/<id>/<주소>`로 바꾼다
+   */
+  files?: string[]
 }
 
 export interface RouteInput {

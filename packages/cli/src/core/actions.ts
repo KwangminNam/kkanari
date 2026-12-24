@@ -1,6 +1,6 @@
 import { isReleaseId, serializeState, type ChannelState } from '@kkanari/edge'
 import type { HistoryEntry, KvsView, RootInfo } from '../ports/index.js'
-import { DEFAULT_PLAN, isValidWeight, type ResolvedConfig } from './config.js'
+import { DEFAULT_PLAN, isValidWeight, rootAt, rootName, type ResolvedConfig } from './config.js'
 import type { GuardSpec } from './guard.js'
 import { serializeRun, type PlanStep, type RunRead, type RunState } from './run.js'
 
@@ -532,9 +532,9 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
         if (!run || run.rootEtag === null) {
           return conflict(`시작할 때의 사내 배포 정보가 없어, 그 뒤에 사내 배포가 있었는지 확인하지 못했다.${hint}`)
         }
-        if (!action.root) return conflict(`버킷 루트에 index.html이 없다. 사내 배포가 있었는지 확인하지 못했다.${hint}`)
+        if (!action.root) return conflict(`${rootAt(config)}이 없다. 사내 배포가 있었는지 확인하지 못했다.${hint}`)
         if (action.root.etag === run.rootEtag) {
-          return conflict(`카나리를 시작한 뒤로 사내 배포가 없었다(루트 index.html이 그대로다).${hint}`)
+          return conflict(`카나리를 시작한 뒤로 사내 배포가 없었다(버킷의 ${rootName(config)}이 그대로다).${hint}`)
         }
       } else {
         notes.push('사내 배포가 있었는지 확인하지 않고 끝냈다 (--force)')

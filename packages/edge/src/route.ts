@@ -444,7 +444,17 @@ export function route(
 
   // 4. 강제 지정
   var q = input.pinQuery
-  if (q !== undefined) {
+  // 고정 주소 파일을 나누는 설치(mode: 'files'). 적힌 주소만 나누고 나머지는 붙이기 전과 같게 둔다.
+  // 남의 사이트가 불러 가는 파일이라 쿠키가 오지 않는다. 리다이렉트와 고정 쿠키를 쓰지 않고, 쿼리는 그 요청에만 적용한다
+  var fm = !!(opts.files && opts.files.length)
+  if (fm) {
+    if ((opts.files as string[]).indexOf(uri) < 0) return pass(false, false, false)
+    if (q !== undefined) {
+      var want = q === 'canary' ? canary : allowed(q) ? q : null
+      if (!want) return pass(!!canary, !!canary, false)
+      return { kind: 'rewrite', uri: '/' + opts.prefix + '/' + want + uri, release: want, channel: want === canary ? 'canary' : 'preview', pinned: true, bucket: null, segment: null }
+    }
+  } else if (q !== undefined) {
     if (q === 'off') return { kind: 'redirect', pin: 'clear', uri: back }
     if (q === 'stable') return { kind: 'redirect', pin: ROOT_PIN, uri: back }
     var target = q === 'canary' ? canary : allowed(q) ? q : null
@@ -452,11 +462,11 @@ export function route(
   }
 
   // 5. 파일과 항상 루트인 경로는 주소 그대로
-  var isFile = lastSegment(uri).indexOf('.') >= 0 && !matchAny(opts.pagePatterns || [], uri)
+  var isFile = !fm && lastSegment(uri).indexOf('.') >= 0 && !matchAny(opts.pagePatterns || [], uri)
   if (isFile || matchAny(opts.alwaysStable || [], uri)) return pass(!!canary, false, false)
 
   // 6. 화면: 개인 고정 → 고정 대상 → 봇 → 켜진 대상 → 비율
-  var pin = input.cookies[opts.cookie + '_pin']
+  var pin = fm ? undefined : input.cookies[opts.cookie + '_pin']
   if (pin === ROOT_PIN) return pass(!!canary, !!canary, !!canary)
   var release: string | null = null
   var channel: Channel = 'canary'
@@ -514,7 +524,7 @@ export function route(
 
   return {
     kind: 'rewrite',
-    uri: '/' + opts.prefix + '/' + release + '/index.html',
+    uri: '/' + opts.prefix + '/' + release + (fm ? uri : '/index.html'),
     release: release,
     channel: channel,
     pinned: pinned,
@@ -577,7 +587,8 @@ export function respond(input: ResponseInput, opts: EdgeOptions, deps: EdgeDeps)
     return out
   }
   out.touched = true
-  if (!isVisitorId(input.cookies[opts.cookie])) {
+  // 고정 주소 파일에는 쿠키를 붙이지 않는다. 남의 사이트에서 불러 가는 응답이라 붙여도 돌아오지 않는다
+  if (!(opts.files && opts.files.length) && !isVisitorId(input.cookies[opts.cookie])) {
     out.cookie = {
       name: opts.cookie,
       value: deriveVisitorId(input.ip, input.userAgent, input.acceptLanguage, opts, deps),

@@ -2,6 +2,7 @@
  * Lambda 진입점을 만든다. `packages/scheduler`가 이것을 묶어 zip으로 만든다.
  * 프로세스가 살아 있는 동안(Lambda는 같은 프로세스를 다시 쓴다) 지난번에 읽은 KVS 값과 알림 기록을 들고 있는다.
  */
+import { rootKeys } from '../core/config.js'
 import type { Ctx } from '../commands/context.js'
 import type { MetricProvider } from '../ports/index.js'
 import { createMetrics } from '../providers/index.js'
@@ -30,7 +31,7 @@ export function createHandler(deps: HandlerDeps): () => Promise<ScheduledRun> {
     const ctx: Ctx = {
       config,
       store: new KvsChannelStore(config.provider.kvsArn, config.provider.key),
-      storage: new S3ReleaseStorage(config.provider.bucket, config.provider.prefix, config.provider.region),
+      storage: new S3ReleaseStorage(config.provider.bucket, config.provider.prefix, config.provider.region, undefined, rootKeys(config)),
       clock: { now: () => new Date(), sleep: (ms) => new Promise((done) => setTimeout(done, ms)) },
       actor: 'scheduler',
       log: { info: (m) => console.log(m), warn: (m) => console.warn(m) },

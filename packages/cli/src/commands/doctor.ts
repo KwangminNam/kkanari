@@ -1,3 +1,4 @@
+import { rootAt, rootName } from '../core/config.js'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { FUNCTION_SIZE_LIMIT, extractOptions, type EdgeOptions } from '@kkanari/edge'
@@ -614,8 +615,55 @@ async function checkSite(ctx: Ctx, view: KvsView | null, preflight: boolean): Pr
     }
   }
 
-  // 3. 루트 화면: 브라우저가 오래 캐시하면 카나리 시작·비율·롤백이 그만큼 늦게 보인다
   const liveId = view && view.channelState === 'ok' && view.channel ? liveCanary(view.channel, ctx.clock.now()) : null
+  if (ctx.config.routing.mode === 'files') {
+    // 고정 주소 파일을 나누는 설치: 화면은 내 것이 아니다. 적어 둔 주소를 받아 본다
+    for (const file of ctx.config.routing.files) {
+      const res = await get(file)
+      if (res instanceof Error) {
+        findings.push({ id: 'site.root', level: 'unknown', message: `${file}을 받지 못했다: ${res.message}` })
+        continue
+      }
+      if (res.status !== 200 || looksLikeHtml(res)) {
+        findings.push({ id: 'site.root', level: 'fail', message: `${site}${file}이 ${res.status !== 200 ? `${res.status}를 준다` : '파일 대신 HTML을 준다'}. 카나리로 뽑히지 않은 방문자가 받을 기존 파일이 버킷에 있어야 한다`, fix: '평소 방식으로 먼저 배포한다. kkanari는 버킷 루트에 쓰지 않는다' })
+        continue
+      }
+      const age = maxAge(res.headers['cache-control'])
+      if (age !== null && age > 300) {
+        findings.push({
+          id: 'site.root',
+          level: 'warn',
+          message: `브라우저가 ${file}을 ${seconds(age)} 캐시한다. 그동안 그 방문자는 카나리에 들어오지 않는다. 실제 비율이 설정보다 낮게 나온다`,
+          fix: '기존 파일을 올릴 때 Cache-Control을 짧게(5분 이하나 no-cache) 준다',
+        })
+      } else {
+        findings.push({ id: 'site.root', level: age === null ? 'info' : 'ok', message: age === null ? `${file}에 Cache-Control이 없다. 브라우저가 캐시하는 동안 그 방문자는 카나리에 들어오지 않는다` : `${file}의 브라우저 캐시가 ${age === 0 ? '매번 확인' : seconds(age)}이다` })
+      }
+      if (!liveId && (res.headers['set-cookie'] !== undefined || res.headers['x-canary-release'] !== undefined)) {
+        findings.push({ id: 'site.untouched', level: 'fail', message: `카나리가 없는데 ${file}의 응답에 kkanari의 쿠키나 헤더가 붙는다. 카나리가 없으면 붙이기 전과 같아야 한다` })
+      }
+    }
+    if (!preflight && functionAnswered && liveId) {
+      for (const file of ctx.config.routing.files) {
+        const got = await get(`${file}?__canary=${liveId}`)
+        const hit = !(got instanceof Error) && got.status === 200 && got.headers['x-canary-release'] === liveId && !looksLikeHtml(got)
+        if (hit) findings.push({ id: 'site.canary', level: 'ok', message: `카나리 ${liveId}의 ${file}을 받았다` })
+        else if (got instanceof Error) findings.push({ id: 'site.canary', level: 'unknown', message: `카나리 ${liveId}의 ${file}을 받지 못했다: ${got.message}` })
+        else if (spreading) findings.push({ id: 'site.canary', level: 'unknown', message: `카나리 ${liveId}의 ${file}은 아직 확인하지 못했다. 엣지에 퍼지는 중이다`, fix: '2분 뒤에 kkanari doctor를 다시 실행한다' })
+        else {
+          findings.push({
+            id: 'site.canary',
+            level: 'fail',
+            message: `카나리 ${liveId}의 ${file}을 받지 못했다 (응답 ${got.status}${got.headers['x-canary-release'] ? `, 받은 버전 ${got.headers['x-canary-release']}` : ''}). 카나리로 뽑힌 방문자가 깨진 파일을 받을 수 있다`,
+            fix: `kkanari rollback ${liveId}`,
+          })
+        }
+      }
+    }
+    return findings
+  }
+
+  // 3. 루트 화면: 브라우저가 오래 캐시하면 카나리 시작·비율·롤백이 그만큼 늦게 보인다
   const root = await get('/')
   if (root instanceof Error) {
     findings.push({ id: 'site.root', level: 'unknown', message: `첫 화면을 받지 못했다: ${root.message}` })
@@ -714,8 +762,8 @@ export async function doctor(ctx: Ctx, args: DoctorArgs): Promise<DoctorResult> 
     const root = await ctx.storage.getRoot()
     findings.push(
       root
-        ? { id: 'bucket.root', level: 'ok', message: '버킷 루트에 index.html이 있다 (사내 배포)' }
-        : { id: 'bucket.root', level: 'fail', message: '버킷 루트에 index.html이 없다. 카나리로 뽑히지 않은 방문자가 받을 화면이 없다', fix: '평소 방식으로 먼저 배포한다. kkanari는 버킷 루트에 쓰지 않는다' },
+        ? { id: 'bucket.root', level: 'ok', message: `${rootAt(config)}이 있다 (사내 배포)` }
+        : { id: 'bucket.root', level: 'fail', message: `${rootAt(config)}이 없다. 카나리로 뽑히지 않은 방문자가 받을 것이 없다`, fix: '평소 방식으로 먼저 배포한다. kkanari는 버킷 루트에 쓰지 않는다' },
     )
     const owner = await ctx.storage.getOwner()
     if (owner === null) findings.push({ id: 'bucket.owner', level: 'info', message: `폴더 /${config.provider.prefix}/를 아직 아무 앱도 쓰지 않았다. 첫 canary 때 이 앱의 것으로 적는다` })

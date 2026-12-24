@@ -72,8 +72,15 @@ export interface BuildConfig {
 }
 
 export interface RoutingConfig {
-  /** 생략하거나 'spa'. Next.js static export('static')는 아직 지원하지 않는다 */
-  mode?: 'spa'
+  /**
+   * 무엇을 나누는가. 생략하면 'spa'.
+   * - 'spa': 내 사이트의 화면(HTML). 뽑힌 방문자에게 새 index.html을 준다
+   * - 'files': 고정 주소의 파일. 남의 사이트가 `<script src>`로 불러 가는 SDK처럼 HTML이 내 것이 아닐 때 쓴다
+   * Next.js static export('static')는 아직 지원하지 않는다
+   */
+  mode?: 'spa' | 'files'
+  /** mode가 'files'일 때 비율로 나눌 주소. 예: ['/v1/payment.js']. 빌드 결과 폴더에 같은 경로로 있어야 한다 */
+  files?: string[]
   /** 확장자가 있어도 화면으로 볼 주소 glob. 예: '/user/*' */
   pagePatterns?: string[]
   /** 항상 버킷 루트에서 주는 주소 glob. 기본값은 robots.txt, sitemap, /.well-known */
@@ -234,6 +241,9 @@ export interface ResolvedConfig {
   provider: Required<Omit<AwsProvider, 'distributionId' | 'siteUrl'>> & { distributionId: string | null; siteUrl: string | null }
   build: { command: string; outDir: string; releaseId: (() => string | Promise<string>) | null; exclude: string[]; passAwsCredentials: boolean }
   routing: {
+    mode: 'spa' | 'files'
+    /** 비율로 나눌 고정 주소. 'spa'면 비어 있다 */
+    files: string[]
     pagePatterns: string[]
     alwaysStable: string[]
   }
@@ -303,6 +313,8 @@ export const MAX_SEGMENTS = 6
 export const MAX_SEGMENT_CIDRS = 12
 /** pagePatterns + alwaysStable. 요청마다 주소와 하나씩 비교한다 */
 export const MAX_PATH_GLOBS = 50
+/** mode 'files'에서 나눌 수 있는 주소 수. 함수 코드에 그대로 들어간다 */
+export const MAX_SPLIT_FILES = 10
 /** 방문자 ID 비밀값 길이 (Terraform random_id 16바이트의 hex, init이 만드는 값과 같다) */
 const SECRET_LENGTH = 32
 /** 설정 파일에 자격증명을 적지 못하게 한다. 토큰은 환경변수 이름으로만 받는다 */
@@ -392,11 +404,33 @@ export function validateConfig(raw: unknown, opts: { skipEdgeSize?: boolean } = 
 
   // routing
   const r = raw.routing === undefined ? { mode: 'spa' } : isObj(raw.routing) ? raw.routing : (err('routing', '객체여야 한다'), {})
-  known(r, 'routing', ['mode', 'trailingSlash', 'pagePatterns', 'alwaysStable'])
+  known(r, 'routing', ['mode', 'files', 'trailingSlash', 'pagePatterns', 'alwaysStable'])
   if (r.mode === 'static' || r.trailingSlash !== undefined) {
-    err('routing.mode', "지금은 SPA만 지원한다. Next.js static export('static')는 아직 지원하지 않는다")
-  } else if (r.mode !== undefined && r.mode !== 'spa') err('routing.mode', "'spa'여야 한다 (생략해도 된다)")
+    err('routing.mode', "Next.js static export('static')는 아직 지원하지 않는다. 'spa'나 'files'를 쓴다")
+  } else if (r.mode !== undefined && r.mode !== 'spa' && r.mode !== 'files') err('routing.mode', "'spa'나 'files'여야 한다 (생략하면 'spa')")
+  const mode: 'spa' | 'files' = r.mode === 'files' ? 'files' : 'spa'
+  const fileList = strList(r.files, 'routing.files', [])
+  if (mode === 'files') {
+    if (!fileList.length) err('routing.files', "mode가 'files'면 나눌 주소를 하나 이상 적는다. 예: ['/v1/payment.js']")
+    if (fileList.length > MAX_SPLIT_FILES) err('routing.files', `${MAX_SPLIT_FILES}개까지다 (엣지 함수 크기 한도)`)
+    if (new Set(fileList).size !== fileList.length) err('routing.files', '같은 주소가 두 번 있다')
+    fileList.forEach((f, i) => {
+      const at = `routing.files[${i}]`
+      if (!/^\/[A-Za-z0-9._~\-/]+$/.test(f) || f.endsWith('/') || f.includes('//') || f.split('/').some((seg) => seg === '.' || seg === '..')) {
+        err(at, "'/v1/payment.js'처럼 '/'로 시작하는 정확한 주소여야 한다. 쿼리, *, 인코딩한 글자는 쓸 수 없다")
+      } else if (f.length > 120) err(at, '120자까지다')
+      else if (/\.html?$/i.test(f)) err(at, "HTML은 'files'로 나누지 않는다. 내 사이트의 화면은 mode 'spa'로 나눈다")
+    })
+    fileList.forEach((f, i) => {
+      if (prefix && (f === `/${prefix}` || f.startsWith(`/${prefix}/`))) err(`routing.files[${i}]`, `도구 폴더(/${prefix}/) 안의 주소는 쓸 수 없다`)
+    })
+    if (r.pagePatterns !== undefined) err('routing.pagePatterns', "mode가 'files'면 쓰지 않는다. 화면은 건드리지 않는다")
+  } else if (r.files !== undefined) {
+    err('routing.files', "mode가 'files'일 때만 쓴다")
+  }
   const routing: ResolvedConfig['routing'] = {
+    mode,
+    files: mode === 'files' ? fileList : [],
     pagePatterns: strList(r.pagePatterns, 'routing.pagePatterns', []),
     alwaysStable: strList(r.alwaysStable, 'routing.alwaysStable', DEFAULT_ALWAYS_STABLE),
   }
@@ -778,6 +812,8 @@ export function toEdgeOptions(config: ResolvedConfig, secret: string): EdgeOptio
     maxAgeDays: config.sticky.maxAgeDays,
     secret,
     stableUserAgents: config.sticky.stableUserAgents,
+    // 고정 주소 파일을 나누는 설치에만 있다 (IaC 모듈 변수 기본값과 맞춘다)
+    ...(config.routing.files.length ? { files: config.routing.files } : {}),
     // 대상을 쓰지 않으면 칸을 뺀다 (IaC 모듈 변수 기본값과 맞춘다)
     ...(Object.keys(config.segments).length ? { segments: config.segments } : {}),
   }
@@ -789,4 +825,19 @@ export function toEdgeOptions(config: ResolvedConfig, secret: string): EdgeOptio
  */
 export function configId(config: Pick<ResolvedConfig, 'app' | 'provider'>): string {
   return createHash('sha256').update(`${config.app}|${config.provider.kvsArn}|${config.provider.key}`).digest('hex').slice(0, 8)
+}
+
+/** 사내 배포가 바꾸는 파일의 S3 키. 'spa'는 루트의 index.html, 'files'는 나누는 주소들이다. finish가 이것이 바뀌었는지 본다 */
+export function rootKeys(config: Pick<ResolvedConfig, 'routing'>): string[] {
+  return config.routing.mode === 'files' ? config.routing.files.map((f) => f.slice(1)) : ['index.html']
+}
+
+/** 위 파일을 사람에게 말할 때의 이름 */
+export function rootName(config: Pick<ResolvedConfig, 'routing'>): string {
+  return config.routing.mode === 'files' ? config.routing.files.join(', ') : 'index.html'
+}
+
+/** "버킷 루트에 index.html" / "버킷에 /v1/payment.js". 있다·없다를 말할 때 쓴다 */
+export function rootAt(config: Pick<ResolvedConfig, 'routing'>): string {
+  return config.routing.mode === 'files' ? `버킷에 ${rootName(config)}` : '버킷 루트에 index.html'
 }

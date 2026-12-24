@@ -24,9 +24,13 @@ locals {
   app         = var.app == null ? var.name : var.app
   placeholder = "\"__CANARY_OPTIONS__\""
 
-  # 대상을 쓰지 않으면 segments 항목을 넣지 않는다 (CLI의 toEdgeOptions와 같은 모양, doctor 비교용).
-  # 두 갈래가 모두 문자열이라 조건식의 타입이 맞는다
-  function_options = length(var.segments) > 0 ? jsonencode(merge(local.edge_options, { segments = var.segments })) : jsonencode(local.edge_options)
+  # 쓰지 않는 항목(segments, files)은 넣지 않는다 (CLI의 toEdgeOptions와 같은 모양, doctor 비교용).
+  # for 식으로 걸러 낸다. 조건식의 두 갈래에 모양이 다른 객체를 두면 타입이 맞지 않는다
+  function_options = jsonencode(merge(
+    local.edge_options,
+    { for k, v in { files = var.files } : k => v if length(v) > 0 },
+    { for k, v in { segments = var.segments } : k => v if length(v) > 0 },
+  ))
 
   iam_enabled  = var.bucket_name != null
   bucket_arn   = var.bucket_name == null ? null : "arn:${data.aws_partition.current.partition}:s3:::${var.bucket_name}"

@@ -2,7 +2,7 @@ import { userInfo } from 'node:os'
 import { limits } from './limits.js'
 import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts'
 import type { Ctx } from '../commands/context.js'
-import type { ResolvedConfig } from '../core/config.js'
+import { rootKeys, type ResolvedConfig } from '../core/config.js'
 import type { Logger, MetricProvider, SiteFetch } from '../ports/index.js'
 import { createMetrics } from '../providers/index.js'
 import { AwsInfra } from './infra.js'
@@ -47,7 +47,7 @@ export async function createAwsContext(config: ResolvedConfig, opts: { log: Logg
     },
     config,
     store: new KvsChannelStore(config.provider.kvsArn, config.provider.key),
-    storage: new S3ReleaseStorage(config.provider.bucket, config.provider.prefix, config.provider.region),
+    storage: new S3ReleaseStorage(config.provider.bucket, config.provider.prefix, config.provider.region, undefined, rootKeys(config)),
     clock: { now: () => new Date(), sleep: (ms) => new Promise((done) => setTimeout(done, ms)) },
     actor: await resolveActor(config.provider.region),
     log: opts.log,
