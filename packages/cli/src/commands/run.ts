@@ -244,6 +244,8 @@ export interface ActionResult {
 }
 
 export interface RunOptions {
+  /** 롤백으로 나가고 있던 카나리를 끈 직후(KVS 쓰기 성공 뒤) 부른다. 실패를 던지지 않아야 한다 */
+  afterRollback?: (release: string) => Promise<void>
   /** 이 카나리일 때만 한다. 명령에 ID를 주었거나, 명령을 치기 전에 본 카나리다 */
   expect?: string
   /** 이 비율일 때만 한다. 화면에서 본 비율이다. 그새 달라졌으면 하지 않는다 */
@@ -278,9 +280,12 @@ export async function runAction(ctx: Ctx, action: Action, opts: RunOptions = {})
     }
   }
   const landed = async (t: NonNullable<typeof tried>): Promise<CommandResult<ActionResult>> => {
-    const recordFailed = await record(t.history)
     const ended = t.history.find((h) => h.action === 'rollback')
     const wasLive = ended && !t.notes.some((n) => n.includes(ALREADY_EXPIRED))
+    // KVS는 이미 껐다. 이력을 쓰고 엣지에 묻는 동안 기다리지 않고 바로 시작한다 (빠른 롤백의 첫 화면 덮어쓰기)
+    const extra = wasLive && opts.afterRollback ? opts.afterRollback(ended.release) : undefined
+    const recordFailed = await record(t.history)
+    await extra
     return { ok: true, data: { status: await checked(t.status, t.channel), noop: false, ...(wasLive ? { rolledBack: ended.release } : {}) }, notes: t.notes, ...(recordFailed ? { recordFailed } : {}) }
   }
 
