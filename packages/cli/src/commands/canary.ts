@@ -1,3 +1,4 @@
+import { rootAt, rootName } from '../core/config.js'
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -239,7 +240,7 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
     return {
       ok: false,
       exitCode: 3,
-      message: '버킷 루트에 index.html이 없다. 카나리가 아닌 방문자가 볼 사내 배포가 먼저 있어야 한다. 아무것도 바꾸지 않았다',
+      message: `${rootAt(config)}이 없다. 카나리가 아닌 방문자가 볼 사내 배포가 먼저 있어야 한다. 아무것도 바꾸지 않았다`,
     }
   }
 
@@ -298,7 +299,7 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
     } catch (e) {
       return { ok: false, exitCode: 2, message: `빌드 결과 폴더 ${outDir}를 읽지 못했다: ${(e as Error).message}` }
     }
-    const verified = await verifyOutput(outDir, files, release, prefix)
+    const verified = await verifyOutput(outDir, files, release, prefix, config.routing.files)
     if (!verified.ok) return { ok: false, exitCode: 2, message: verified.problems.join('\n') }
 
     const bytes = files.reduce((sum, f) => sum + f.size, 0)
@@ -383,7 +384,8 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
     return { ...result, message: result.message + resume }
   }
   const notes = [...result.notes]
-  if (!ctx.dryRun && published.length) {
+  // 고정 주소 파일을 나누는 설치는 화면이 내 것이 아니다. 루트 주소로 부르는 파일을 볼 이유가 없다
+  if (!ctx.dryRun && published.length && config.routing.mode !== 'files') {
     const only = await onlyInCanary(ctx, published)
     if (only.length) {
       const shown = only.slice(0, 5).join(', ') + (only.length > 5 ? ` 외 ${only.length - 5}개` : '')

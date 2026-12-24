@@ -73,7 +73,7 @@ kkanari는 **내 사이트의 HTML**을 나눈다. 뽑힌 방문자에게 새 `i
 | 경우 | 카나리 |
 |---|---|
 | 내 SPA. 앱이 쓰는 패키지의 새 버전, `index.html`의 스크립트 주소를 바꾼 것도 포함 | 된다 |
-| 남의 사이트가 불러 가는 고정 주소 파일(`<script src="https://js.example.com/v1/sdk.js">`), 그런 파일을 불러오는 껍데기 npm 패키지 | 아직 안 된다. 이것을 위한 `files` 방식을 만들 계획이다 |
+| 남의 사이트가 불러 가는 고정 주소 파일(`<script src="https://js.example.com/v1/sdk.js">`), 그런 파일을 불러오는 껍데기 npm 패키지 | `routing.mode: 'files'`로 된다(첫 버전, `files` 브랜치). [docs/files.md](docs/files.md) |
 | 코드가 전부 든 npm 패키지 | 안 된다. 코드가 쓰는 쪽의 JS 안에 들어가 내 CloudFront를 지나지 않는다. 그 패키지를 쓰는 사이트가 자기 빌드를 카나리한다 |
 | 남의 서버에 있는 파일 | 안 된다. 내 CloudFront를 지나지 않는다 |
 | 서버가 화면을 만드는 Next.js (SSR, ISR) | 지원하지 않는다. HTML을 서버가 만들어 서버도 두 벌이 필요하다 |

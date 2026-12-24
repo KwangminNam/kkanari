@@ -56,16 +56,37 @@ export async function verifyOutput(
   files: LocalFile[],
   releaseId: string,
   prefix: string,
+  /** mode 'files'에서 나누는 주소. 있으면 index.html 대신 이 파일들이 빌드 결과에 있어야 한다 */
+  splitFiles: string[] = [],
 ): Promise<{ ok: true } | { ok: false; problems: string[] }> {
   const problems: string[] = []
-  if (!files.some((f) => f.path === 'index.html')) {
+  if (splitFiles.length) {
+    // 방문자는 주소 그대로(/v1/payment.js) 받는다. 빌드 결과에도 같은 경로로 있어야 릴리스 폴더에서 찾을 수 있다
+    for (const f of splitFiles) {
+      if (!files.some((x) => x.path === f.slice(1))) {
+        problems.push(`${dir}${sep}${f.slice(1)}이 없다. routing.files의 '${f}'는 빌드 결과 폴더에 같은 경로로 있어야 한다. build.outDir와 빌드의 출력 경로를 확인한다`)
+      }
+    }
+    // 적지 않은 JS·CSS는 방문자가 버킷 맨 위에서 찾는다. 새 파일이면 거기 없어서 카나리 방문자에게만 깨진다.
+    // 조각을 나눠 불러오는 SDK는 아직 지원하지 않는다 (불러올 주소를 카나리 폴더로 잡는 방법이 정해지기 전이다)
+    const listed = new Set(splitFiles.map((f) => f.slice(1)))
+    const extra = files.filter((f) => /\.(m?js|css)$/i.test(f.path) && !listed.has(f.path)).map((f) => f.path)
+    if (extra.length) {
+      const shown = extra.slice(0, 5).join(', ') + (extra.length > 5 ? ` 외 ${extra.length - 5}개` : '')
+      problems.push(
+        `routing.files에 적지 않은 JS·CSS가 빌드 결과에 있다: ${shown}. SDK가 이 파일을 불러오면 카나리 방문자에게만 깨진다(버킷 맨 위에는 새 파일이 없다). ` +
+          '파일 하나로 묶어 빌드하거나, 함께 나눌 파일이면 routing.files에 적는다. 쓰지 않는 파일이면 build.exclude에 적는다',
+      )
+    }
+  } else if (!files.some((f) => f.path === 'index.html')) {
     problems.push(`${dir}${sep}index.html이 없다. build.outDir가 맞는지 확인한다`)
   }
   if (files.some((f) => f.path === '_release.json')) {
     problems.push('_release.json은 도구가 쓰는 이름이다. 빌드 결과에서 뺀다')
   }
   const base = `/${prefix}/${releaseId}/`
-  for (const file of files.filter((f) => /\.html?$/i.test(f.path))) {
+  // 고정 주소 파일을 나눌 때는 HTML이 방문자에게 나가지 않는다. 자산 주소를 보지 않는다
+  for (const file of splitFiles.length ? [] : files.filter((f) => /\.html?$/i.test(f.path))) {
     const html = await readFile(file.abs, 'utf8')
     const bad = new Set<string>()
     for (const m of html.matchAll(ASSET_ATTR_RE)) {

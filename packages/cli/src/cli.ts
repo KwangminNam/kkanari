@@ -61,7 +61,8 @@ export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼�
 
 바꾸는 명령(canary, set, approve, pause, resume, rollback, finish, segment, fix, unfix, preview)에 붙이는 옵션
   --wait              바꾼 것이 엣지에 퍼질 때까지 기다리고 몇 초 걸렸는지 적는다 (최대 3분).
-                      사이트의 상태 주소만 읽어 KVS API 요금이 들지 않는다
+                      사이트의 상태 주소만 읽어 KVS API 요금이 들지 않는다.
+                      다 퍼진 것을 확인하지 못하면 종료 코드 8로 끝난다 (바꾼 것은 그대로다)
 
 공통 옵션
   --config <path>     설정 파일 (기본 ./kkanari.config.ts)
@@ -287,7 +288,10 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
       }
     }
     // 카나리가 없다고 말할 수 없으면 성공이 아니다. 스크립트가 0으로 읽고 넘어가지 않게 한다
-    const code = s.unverified ? 1 : r.recordFailed && ci ? 6 : 0
+    // --wait를 붙였는데 다 퍼진 것을 확인하지 못했다(3분이 지났거나 엣지에 물어볼 수 없다). 바꾼 것은 성공이라 실패(1)와 구분한다.
+    // 0으로 끝내면 스크립트가 다 퍼진 줄 알고 다음 단계로 간다
+    const unconfirmed = flags.wait === true && s.rev !== null && changed(r.data) && !would && !(waited && waited.done)
+    const code = s.unverified ? 1 : unconfirmed ? 8 : r.recordFailed && ci ? 6 : 0
     if (json) {
       io.stdout(
         JSON.stringify({
@@ -297,7 +301,7 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
           notes: r.notes,
           ...(r.recordFailed ? { recordFailed: r.recordFailed } : {}),
           ...(would ? { wouldBe: { ...would, visitors: visitorsLine(would) } } : {}),
-          ...(waited ? { edge: waited } : {}),
+          ...(waited ? { edge: waited } : unconfirmed ? { edge: null } : {}),
           visitors: visitorsLine(s),
         }) + '\n',
       )
@@ -326,6 +330,11 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
   /** 미리 보기를 여는 법과 빠져나오는 법 */
   const previewHint = (c: Ctx, release: string): string => {
     const site = c.config.provider.siteUrl
+    if (c.config.routing.mode === 'files') {
+      // 고정 주소 파일: 링크와 쿠키를 쓰지 않는다. 시험 페이지의 주소에 쿼리를 붙인 그 요청만 이 버전을 받는다
+      const urls = c.config.routing.files.map((f) => `${site ?? '<사이트 주소>'}${f}?__canary=${release}`)
+      return `미리 보기 주소: ${urls.join(', ')}\n시험 페이지에서 파일 주소를 위처럼 바꿔 부른 요청만 ${release}를 받는다. 다른 방문자는 그대로다\n엣지에 퍼지는 1~2분 동안은 이 주소가 404일 수 있다. 끝난 버전과 틀린 ID도 404다`
+    }
     const open = site ? `${site}/?__canary=${release}` : `<사이트 주소>/?__canary=${release}`
     const leave = site ? `${site}/?__canary=stable` : `<사이트 주소>/?__canary=stable`
     return `미리 보기 링크: ${open}\n원래 화면으로 돌아가는 링크: ${leave}\n이 링크를 연 사람만 ${release}를 본다. 다른 방문자는 그대로다`

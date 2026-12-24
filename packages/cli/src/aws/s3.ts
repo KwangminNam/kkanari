@@ -106,6 +106,8 @@ export class S3ReleaseStorage implements ReleaseStorage {
     private readonly prefix: string,
     region: string,
     client?: S3Client,
+    /** 사내 배포가 바꾸는 파일. 'spa'는 index.html, 'files'는 나누는 주소들 */
+    private readonly rootKeys: string[] = ['index.html'],
   ) {
     // 응답이 없을 때 오래 붙잡지 않는다. 롤백은 S3 없이도 끝나야 한다
     this.client = client ?? new S3Client({ region, maxAttempts: 2, requestHandler: limits(10_000, 5_000) })
@@ -246,8 +248,12 @@ export class S3ReleaseStorage implements ReleaseStorage {
 
   async getRoot(): Promise<RootInfo | null> {
     try {
-      const res = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: 'index.html' }))
-      return { etag: res.ETag ?? '', modified: Math.floor((res.LastModified ?? new Date(0)).getTime() / 1000) }
+      // 여러 파일이면 하나라도 바뀌었을 때 달라지는 값으로 합친다. 하나라도 없으면 사내 배포가 없는 것이다
+      const heads = await Promise.all(this.rootKeys.map((Key) => this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key }))))
+      return {
+        etag: heads.map((h) => h.ETag ?? '').join('|'),
+        modified: Math.max(...heads.map((h) => Math.floor((h.LastModified ?? new Date(0)).getTime() / 1000))),
+      }
     } catch (e) {
       if (isMissing(e)) return null
       throw e

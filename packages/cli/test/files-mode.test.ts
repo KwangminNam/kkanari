@@ -1,0 +1,172 @@
+import { describe, expect, it } from 'vitest'
+import { validateConfig, toEdgeOptions, rootKeys, type CanaryConfig } from '../src/core/config.js'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { A, B, baseConfig, cli, makeCtx, makeDist, resolveConfig } from './helpers.js'
+
+/** mode: 'files'. 남의 사이트가 불러 가는 고정 주소 파일(SDK)을 나눈다 */
+const SDK = '/v1/payment.js'
+const FILES = { routing: { mode: 'files' as const, files: [SDK] } }
+
+function errorsOf(routing: Record<string, unknown>): string[] {
+  const res = validateConfig({ ...baseConfig, routing } as CanaryConfig)
+  return res.ok ? [] : res.errors.map((e) => e.path)
+}
+
+/** SDK의 빌드 결과 폴더. 화면(index.html)이 없다 */
+function sdkDist(files: Record<string, string>): { cwd: string } {
+  const cwd = mkdtempSync(join(tmpdir(), 'kkanari-sdk-'))
+  for (const [path, content] of Object.entries(files)) {
+    const abs = join(cwd, 'dist', path)
+    mkdirSync(dirname(abs), { recursive: true })
+    writeFileSync(abs, content)
+  }
+  return { cwd }
+}
+
+/** 기존 파일이 버킷에 있고, 빌드 결과에 같은 경로로 새 파일이 있다 */
+function setup(release: string, body = `console.log(${JSON.stringify(release)})`) {
+  const ctx = makeCtx({ config: FILES })
+  ctx.site.rootFiles.set(SDK, { body: 'console.log("old")', cacheControl: 'public,max-age=60' })
+  const { cwd } = sdkDist({ 'v1/payment.js': body, 'v1/payment.js.map': '{}' })
+  return { ctx, cwd }
+}
+
+const text = async (ctx: ReturnType<typeof makeCtx>, path: string, headers: Record<string, string> = {}) => {
+  const res = await ctx.fetch(`https://shop.example.com${path}`, headers)
+  return { status: res.status, body: res.body.toString('utf8'), headers: res.headers }
+}
+
+describe("설정: routing.mode 'files'", () => {
+  it('FM-01 나눌 주소를 하나 이상 적어야 하고, 정확한 주소만 받는다', () => {
+    expect(errorsOf({ mode: 'files', files: [SDK] })).toEqual([])
+    expect(errorsOf({ mode: 'files' })).toEqual(['routing.files'])
+    expect(errorsOf({ mode: 'files', files: [] })).toEqual(['routing.files'])
+    for (const bad of ['v1/payment.js', '/v1/*.js', '/v1/payment.js?x=1', '/v1/', '/v1//payment.js', '/v1/../payment.js', '/a%2Fb.js', '/index.html', '/_kk/x/payment.js']) {
+      expect(errorsOf({ mode: 'files', files: [bad] }), bad).toEqual(['routing.files[0]'])
+    }
+    expect(errorsOf({ mode: 'files', files: [SDK, SDK] })).toEqual(['routing.files'])
+    expect(errorsOf({ mode: 'files', files: Array.from({ length: 11 }, (_, i) => `/v1/f${i}.js`) })).toEqual(['routing.files'])
+  })
+  it("FM-02 'spa'에서는 files를 쓸 수 없고, 'files'에서는 pagePatterns를 쓸 수 없다", () => {
+    expect(errorsOf({ files: [SDK] })).toEqual(['routing.files'])
+    expect(errorsOf({ mode: 'files', files: [SDK], pagePatterns: ['/user/*'] })).toEqual(['routing.pagePatterns'])
+  })
+  it('FM-02b 나눌 주소가 alwaysStable에 걸리면 거절한다. 그대로 두면 카나리가 한 명에게도 나가지 않는데 나간다고 한다', () => {
+    expect(errorsOf({ mode: 'files', files: [SDK], alwaysStable: ['/v1/**'] })).toEqual(['routing.files[0]'])
+    expect(errorsOf({ mode: 'files', files: [SDK, '/v2/x.js'], alwaysStable: ['/v2/*.js'] })).toEqual(['routing.files[1]'])
+    expect(errorsOf({ mode: 'files', files: [SDK], alwaysStable: ['/robots.txt', '/v2/**'] })).toEqual([])
+  })
+  it("FM-03 함수 옵션에는 'files'일 때만 files가 들어가고, 사내 배포로 보는 파일은 그 주소들이다", () => {
+    expect(toEdgeOptions(resolveConfig(), 's')).not.toHaveProperty('files')
+    expect(rootKeys(resolveConfig())).toEqual(['index.html'])
+    const c = resolveConfig(FILES)
+    expect(toEdgeOptions(c, 's').files).toEqual([SDK])
+    expect(rootKeys(c)).toEqual(['v1/payment.js'])
+  })
+})
+
+describe('고정 주소 파일의 카나리 (가짜 사이트는 실제 엣지 함수를 돌린다)', () => {
+  it('FM-10 시작하면 뽑힌 방문자만 그 주소에서 새 파일을 받는다. 화면과 다른 파일은 그대로다', async () => {
+    const { ctx, cwd } = setup(A)
+    const before = await text(ctx, SDK)
+    expect(before.body).toBe('console.log("old")')
+    expect(before.headers['set-cookie']).toBeUndefined()
+
+    const r = await cli(ctx, `canary --id ${A} --weight 100 --skip-build`, { cwd })
+    expect(r.code).toBe(0)
+    expect(r.last).toContain(`모두 카나리 ${A}를 본다`)
+
+    const got = await text(ctx, SDK)
+    expect(got.body).toBe(`console.log(${JSON.stringify(A)})`)
+    expect(got.headers['x-canary-release']).toBe(A)
+    expect(got.headers['cache-control']).toBe('no-cache')
+    // 남의 사이트에서 불러 가는 응답이다. 쿠키를 붙이지 않는다
+    expect(got.headers['set-cookie']).toBeUndefined()
+    // 화면과 적지 않은 파일은 카나리가 100%여도 붙이기 전과 같다
+    const page = await text(ctx, '/')
+    expect(page.body).toContain('<title>root</title>')
+    expect(page.headers['set-cookie']).toBeUndefined()
+    expect(page.headers['x-canary-release']).toBeUndefined()
+    expect((await text(ctx, '/assets/root.js')).headers['x-canary-release']).toBeUndefined()
+  })
+
+  it('FM-11 롤백하면 모두 기존 파일을 받는다', async () => {
+    const { ctx, cwd } = setup(A)
+    await cli(ctx, `canary --id ${A} --weight 100 --skip-build`, { cwd })
+    expect((await cli(ctx, `rollback ${A}`)).code).toBe(0)
+    const got = await text(ctx, SDK)
+    expect(got.body).toBe('console.log("old")')
+    expect(got.headers['x-canary-release']).toBeUndefined()
+  })
+
+  it('FM-12 빌드 결과에 그 경로의 파일이 없으면 올리지 않는다. index.html은 없어도 된다', async () => {
+    const ctx = makeCtx({ config: FILES })
+    ctx.site.rootFiles.set(SDK, { body: 'old' })
+    const { cwd } = makeDist(A) // v1/payment.js가 없다
+    const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
+    expect(r.code).toBe(2)
+    expect(r.err).toContain('v1/payment.js이 없다')
+    expect(ctx.storage.releases.size).toBe(0)
+  })
+
+  it('FM-12b 적지 않은 JS·CSS가 빌드 결과에 있으면 올리지 않는다. 카나리 방문자만 그 파일을 못 받는다', async () => {
+    const ctx = makeCtx({ config: FILES })
+    ctx.site.rootFiles.set(SDK, { body: 'old' })
+    const { cwd } = sdkDist({ 'v1/payment.js': 'import("./chunk-new.js")', 'v1/chunk-new.js': 'x', 'v1/payment.css': 'a{}' })
+    const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
+    expect(r.code).toBe(2)
+    expect(r.err).toContain('routing.files에 적지 않은 JS·CSS가 빌드 결과에 있다: v1/chunk-new.js, v1/payment.css')
+    expect(r.err).toContain('build.exclude')
+    expect(ctx.storage.releases.size).toBe(0)
+    expect(ctx.store.channel!.canary).toBe(null)
+  })
+  it('FM-12c 쓰지 않는 파일을 build.exclude에 적으면 통과한다', async () => {
+    const ctx = makeCtx({ config: { ...FILES, build: { ...baseConfig.build, exclude: ['v1/unused.js'] } } })
+    ctx.site.rootFiles.set(SDK, { body: 'old' })
+    const { cwd } = sdkDist({ 'v1/payment.js': 'x', 'v1/unused.js': 'y' })
+    expect((await cli(ctx, `canary --id ${A} --skip-build`, { cwd })).code).toBe(0)
+  })
+  it('FM-13 기존 파일이 버킷에 없으면 시작하지 않는다', async () => {
+    const { ctx, cwd } = setup(A)
+    ctx.storage.root = null
+    const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
+    expect(r.code).toBe(3)
+    expect(r.err).toContain(`버킷에 ${SDK}이 없다`)
+  })
+
+  it('FM-14 미리 보기: 주소에 ?__canary=<id>를 붙인 요청만 그 버전을 받는다', async () => {
+    const { ctx, cwd } = setup(B)
+    expect((await cli(ctx, `canary --preview --id ${B} --skip-build`, { cwd })).code).toBe(0)
+    expect((await text(ctx, SDK)).body).toBe('console.log("old")')
+    const pv = await text(ctx, `${SDK}?__canary=${B}`)
+    expect(pv.status).toBe(200)
+    expect(pv.body).toBe(`console.log(${JSON.stringify(B)})`)
+    expect(pv.headers['x-canary-channel']).toBe('preview')
+    // 미리 보기를 끄면 그 주소는 404다. 기존 파일을 새 버전인 것처럼 주지 않는다
+    expect((await cli(ctx, `preview rm ${B}`)).code).toBe(0)
+    const gone = await ctx.fetch(`https://shop.example.com${SDK}?__canary=${B}`)
+    expect(gone.status).toBe(404)
+    expect((await ctx.fetch(`https://shop.example.com${SDK}?__canary=typo123`)).status).toBe(404)
+    expect((await text(ctx, `${SDK}?__canary=stable`)).body).toBe('console.log("old")')
+  })
+
+  it('FM-15 finish는 그 주소의 기존 파일이 바뀐 뒤에만 끝낸다', async () => {
+    const { ctx, cwd } = setup(A)
+    await cli(ctx, `canary --id ${A} --weight 100 --skip-build`, { cwd })
+    const early = await cli(ctx, `finish ${A} --yes`)
+    expect(early.code).toBe(3)
+    expect(early.err).toContain(`${SDK}이 그대로다`)
+    ctx.storage.deployRoot()
+    expect((await cli(ctx, `finish ${A} --yes`)).code).toBe(0)
+  })
+
+  it('FM-16 doctor는 화면 대신 그 주소를 받아 본다', async () => {
+    const { ctx, cwd } = setup(A)
+    await cli(ctx, `canary --id ${A} --weight 100 --skip-build`, { cwd })
+    const r = await cli(ctx, 'doctor')
+    expect(r.out + r.err).toContain(`카나리 ${A}의 ${SDK}을 받았다`)
+    expect(r.out + r.err).not.toContain('깊은 주소')
+  })
+})

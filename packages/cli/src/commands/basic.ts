@@ -1,3 +1,4 @@
+import { rootName } from '../core/config.js'
 import type { HistoryEntry } from '../ports/index.js'
 import type { CommandResult, Ctx, Status } from './context.js'
 import { missingFiles } from './canary.js'
@@ -70,7 +71,7 @@ export async function finish(ctx: Ctx, opts: Saw & { force?: boolean; reason?: s
       return {
         ok: false,
         exitCode: 1,
-        message: `버킷 루트의 index.html을 읽지 못했다: ${(e as Error).message}. 사내 배포가 있었는지 확인하지 못해 아무것도 바꾸지 않았다.\n카나리를 끄는 것이 급하면 kkanari rollback을 쓴다`,
+        message: `버킷의 ${rootName(ctx.config)}을 읽지 못했다: ${(e as Error).message}. 사내 배포가 있었는지 확인하지 못해 아무것도 바꾸지 않았다.\n카나리를 끄는 것이 급하면 kkanari rollback을 쓴다`,
       }
     }
   }

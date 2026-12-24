@@ -249,13 +249,14 @@ describe('--wait: 바꾼 것이 엣지에 퍼질 때까지 기다린다 (KVS API
     await cli(plain, `rollback ${A}`)
     expect(ctx.store.calls - before).toBe(plain.store.calls - p0)
   })
-  it('W-02 엣지가 끝내 옛 값이면 3분 뒤 그렇게 말하고, 마지막 줄은 퍼지는 중으로 둔다. 롤백 자체는 성공이다', async () => {
+  it('W-02 엣지가 끝내 옛 값이면 3분 뒤 그렇게 말하고 종료 코드 8로 끝난다. 마지막 줄은 퍼지는 중으로 둔다. 롤백은 됐다', async () => {
     const ctx = makeCtx({ channel: live(A, 100) })
     const real = ctx.fetch
     ctx.fetch = async (url, h) =>
       url.endsWith('/_canary/now') ? { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ c: A, w: 10000, e: null, g: [], f: {}, h: ctx.site.options.id, r: 5 })) } : real(url, h)
     const r = await cli(ctx, `rollback ${A} --wait`)
-    expect(r.code).toBe(0)
+    // 바꾼 것은 성공이지만 다 퍼진 것을 확인하지 못했다. 0도 1도 아니다
+    expect(r.code).toBe(8)
     expect(r.out).toContain('엣지 일부가 아직 옛 값이다')
     expect(r.last).toContain('퍼지는 중')
     expect(ctx.store.channel!.canary).toBe(null)
@@ -264,8 +265,9 @@ describe('--wait: 바꾼 것이 엣지에 퍼질 때까지 기다린다 (KVS API
     const ctx = makeCtx({ channel: live(A, 100) })
     ctx.site.down = new Error('ENOTFOUND')
     const r = await cli(ctx, `rollback ${A} --wait`)
-    expect(r.code).toBe(0)
+    expect(r.code).toBe(8)
     expect(r.out).toContain('엣지에 물어볼 수 없어 기다리지 않았다')
+    expect(ctx.store.channel!.canary).toBe(null)
   })
   it('W-04 set --wait --json에는 기다린 결과가 들어간다. 바뀐 것이 없으면 기다리지 않는다', async () => {
     const ctx = makeCtx({ channel: live(A, 5) })

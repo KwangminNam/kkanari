@@ -54,6 +54,21 @@ variable "page_patterns" {
   default     = []
 }
 
+variable "files" {
+  description = <<-EOT
+    고정 주소의 파일을 나눌 때만 쓴다 (kkanari.config.ts의 routing.mode = 'files', routing.files와 같아야 한다. doctor가 비교한다).
+    적으면 화면(HTML)은 건드리지 않고 이 주소들만 비율로 나눈다. 남의 사이트가 <script src>로 불러 가는 SDK에 쓴다.
+    예: ["/v1/payment.js"]
+  EOT
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = length(var.files) <= 10 && alltrue([for f in var.files : can(regex("^/[A-Za-z0-9._~/-]+$", f)) && !endswith(f, "/")])
+    error_message = "files는 '/v1/payment.js'처럼 '/'로 시작하는 정확한 주소 10개까지다."
+  }
+}
+
 variable "always_stable" {
   description = "항상 버킷 루트에서 주는 주소 glob."
   type        = list(string)

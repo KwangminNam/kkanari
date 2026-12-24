@@ -1,0 +1,129 @@
+# 고정 주소의 파일 나누기 (`routing.mode: 'files'`)
+
+kkanari는 기본으로 **내 사이트의 화면(HTML)** 을 나눈다(`spa`). 이 문서는 다른 경우를 다룬다. **남의 사이트가 `<script src>`로 불러 가는 파일**처럼 HTML이 내 것이 아닐 때다.
+
+```html
+<!-- 가맹점의 페이지. 이 HTML은 내가 바꿀 수 없다 -->
+<script src="https://js.example.com/v1/payment.js"></script>
+```
+
+`files` 방식에서는 주소(`/v1/payment.js`)는 그대로 두고, 뽑힌 방문자에게만 그 주소의 내용을 새 파일로 준다. 적어 두지 않은 주소는 화면이든 파일이든 붙이기 전과 같다.
+
+> 이 방식은 `files` 브랜치에 있다. 첫 버전이고, 파일 하나로 끝나는 SDK를 기준으로 만들었다.
+
+## 설정
+
+```ts
+// kkanari.config.ts
+export default defineConfig({
+  app: 'payment-sdk',
+  provider: { /* spa와 같다 */ },
+  routing: {
+    mode: 'files',
+    files: ['/v1/payment.js'], // 비율로 나눌 주소. 10개까지
+  },
+  build: { command: 'npm run build', outDir: 'dist' },
+})
+```
+
+Terraform 모듈에도 같은 값을 준다. `doctor`가 둘이 같은지 본다.
+
+```hcl
+module "canary" {
+  source = "…/infra/terraform"
+  files  = ["/v1/payment.js"]
+}
+```
+
+빌드 결과 폴더에는 **주소와 같은 경로로** 파일이 있어야 한다. 위 설정이면 `dist/v1/payment.js`다. `index.html`은 없어도 된다. 릴리스 ID는 빌드 명령에 환경 변수 `KKANARI_RELEASE`로 넘어온다. 오류 보고에 릴리스 ID를 실으려면 SDK가 이 값을 코드에 넣어야 한다.
+
+## 명령
+
+명령은 `spa`와 같다.
+
+```bash
+kkanari canary --weight 5         # 5%에게 새 파일
+kkanari set 30 <id>
+kkanari rollback <id>             # 모두 기존 파일
+kkanari finish <id>               # 기존 파일을 새 버전으로 올린 뒤에 끝낸다
+```
+
+| | `spa` | `files` |
+|---|---|---|
+| 뽑힌 방문자가 받는 것 | `/_kk/<id>/index.html` | `/_kk/<id>/v1/payment.js` (주소는 `/v1/payment.js` 그대로) |
+| "사내 배포"로 보는 것 | 버킷 루트의 `index.html` | 버킷의 `v1/payment.js` |
+| `finish`의 조건 | `index.html`이 시작한 뒤 바뀌었다 | 적어 둔 파일 가운데 하나라도 시작한 뒤 바뀌었다 |
+| 미리 보기 | `?__canary=<id>` 링크 → 리다이렉트와 고정 쿠키 | 주소에 `?__canary=<id>`를 붙인 **그 요청만** 그 버전. 쿠키를 쓰지 않는다. 없는 버전(끝났다, ID가 틀렸다, 아직 퍼지지 않았다)이면 **404**다. 말없이 기존 파일을 주지 않는다 |
+| 응답의 쿠키 | 카나리가 나가는 동안 방문자 쿠키 | 붙이지 않는다 |
+
+미리 보기는 시험용 페이지의 스크립트 주소를 이렇게 바꿔서 본다.
+
+```html
+<script src="https://js.example.com/v1/payment.js?__canary=a1b2c3d"></script>
+```
+
+## 시작하기 전에 막는 것
+
+| 상황 | 결과 |
+|---|---|
+| 빌드 결과에 `routing.files`의 파일이 없다 | 올리지 않는다 |
+| 빌드 결과에 적지 않은 JS·CSS가 있다 (조각을 나눠 불러오는 SDK) | 올리지 않는다. 그 파일을 버킷 맨 위에서 찾게 되어 카나리 방문자만 깨진다. 파일 하나로 묶거나, 쓰지 않는 파일이면 `build.exclude`에 적는다 |
+| `routing.files`의 주소가 `routing.alwaysStable`에 걸린다 | 설정을 거절한다. 그 주소는 항상 기존 파일이 나가서 카나리가 나가지 않는다 |
+| 버킷에 기존 파일이 없다 | 시작하지 않는다 |
+
+조각을 나눠 불러오는 SDK(`import()`)는 아직 지원하지 않는다. 조각의 주소를 카나리 폴더로 잡는 방법과 CORS 확인이 남아 있다.
+
+## 권한
+
+Terraform 모듈에 `files`를 주면, 모듈이 만드는 배포·제어 정책이 버킷의 그 파일들을 읽을 수 있게 된다(`index.html` 대신). `canary`, `finish`, `doctor`가 기존 파일이 있는지와 바뀌었는지를 볼 때 읽는다.
+
+## 알아 둘 것
+
+- **방문자를 쿠키로 가르지 않는다.** 남의 사이트에서 불러 가는 요청에는 내 쿠키가 오지 않는다. IP, User-Agent, Accept-Language로 만든 값으로 뽑는다. 같은 사람도 IP가 바뀌면(와이파이 ↔ 이동통신) 받는 버전이 바뀔 수 있다.
+- **대상 지정(`segments`)은 IP와 User-Agent 조건만 쓸모가 있다.** 헤더와 쿠키 조건은 남의 페이지에서 붙일 수 없다.
+- **브라우저 캐시만큼 늦게 들어온다.** 기존 파일을 오래 캐시한 방문자는 그 시간이 지나야 카나리에 들어온다. 실제 비율이 설정보다 낮게 나온다. 카나리 응답에는 `Cache-Control: no-cache`를 붙여 롤백이 바로 보이게 한다. `doctor`가 기존 파일의 캐시 시간을 알려 준다.
+- **지표는 SDK가 직접 보낸다.** 오류는 남의 페이지에서 난다. SDK가 릴리스 ID와 함께 보내야 자동 롤백이 카나리와 나머지를 비교할 수 있다. `@kkanari/runtime`의 패널은 쓰지 않는다.
+- **여러 파일을 함께 나누면 섞일 수 있다.** 주소마다 따로 뽑지는 않으므로 같은 방문자는 같은 버전을 받지만, 브라우저 캐시 때문에 새 JS와 옛 CSS가 잠깐 함께 쓰일 수 있다. 첫 버전은 파일 하나를 기준으로 한다.
+- **`integrity`(SRI)를 쓰는 페이지에서는 쓸 수 없다.** 내용이 바뀌면 브라우저가 막는다.
+- **한 설치는 한 방식이다.** 같은 배포에서 화면도 나누고 파일도 나누는 것은 지원하지 않는다.
+
+## 확인한 것 (실제 AWS, 2026-12-24)
+
+| 한 것 | 결과 |
+|---|---|
+| `doctor` (카나리 없음 / 100%) | 정상 16 / 17. 화면 대신 `/v1/payment.js`를 받아 본다 |
+| `canary --preview` 뒤 `?__canary=<id>` | 그 요청만 새 파일, `x-canary-channel: preview`. 쿼리 없는 요청은 기존 파일 |
+| `canary --weight 100` | `/v1/payment.js`가 새 파일, `Cache-Control: no-cache`, `Set-Cookie` 없음. `/`와 다른 파일은 헤더·쿠키 그대로 |
+| 30% (User-Agent를 바꿔 120명) | 31명이 새 파일. 같은 방문자는 5번 모두 같은 결과 |
+| `rollback` | 1~2분 뒤 30명 모두 기존 파일 |
+| `finish` | 기존 파일이 그대로면 거절. 버킷의 파일을 새로 올린 뒤에는 끝남 |
+| 다른 출처의 페이지에서 `<script src>` (Chromium) | 카나리 100%에서 새 SDK가 로드됨. 롤백 뒤 새로고침하면 기존 SDK |
+
+| 파일 두 개(`/v1/payment.js`, `/v1/payment.css`)를 30%로 | User-Agent를 바꾼 80명 모두 JS와 CSS가 같은 버전. 새 버전은 25명 |
+| 스케줄러(Lambda)와 CloudWatch 지표 | 카나리의 오류율을 75%로 넣자 약 2분 뒤 자동 롤백. 이력에 "카나리 오류율 75.00% (40개 중 30개)가 상한 20.00%를 넘었다" |
+
+### 모듈이 만든 역할로 (2026-12-24)
+
+관리자 권한이 아니라 Terraform 모듈의 배포·제어 정책만 가진 역할로 했다. 나누는 파일은 `/v1/payment.js`, `/v1/payment.css` 둘이다.
+
+| 역할 | 한 것 | 결과 |
+|---|---|---|
+| 배포 | `canary --id rl1 --weight 100 --wait` (빌드, 업로드, 기존 파일 읽기, KVS, 이력) | 됨. 두 파일 모두 새 버전이 나감 |
+| 제어 | `set 50 rl1` | 됨 |
+| 제어 | `finish rl1` (기존 파일이 그대로) | 거절. 기존 파일을 읽어 판단했다 |
+| 제어 | `rollback rl1 --wait` | 됨 |
+| 제어 | `doctor` | "버킷에 /v1/payment.js, /v1/payment.css이 있다" |
+| - | 롤백 뒤 `?__canary=rl1`, `?__canary=typo999` | 404, `Cache-Control: no-store` |
+| - | `?__canary=stable` | 200, 기존 파일 |
+
+모듈의 `ReadRootIndex` 문장이 `index.html` 대신 이 두 파일을 가리키는 것을 정책 출력으로 확인했다.
+
+### CORS가 필요한 불러오기 (`type="module"`, `fetch`, `crossorigin`)
+
+시험 환경에서는 Chrome이 막았다. **kkanari 때문이 아니다.** 함수를 뗀 상태에서도 같았다.
+
+- 배포에 응답 헤더 정책(Managed-SimpleCORS)만 붙인 구성에서, 요청에 `priority` 헤더가 있으면 응답에 `Access-Control-Allow-Origin`이 붙지 않았다. Chrome은 `fetch`와 모듈 요청에 이 헤더를 붙인다. `curl`로 헤더를 하나씩 넣어 가려냈다.
+- 원인은 확인하지 못했다. SDK를 주는 실제 구성(버킷 CORS 설정, 캐시 키에 Origin 넣기 등)에서 다시 봐야 한다.
+- kkanari 쪽에서 확인한 것: 카나리 응답과 기존 응답 모두 CloudFront가 붙인 CORS 헤더를 그대로 내보낸다(`curl`에 `Origin`을 넣어 확인). 함수는 응답 헤더를 지우지 않는다.
+
+하지 않은 것: Safari와 Firefox, CORS가 되는 구성에서의 `type="module"`·`fetch`, 실제 방문자 IP가 여럿일 때의 분포, 페르소나 심사.
