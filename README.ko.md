@@ -33,7 +33,7 @@ kkanari doctor              # 설정·KVS·버킷·배포·사이트가 서로 �
 
 코드에서 `if (flag)`로 갈라지는 기능은 기능 플래그가 더 낫다. 대상을 세밀하게 고를 수 있고 배포 없이 꺼진다. kkanari는 **플래그로 감쌀 수 없는 변경**을 위한 것이다.
 
-- 라이브러리 버전 올리기 (React, 결제 SDK, 디자인 시스템). 한 번들에 두 버전을 같이 넣기 어렵다
+- **내 앱이 쓰는** 라이브러리 버전 올리기 (React, 결제 SDK, 디자인 시스템). 한 번들에 두 버전을 같이 넣기 어렵다. 내가 만든 SDK를 남에게 배포하는 것과는 다르다([지원 범위](#지원-범위))
 - 빌드 도구와 설정 변경 (번들러 교체, 번들 분할, 폴리필)
 - 넓은 리팩터링 (상태 관리나 라우터 교체)
 - 플래그 분기를 걷어내는 배포
@@ -64,6 +64,20 @@ kkanari doctor              # 설정·KVS·버킷·배포·사이트가 서로 �
 | 이 브랜치에서 지원 | Vite로 빌드한 SPA(React, Vue, Svelte, 순수 TS)를 S3 + CloudFront로 서비스하는 경우 |
 | 인프라 | 가지고 있는 S3 + CloudFront. `infra/terraform` 모듈이 KeyValueStore, 함수 두 개, IAM 정책을 더한다 |
 | 지원하지 않음 | 서버 렌더링 앱, Amplify Hosting, Vercel, 백엔드가 만드는 HTML, HTML을 캐시하는 서비스 워커, viewer 이벤트의 Lambda@Edge, viewer-request에 이미 붙은 CloudFront Function(직접 합쳐야 한다) |
+| 버킷 구조 | `index.html`이 버킷 맨 위에 있어야 한다. `shop/index.html`처럼 폴더 안에 있거나 CloudFront의 Origin Path를 쓰는 구성은 아직 지원하지 않는다. `kkanari doctor`가 알려 준다 |
+
+### 카나리로 나눌 수 있는 것
+
+kkanari는 **내 사이트의 HTML**을 나눈다. 뽑힌 방문자에게 새 `index.html`을 주면 새 JS와 CSS는 그 안의 주소를 따라온다. 기준은 방문자가 접속할 때마다 내 S3 + CloudFront에서 받아 가는가다.
+
+| 경우 | 카나리 |
+|---|---|
+| 내 SPA. 앱이 쓰는 패키지의 새 버전, `index.html`의 스크립트 주소를 바꾼 것도 포함 | 된다 |
+| 남의 사이트가 불러 가는 고정 주소 파일(`<script src="https://js.example.com/v1/sdk.js">`), 그런 파일을 불러오는 껍데기 npm 패키지 | 아직 안 된다. 이것을 위한 `files` 방식을 만들 계획이다 |
+| 코드가 전부 든 npm 패키지 | 안 된다. 코드가 쓰는 쪽의 JS 안에 들어가 내 CloudFront를 지나지 않는다. 그 패키지를 쓰는 사이트가 자기 빌드를 카나리한다 |
+| 남의 서버에 있는 파일 | 안 된다. 내 CloudFront를 지나지 않는다 |
+| 서버가 화면을 만드는 Next.js (SSR, ISR) | 지원하지 않는다. HTML을 서버가 만들어 서버도 두 벌이 필요하다 |
+| 한 화면을 이루는 서비스마다 다른 비율(마이크로 프론트엔드) | 지원하지 않는다. 앱 하나 단위로 나눈다 |
 
 ## 상태
 

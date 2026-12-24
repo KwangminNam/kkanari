@@ -10,6 +10,7 @@
 |---|---|
 | 한 페이지 앱(SPA)이다. Vite나 CRA로 빌드한다 | 화면 요청 하나만 카나리의 `index.html`로 바꾸는 구조다. SSR, ISR, 여러 HTML 파일을 쓰는 사이트는 아직 받지 않는다 |
 | 빌드할 때 자산 주소의 앞부분(base)을 바꿀 수 있다 | 카나리 빌드의 파일은 `/_kk/<id>/` 아래에 올라간다 |
+| `index.html`이 버킷 맨 위에 있다 | 사내 배포를 버킷 맨 위의 `index.html`로 본다. `shop/index.html`처럼 폴더 안에 있거나 CloudFront의 Origin Path를 쓰는 구성은 아직 지원하지 않는다 |
 | CloudFront의 오리진이 S3 버킷 하나다 | 카나리 파일도 같은 버킷의 `_kk/` 폴더에 둔다 |
 | 기본 캐시 동작의 viewer-request, viewer-response 자리가 비어 있다 | 이벤트 하나에 함수는 하나만 붙는다. 이미 쓰고 있으면 손으로 합쳐야 한다. `doctor --preflight`가 찾아 알린다 |
 | 앱에 `/_kk`로 시작하는 화면이 없다 | 있으면 `provider.prefix`와 모듈의 `prefix`를 다른 이름으로 바꾼다 |

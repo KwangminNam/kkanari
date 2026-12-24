@@ -35,7 +35,7 @@ kkanari doctor              # check config, KVS, bucket, distribution and site a
 
 If the change is a branch in your code (`if (flag)`), use a feature flag. It targets users more precisely and turns off without a deploy. kkanari is for **changes you cannot wrap in a flag**:
 
-- Upgrading a library (React, a payment SDK, a design system). Two versions rarely fit in one bundle
+- Upgrading a library **your app uses** (React, a payment SDK, a design system). Two versions rarely fit in one bundle. This is about the site that consumes the library, not about shipping an SDK you publish to others (see [What works](#what-works))
 - Changing the build tool or its settings (a new bundler, code splitting, polyfills)
 - Wide refactors (replacing state management or the router)
 - The deploy that removes a flag's branches
@@ -66,6 +66,20 @@ Other properties:
 | Supported on this branch | Single-page apps built by Vite (React, Vue, Svelte, plain TS) served from S3 through CloudFront |
 | Infrastructure | Your own S3 + CloudFront. The Terraform module in `infra/terraform` adds the KeyValueStore, two functions and IAM policies |
 | Not supported | Server-rendered apps, Amplify Hosting, Vercel, HTML rendered by a backend, service workers that cache HTML, Lambda@Edge on viewer events, an existing CloudFront Function on viewer-request (it has to be merged by hand) |
+| Bucket layout | `index.html` must be at the top of the bucket. A layout with `shop/index.html` inside a folder, or a CloudFront Origin Path, is not supported yet. `kkanari doctor` reports it |
+
+### What a canary can split
+
+kkanari splits **the HTML of your own site**: a chosen visitor gets the new `index.html`, and the new JS and CSS follow from it. The rule of thumb is whether visitors fetch the thing from your S3 + CloudFront on every visit.
+
+| Case | Canary |
+|---|---|
+| Your SPA, including a new version of a package it bundles or a changed script URL in its `index.html` | Works |
+| A file at a fixed URL that other sites load (`<script src="https://js.example.com/v1/sdk.js">`), or a thin npm loader that fetches such a file | Not yet. A `files` mode is planned for this |
+| An npm package that contains all of its code | Cannot work. The code ships inside the consumer's bundle and never passes your CloudFront. The site that uses the package canaries its own build |
+| Files on someone else's server | Cannot work. They do not pass your CloudFront |
+| Server-rendered Next.js (SSR, ISR) | Not supported. The HTML comes from a server, so the server would need two versions too |
+| A different ratio per micro-frontend on one screen | Not supported. The unit is one app |
 
 ## Status
 
