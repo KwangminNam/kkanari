@@ -61,7 +61,7 @@ kkanari doctor              # 설정·KVS·버킷·배포·사이트가 서로 �
 
 | | |
 |---|---|
-| 이 브랜치에서 지원 | Vite로 빌드한 SPA(React, Vue, Svelte, 순수 TS)를 S3 + CloudFront로 서비스하는 경우 |
+| 이 브랜치에서 지원 | S3 + CloudFront로 서비스하는 SPA(React, Vue, Svelte, 순수 TS)와, 남의 사이트가 불러 가는 고정 주소 파일(SDK). 빌드 도구는 아래 "빌드 도구" |
 | 인프라 | 가지고 있는 S3 + CloudFront. `infra/terraform` 모듈이 KeyValueStore, 함수 두 개, IAM 정책을 더한다 |
 | 지원하지 않음 | 서버 렌더링 앱, Amplify Hosting, Vercel, 백엔드가 만드는 HTML, HTML을 캐시하는 서비스 워커, viewer 이벤트의 Lambda@Edge, viewer-request에 이미 붙은 CloudFront Function(직접 합쳐야 한다) |
 | 버킷 구조 | `index.html`이 버킷 맨 위에 있어야 한다. `shop/index.html`처럼 폴더 안에 있거나 CloudFront의 Origin Path를 쓰는 구성은 아직 지원하지 않는다. `kkanari doctor`가 알려 준다 |
@@ -73,11 +73,24 @@ kkanari는 **내 사이트의 HTML**을 나눈다. 뽑힌 방문자에게 새 `i
 | 경우 | 카나리 |
 |---|---|
 | 내 SPA. 앱이 쓰는 패키지의 새 버전, `index.html`의 스크립트 주소를 바꾼 것도 포함 | 된다 |
-| 남의 사이트가 불러 가는 고정 주소 파일(`<script src="https://js.example.com/v1/sdk.js">`), 그런 파일을 불러오는 껍데기 npm 패키지 | `routing.mode: 'files'`로 된다(첫 버전, `files` 브랜치). [docs/files.md](docs/files.md) |
+| 남의 사이트가 불러 가는 고정 주소 파일(`<script src="https://js.example.com/v1/sdk.js">`), 그런 파일을 불러오는 껍데기 npm 패키지 | `routing.mode: 'files'`로 된다. [docs/files.md](docs/files.md) |
 | 코드가 전부 든 npm 패키지 | 안 된다. 코드가 쓰는 쪽의 JS 안에 들어가 내 CloudFront를 지나지 않는다. 그 패키지를 쓰는 사이트가 자기 빌드를 카나리한다 |
 | 남의 서버에 있는 파일 | 안 된다. 내 CloudFront를 지나지 않는다 |
 | 서버가 화면을 만드는 Next.js (SSR, ISR) | 지원하지 않는다. HTML을 서버가 만들어 서버도 두 벌이 필요하다 |
 | 한 화면을 이루는 서비스마다 다른 비율(마이크로 프론트엔드) | 지원하지 않는다. 앱 하나 단위로 나눈다 |
+
+### 빌드 도구
+
+어떤 도구로 만들었는지가 아니라 **빌드 결과**를 보고 판단한다. 규칙은 하나다: 빌드할 때 넘겨주는 `KKANARI_BASE`를 파일 주소의 앞부분으로 쓴다. 아래는 [examples/bundlers](examples/bundlers)의 같은 소스를 도구 넷으로 빌드해 자동 테스트로 확인한 것이다(`packages/cli/test/bundlers.test.ts`).
+
+| 도구 | 화면 (`spa`) | 파일 하나짜리 SDK (`files`) | 조각을 나누는 SDK (`files`) |
+|---|---|---|---|
+| Vite | 된다. `@kkanari/vite` 플러그인 | 된다 | 막는다. 조각을 상대 주소로 불러 카나리 방문자에게만 깨진다. 파일 하나로 묶는다 |
+| webpack | 된다. `output.publicPath`에 `KKANARI_BASE` | 된다 | 된다. `output.publicPath`에 `KKANARI_BASE` (실제 AWS와 Chrome에서도 확인) |
+| Rollup | 된다. HTML의 시작 파일 주소에 `KKANARI_BASE`를 붙인다 | 된다 | 막는다. Vite와 같다 |
+| esbuild | 된다. Rollup과 같다 | 된다 | 된다. `publicPath`에 `KKANARI_BASE` |
+
+앱 안 패널과 릴리스 ID 넣기는 `@kkanari/vite`, `@kkanari/next`에서만 해 준다. 안 되는 빌드는 올리기 전에 막고 이유를 알려 준다. 글자를 찾는 검사라 모든 경우를 잡지는 못하므로, 미리 보기 링크로 먼저 확인한다.
 
 ## 상태
 

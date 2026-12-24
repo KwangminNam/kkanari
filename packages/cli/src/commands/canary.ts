@@ -286,7 +286,9 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
   if (!pre.ok) return { ok: false, exitCode: pre.code === 'invalid' ? 2 : pre.code === 'conflict' ? 3 : 1, message: pre.message, ...(before.channelState === 'ok' ? { status: buildStatus(ctx, before) } : {}) }
 
   if (args.release === undefined) {
-    const base = `/${prefix}/${release}/`
+    // 고정 주소 파일(SDK)은 남의 사이트에서 실행된다. 도메인이 없는 주소는 그 사이트의 주소가 되므로 전체 주소를 넘긴다
+    const fullBase = config.routing.mode === 'files' && config.provider.siteUrl ? `${config.provider.siteUrl}/${prefix}/${release}/` : null
+    const base = fullBase ?? `/${prefix}/${release}/`
     if (!args.skipBuild) {
       ctx.log.info(`빌드: ${config.build.command}  (KKANARI_BASE=${base})`)
       const code = await runBuild(config.build.command, args.cwd, buildEnv(process.env, { KKANARI_BASE: base, KKANARI_RELEASE: release }, config.build.passAwsCredentials))
@@ -299,7 +301,7 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
     } catch (e) {
       return { ok: false, exitCode: 2, message: `빌드 결과 폴더 ${outDir}를 읽지 못했다: ${(e as Error).message}` }
     }
-    const verified = await verifyOutput(outDir, files, release, prefix, config.routing.files)
+    const verified = await verifyOutput(outDir, files, release, prefix, config.routing.files, fullBase)
     if (!verified.ok) return { ok: false, exitCode: 2, message: verified.problems.join('\n') }
 
     const bytes = files.reduce((sum, f) => sum + f.size, 0)

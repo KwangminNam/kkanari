@@ -58,6 +58,8 @@ export async function verifyOutput(
   prefix: string,
   /** mode 'files'에서 나누는 주소. 있으면 index.html 대신 이 파일들이 빌드 결과에 있어야 한다 */
   splitFiles: string[] = [],
+  /** mode 'files'에서 빌드에 넘긴 전체 주소(`https://<사이트>/<prefix>/<id>/`). siteUrl이 없으면 null */
+  fullBase: string | null = null,
 ): Promise<{ ok: true } | { ok: false; problems: string[] }> {
   const problems: string[] = []
   if (splitFiles.length) {
@@ -67,16 +69,42 @@ export async function verifyOutput(
         problems.push(`${dir}${sep}${f.slice(1)}이 없다. routing.files의 '${f}'는 빌드 결과 폴더에 같은 경로로 있어야 한다. build.outDir와 빌드의 출력 경로를 확인한다`)
       }
     }
-    // 적지 않은 JS·CSS는 방문자가 버킷 맨 위에서 찾는다. 새 파일이면 거기 없어서 카나리 방문자에게만 깨진다.
-    // 조각을 나눠 불러오는 SDK는 아직 지원하지 않는다 (불러올 주소를 카나리 폴더로 잡는 방법이 정해지기 전이다)
+    // 적지 않은 JS·CSS(조각)는 주소가 바뀌지 않는다. 적어 둔 파일이 그것을 카나리 폴더의 전체 주소로 불러야 한다.
+    // 상대 주소(./chunk.js)나 도메인 없는 주소로 부르면 방문자는 버킷 맨 위나 남의 사이트에서 찾는다. 카나리 방문자에게만 깨진다.
+    // 어떤 도구로 만들었는지는 보지 않는다. 빌드 결과에 그 주소가 글자로 들어 있는지만 본다 (모든 경우를 잡지는 못한다)
     const listed = new Set(splitFiles.map((f) => f.slice(1)))
     const extra = files.filter((f) => /\.(m?js|css)$/i.test(f.path) && !listed.has(f.path)).map((f) => f.path)
     if (extra.length) {
-      const shown = extra.slice(0, 5).join(', ') + (extra.length > 5 ? ` 외 ${extra.length - 5}개` : '')
-      problems.push(
-        `routing.files에 적지 않은 JS·CSS가 빌드 결과에 있다: ${shown}. SDK가 이 파일을 불러오면 카나리 방문자에게만 깨진다(버킷 맨 위에는 새 파일이 없다). ` +
-          '파일 하나로 묶어 빌드하거나, 함께 나눌 파일이면 routing.files에 적는다. 쓰지 않는 파일이면 build.exclude에 적는다',
-      )
+      let pointed = false
+      // 적어 둔 파일이 조각을 상대 주소로 부르는가. ESM으로 나눈 빌드(Vite, Rollup, esbuild의 기본)가 이렇다.
+      // 방문자의 브라우저는 그 주소를 적어 둔 파일의 주소(/v1/payment.js) 기준으로 풀어 버킷 맨 위에서 찾는다
+      const relative = new Set<string>()
+      const extras = new Set(extra)
+      for (const f of files.filter((x) => listed.has(x.path))) {
+        const text = await readFile(f.abs, 'utf8')
+        if (fullBase && text.includes(fullBase)) pointed = true
+        for (const m of text.matchAll(/["'`](\.{1,2}\/[^"'`\s?#]+\.(?:m?js|css))["'`]/g)) {
+          const target = posix.normalize(posix.join(posix.dirname(f.path), m[1]!))
+          if (extras.has(target)) relative.add(`${f.path} → ${m[1]}`)
+        }
+      }
+      if (relative.size) {
+        const shown = [...relative].slice(0, 3).join(', ') + (relative.size > 3 ? ` 외 ${relative.size - 3}개` : '')
+        problems.push(
+          `적어 둔 파일이 조각을 상대 주소로 부른다: ${shown}. 방문자의 브라우저는 이것을 버킷 맨 위에서 찾으므로 카나리 방문자에게만 깨진다. ` +
+            'ESM으로 조각을 나누는 빌드(Vite, Rollup의 코드 나누기)가 이렇게 만든다. 파일 하나로 묶어 빌드하거나(Rollup·Vite는 output.inlineDynamicImports), ' +
+            `조각을 전체 주소로 부르게 한다(webpack은 output.publicPath, esbuild는 publicPath에 KKANARI_BASE${fullBase ? `=${fullBase}` : ''})`,
+        )
+      } else if (!pointed) {
+        const shown = extra.slice(0, 5).join(', ') + (extra.length > 5 ? ` 외 ${extra.length - 5}개` : '')
+        const how = fullBase
+          ? `SDK가 조각을 나눠 불러온다면, 빌드할 때 넘겨주는 KKANARI_BASE(${fullBase})를 파일 주소의 앞부분으로 쓴다: webpack은 output.publicPath, esbuild는 publicPath, 그 밖에는 조각 주소를 만드는 곳에 process.env.KKANARI_BASE를 넣는다. 지금 빌드 결과의 ${splitFiles.join(', ')}에는 이 주소가 없다`
+          : '조각을 나눠 불러오는 SDK라면 설정의 provider.siteUrl에 SDK를 내보내는 주소(https://…)를 적는다. 그래야 조각의 전체 주소를 빌드에 넘길 수 있다'
+        problems.push(
+          `routing.files에 적지 않은 JS·CSS가 빌드 결과에 있다: ${shown}. 이대로면 카나리 방문자에게만 깨진다(이 파일들은 버킷 맨 위에 없다). ${how}. ` +
+            '아니면 파일 하나로 묶어 빌드하거나, 함께 나눌 파일이면 routing.files에 적거나, 쓰지 않는 파일이면 build.exclude에 적는다',
+        )
+      }
     }
   } else if (!files.some((f) => f.path === 'index.html')) {
     problems.push(`${dir}${sep}index.html이 없다. build.outDir가 맞는지 확인한다`)

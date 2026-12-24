@@ -63,7 +63,7 @@ Other properties:
 
 | | |
 |---|---|
-| Supported on this branch | Single-page apps built by Vite (React, Vue, Svelte, plain TS) served from S3 through CloudFront |
+| Supported on this branch | Single-page apps (React, Vue, Svelte, plain TS) served from S3 through CloudFront, and fixed-URL files that other sites load (SDKs). Build tools: see "Build tools" below |
 | Infrastructure | Your own S3 + CloudFront. The Terraform module in `infra/terraform` adds the KeyValueStore, two functions and IAM policies |
 | Not supported | Server-rendered apps, Amplify Hosting, Vercel, HTML rendered by a backend, service workers that cache HTML, Lambda@Edge on viewer events, an existing CloudFront Function on viewer-request (it has to be merged by hand) |
 | Bucket layout | `index.html` must be at the top of the bucket. A layout with `shop/index.html` inside a folder, or a CloudFront Origin Path, is not supported yet. `kkanari doctor` reports it |
@@ -80,6 +80,19 @@ kkanari splits **the HTML of your own site**: a chosen visitor gets the new `ind
 | Files on someone else's server | Cannot work. They do not pass your CloudFront |
 | Server-rendered Next.js (SSR, ISR) | Not supported. The HTML comes from a server, so the server would need two versions too |
 | A different ratio per micro-frontend on one screen | Not supported. The unit is one app |
+
+### Build tools
+
+kkanari judges the **build output**, not the tool that made it. One rule: use the `KKANARI_BASE` passed at build time as the prefix of file URLs. The table is what the automated tests confirm by building the same source in [examples/bundlers](examples/bundlers) with four tools (`packages/cli/test/bundlers.test.ts`).
+
+| Tool | Pages (`spa`) | Single-file SDK (`files`) | SDK with code-split chunks (`files`) |
+|---|---|---|---|
+| Vite | Works, with the `@kkanari/vite` plugin | Works | Refused. Chunks are imported by relative path and would break for canary visitors only. Bundle into one file |
+| webpack | Works. Set `output.publicPath` to `KKANARI_BASE` | Works | Works. Set `output.publicPath` to `KKANARI_BASE` (also checked on real AWS in Chrome) |
+| Rollup | Works. Prefix the entry URL in your HTML with `KKANARI_BASE` | Works | Refused, same as Vite |
+| esbuild | Works, same as Rollup | Works | Works. Set `publicPath` to `KKANARI_BASE` |
+
+The in-app panel and release ID injection come only with `@kkanari/vite` and `@kkanari/next`. A build that cannot work is refused before upload, with the reason. The check looks for text in the output and cannot catch everything, so try the preview link first.
 
 ## Status
 

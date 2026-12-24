@@ -117,10 +117,59 @@ describe('고정 주소 파일의 카나리 (가짜 사이트는 실제 엣지 �
     const { cwd } = sdkDist({ 'v1/payment.js': 'import("./chunk-new.js")', 'v1/chunk-new.js': 'x', 'v1/payment.css': 'a{}' })
     const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
     expect(r.code).toBe(2)
-    expect(r.err).toContain('routing.files에 적지 않은 JS·CSS가 빌드 결과에 있다: v1/chunk-new.js, v1/payment.css')
-    expect(r.err).toContain('build.exclude')
+    // ESM으로 나눈 빌드가 이렇게 만든다. 무엇이 무엇을 부르는지 적는다
+    expect(r.err).toContain('적어 둔 파일이 조각을 상대 주소로 부른다: v1/payment.js → ./chunk-new.js')
+    expect(r.err).toContain('inlineDynamicImports')
+    // 부르는 곳을 찾지 못한 파일은 전처럼 알린다
+    const other = sdkDist({ 'v1/payment.js': 'x', 'v1/payment.css': 'a{}' })
+    const r2 = await cli(ctx, `canary --id ${A} --skip-build`, { cwd: other.cwd })
+    expect(r2.code).toBe(2)
+    expect(r2.err).toContain('routing.files에 적지 않은 JS·CSS가 빌드 결과에 있다: v1/payment.css')
+    expect(r2.err).toContain('build.exclude')
     expect(ctx.storage.releases.size).toBe(0)
     expect(ctx.store.channel!.canary).toBe(null)
+  })
+  it('FM-12d 조각을 나눠 불러오는 SDK: 적어 둔 파일이 조각을 카나리 폴더의 전체 주소로 부르면 통과한다 (어떤 도구로 만들었는지는 보지 않는다)', async () => {
+    const ctx = makeCtx({ config: FILES })
+    ctx.site.rootFiles.set(SDK, { body: 'old' })
+    const base = `https://shop.example.com/_kk/${A}/`
+    const { cwd } = sdkDist({ 'v1/payment.js': `const p=${JSON.stringify(base)};import(p+"v1/chunk-new.js")`, 'v1/chunk-new.js': 'export const x=1' })
+    const r = await cli(ctx, `canary --id ${A} --weight 100 --skip-build`, { cwd })
+    expect(r.code).toBe(0)
+    // 조각은 주소 그대로 나간다. 기존 파일을 받는 방문자는 조각을 부르지 않는다
+    const chunk = await ctx.site.fetch(`${base}v1/chunk-new.js`)
+    expect(chunk.status).toBe(200)
+    expect(chunk.body.toString()).toBe('export const x=1')
+    // 롤백한 뒤에도 열어 둔 화면은 자기 버전의 조각을 받는다
+    expect((await cli(ctx, 'rollback')).code).toBe(0)
+    expect((await ctx.site.fetch(`${base}v1/chunk-new.js`)).status).toBe(200)
+  })
+  it('FM-12e 조각을 도메인 없는 주소나 다른 릴리스의 주소로 부르면 막고, KKANARI_BASE를 쓰라고 알려 준다', async () => {
+    const ctx = makeCtx({ config: FILES })
+    ctx.site.rootFiles.set(SDK, { body: 'old' })
+    for (const body of [`import("/v1/chunk-new.js")`, `import("/_kk/${A}/v1/chunk-new.js")`, `import("https://shop.example.com/_kk/${B}/v1/chunk-new.js")`]) {
+      const { cwd } = sdkDist({ 'v1/payment.js': body, 'v1/chunk-new.js': 'x' })
+      const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
+      expect(r.code).toBe(2)
+      expect(r.err).toContain(`KKANARI_BASE(https://shop.example.com/_kk/${A}/)`)
+      expect(r.err).toContain('output.publicPath')
+    }
+    expect(ctx.storage.releases.size).toBe(0)
+  })
+  it('FM-12f siteUrl이 없으면 전체 주소를 만들 수 없다. 조각이 있으면 막고 siteUrl을 적으라고 한다', async () => {
+    const ctx = makeCtx({ config: { ...FILES, provider: { ...baseConfig.provider, siteUrl: undefined } } })
+    const { cwd } = sdkDist({ 'v1/payment.js': 'import("/v1/c.js")', 'v1/c.js': 'x' })
+    const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
+    expect(r.code).toBe(2)
+    expect(r.err).toContain('provider.siteUrl')
+  })
+  it('FM-12g 빌드에는 전체 주소를 넘긴다 (spa는 전처럼 도메인 없는 주소)', async () => {
+    const ctx = makeCtx({ config: { ...FILES, build: { command: 'node -e "require(\'fs\').mkdirSync(\'dist/v1\',{recursive:true});require(\'fs\').writeFileSync(\'dist/v1/payment.js\',process.env.KKANARI_BASE)"', outDir: 'dist' } } })
+    ctx.site.rootFiles.set(SDK, { body: 'old' })
+    const cwd = mkdtempSync(join(tmpdir(), 'kkanari-sdk-'))
+    const r = await cli(ctx, `canary --id ${A} --weight 100`, { cwd })
+    expect(r.code).toBe(0)
+    expect(ctx.storage.bodies.get(`${A}/v1/payment.js`)?.toString()).toBe(`https://shop.example.com/_kk/${A}/`)
   })
   it('FM-12c 쓰지 않는 파일을 build.exclude에 적으면 통과한다', async () => {
     const ctx = makeCtx({ config: { ...FILES, build: { ...baseConfig.build, exclude: ['v1/unused.js'] } } })
