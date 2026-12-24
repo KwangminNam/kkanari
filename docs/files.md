@@ -102,6 +102,22 @@ Terraform 모듈에 `files`를 주면, 모듈이 만드는 배포·제어 정책
 | 파일 두 개(`/v1/payment.js`, `/v1/payment.css`)를 30%로 | User-Agent를 바꾼 80명 모두 JS와 CSS가 같은 버전. 새 버전은 25명 |
 | 스케줄러(Lambda)와 CloudWatch 지표 | 카나리의 오류율을 75%로 넣자 약 2분 뒤 자동 롤백. 이력에 "카나리 오류율 75.00% (40개 중 30개)가 상한 20.00%를 넘었다" |
 
+### 모듈이 만든 역할로 (2026-12-24)
+
+관리자 권한이 아니라 Terraform 모듈의 배포·제어 정책만 가진 역할로 했다. 나누는 파일은 `/v1/payment.js`, `/v1/payment.css` 둘이다.
+
+| 역할 | 한 것 | 결과 |
+|---|---|---|
+| 배포 | `canary --id rl1 --weight 100 --wait` (빌드, 업로드, 기존 파일 읽기, KVS, 이력) | 됨. 두 파일 모두 새 버전이 나감 |
+| 제어 | `set 50 rl1` | 됨 |
+| 제어 | `finish rl1` (기존 파일이 그대로) | 거절. 기존 파일을 읽어 판단했다 |
+| 제어 | `rollback rl1 --wait` | 됨 |
+| 제어 | `doctor` | "버킷에 /v1/payment.js, /v1/payment.css이 있다" |
+| - | 롤백 뒤 `?__canary=rl1`, `?__canary=typo999` | 404, `Cache-Control: no-store` |
+| - | `?__canary=stable` | 200, 기존 파일 |
+
+모듈의 `ReadRootIndex` 문장이 `index.html` 대신 이 두 파일을 가리키는 것을 정책 출력으로 확인했다.
+
 ### CORS가 필요한 불러오기 (`type="module"`, `fetch`, `crossorigin`)
 
 시험 환경에서는 Chrome이 막았다. **kkanari 때문이 아니다.** 함수를 뗀 상태에서도 같았다.
