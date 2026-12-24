@@ -21,36 +21,45 @@ export async function rollback(ctx: Ctx, opts: { reason?: string; id?: string; f
   // 그 릴리스의 첫 화면을 사내 배포의 것으로 덮어쓰면 옛 값을 가진 엣지도 사내 배포의 화면을 준다.
   // 보조 수단이다. 안 돼도 롤백은 성공이고, 퍼지는 대로 꺼진다. KVS 쓰기가 성공한 뒤에만 한다
   let restore: { release: string; how: 'restored' | 'cached-forever' | Error } | null = null
-  // 고정 주소 파일을 나누는 방식(files 브랜치)에서는 하지 않는다. 파일이 여러 개면 한 번에 바꿀 수 없어 섞인다
-  const fast = (ctx.config.routing as { mode?: string }).mode !== 'files'
+  // 선택 기능이다. 설정에서 켜고(rollback.fast), 제어 역할에 권한을 준(Terraform의 fast_rollback) 설치만 한다
+  const fast = ctx.config.rollback.fast
+  let rolledBack: string | null = null
   const r = await runAction(
     ctx,
     { type: 'rollback', reason: opts.reason ?? '수동 롤백', ...(opts.force ? { force: true } : {}) },
     {
       ...expecting(opts),
-      ...(fast
-        ? {
+      ...(ctx.dryRun
+        ? {}
+        : {
             afterRollback: async (release: string) => {
+              rolledBack = release
+              if (!fast) return
               try {
                 restore = { release, how: await ctx.storage.restoreEntry(release) }
               } catch (e) {
                 restore = { release, how: e instanceof Error ? e : new Error(String(e)) }
               }
             },
-          }
-        : {}),
+          }),
     },
   )
   const done = restore as { release: string; how: 'restored' | 'cached-forever' | Error } | null
+  // 어느 쪽으로 됐는지 매번 말한다. 꺼져 있으면 꺼져 있다고, 켰는데 못 했으면 왜 못 했는지
+  if (r.ok && rolledBack !== null && !fast) {
+    return { ...r, notes: [...r.notes, '빠른 롤백은 꺼져 있다. 엣지에 퍼지는 대로(1분쯤) 꺼진다. 켜는 법은 docs/fast-rollback.md'] }
+  }
   if (!r.ok || !done) return r
   const { release, how } = done
   if (how === 'restored') {
     return { ...r, data: { ...r.data, status: { ...r.data.status, restored: release, spreading: null } }, notes: [...r.notes, `릴리스 ${release}는 첫 화면이 바뀌어 다시 쓸 수 없다. 다시 내보내려면 새로 올린다`] }
   }
   if (how === 'cached-forever') {
-    return { ...r, notes: [...r.notes, `릴리스 ${release}는 예전 방식으로 올라가 있어(CDN이 첫 화면을 오래 캐시한다) 첫 화면을 덮어쓰지 않았다. 엣지에 퍼지는 대로 꺼진다`] }
+    return { ...r, notes: [...r.notes, `릴리스 ${release}는 빠른 롤백을 켜기 전에 올린 것이라(CDN이 첫 화면을 오래 캐시한다) 첫 화면을 덮어쓰지 않았다. 엣지에 퍼지는 대로(1분쯤) 꺼진다`] }
   }
-  return { ...r, notes: [...r.notes, `카나리의 첫 화면을 사내 배포의 것으로 덮어쓰지 못했다 (${how.name || 'Error'}: ${how.message}). 롤백은 됐고, 엣지에 퍼지는 대로 꺼진다`] }
+  const denied = how.name === 'AccessDenied' || /access ?denied/i.test(how.message)
+  const why = denied ? '복사가 거절됐다: 권한이 없다. Terraform 모듈에 fast_rollback = true를 주고 제어 역할의 정책을 다시 붙인다' : `${how.name || 'Error'}: ${how.message}`
+  return { ...r, notes: [...r.notes, `카나리의 첫 화면을 사내 배포의 것으로 덮어쓰지 못했다 (${why}). 롤백은 됐고, 엣지에 퍼지는 대로(1분쯤) 꺼진다`] }
 }
 
 /** 본 것: 카나리 ID, 그리고 화면처럼 비율과 시작 표시까지 본 경우 그것도 */

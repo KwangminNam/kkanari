@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { tick } from '../src/commands/tick.js'
-import { A, B, HOUR, MIN, cli, makeCtx, makeDist, type TestCtx, justChanged, fastRolledBack } from './helpers.js'
+import { A, B, HOUR, MIN, cli, makeCtx, makeDist, type TestCtx, justChanged } from './helpers.js'
 
 const SITE = 'https://shop.example.com'
 const SEGMENTS = {
@@ -131,7 +131,7 @@ describe('segment: 대상을 켜고 끈다', () => {
     await start(ctx, A)
     await cli(ctx, 'segment on qa')
     const r = await cli(ctx, 'rollback')
-    expect(r.last).toBe(fastRolledBack('방문자: 모두 사내 배포를 본다 (앱 shop)', A))
+    expect(r.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
     expect(await sees(ctx, QA)).toBe('root')
   })
   it('S-10 사용법이 틀리면 2로 끝난다', async () => {
@@ -187,7 +187,7 @@ describe('fix: 대상을 릴리스에 고정한다', () => {
     await cli(ctx, `fix qa ${B}`)
     await start(ctx, A, '--weight 10')
     const r = await cli(ctx, 'rollback')
-    expect(r.last).toBe(fastRolledBack(`방문자: 모두 사내 배포를 본다. 예외: 고정된 대상 qa → ${B} (앱 shop)`, A))
+    expect(r.last).toBe(justChanged(`방문자: 모두 사내 배포를 본다. 예외: 고정된 대상 qa → ${B} (앱 shop)`))
     expect(await sees(ctx, QA)).toBe(B)
   })
   it('F-05 같은 릴리스의 카나리를 롤백하면 고정도 풀린다 (문제의 릴리스를 계속 보지 않게)', async () => {
@@ -196,7 +196,7 @@ describe('fix: 대상을 릴리스에 고정한다', () => {
     expect((await cli(ctx, `fix qa ${A}`)).code).toBe(0)
     const r = await cli(ctx, 'rollback')
     expect(r.out).toContain('대상 고정을 풀었다: qa')
-    expect(r.last).toBe(fastRolledBack('방문자: 모두 사내 배포를 본다 (앱 shop)', A))
+    expect(r.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
     expect(await sees(ctx, QA)).toBe('root')
   })
   it('F-06 유효 시간이 지나도 고정은 남는다', async () => {

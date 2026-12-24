@@ -121,6 +121,7 @@ export function makeCtx(opts: { config?: Partial<CanaryConfig>; channel?: Channe
   const logs: string[] = []
   const store = new MemoryChannelStore(opts.key ?? config.provider.key, channel, run)
   const storage = new MemoryReleaseStorage()
+  storage.fast = config.rollback.fast
   const clock = new FakeClock(T0)
   // 함수는 설정의 키를 본다. 테스트가 KVS에 다른 키로 값을 넣었으면 엣지도 읽지 못한다
   const site = new FakeSite(config, store, storage, clock)

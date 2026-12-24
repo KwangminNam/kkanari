@@ -22,11 +22,16 @@ const CONCURRENCY = 16
 /** 릴리스 폴더는 불변이다. 경로에 버전이 있으니 영원히 캐시해도 된다 */
 const IMMUTABLE = 'public, max-age=31536000, immutable'
 /**
- * HTML은 CDN에도 오래 두지 않는다. 롤백할 때 이 파일을 사내 배포의 것으로 덮어쓰는데(restoreEntry),
+ * HTML은 보이는 주소(/products)로 브라우저에 캐시된다. 브라우저에는 캐시하지 말라고 하고 CDN만 오래 둔다.
+ * (viewer-response 함수도 같은 일을 하지만, 함수가 떨어져 있을 때를 대비해 객체에도 적어 둔다)
+ */
+const HTML = 'public, max-age=0, s-maxage=31536000'
+/**
+ * 빠른 롤백을 켠 설치의 HTML. CDN에도 오래 두지 않는다. 롤백할 때 이 파일을 사내 배포의 것으로 덮어쓰는데(restoreEntry),
  * CDN이 옛 파일을 들고 있으면 덮어써도 소용이 없다. 엣지는 요청마다 S3에 바뀌었는지만 묻는다(304).
  * 캐시 정책의 최소 캐시 시간이 0보다 크면 그 시간만큼은 캐시된다 (실측: CachingOptimized의 1초)
  */
-const HTML = 'no-cache'
+const HTML_FAST = 'no-cache'
 /** 예전 방식으로 올린 릴리스의 HTML 헤더. 이것이 남아 있으면 덮어써도 CDN이 옛 파일을 준다 */
 const OLD_HTML = /s-maxage=\d{4,}/
 /** stable 미러는 promote 때마다 덮어쓰는 폴더다. 짧게만 둔다 */
@@ -65,8 +70,8 @@ export function contentTypeOf(path: string): string {
   return TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream'
 }
 
-export function cacheControlOf(path: string): string {
-  return /\.html?$/i.test(path) ? HTML : IMMUTABLE
+export function cacheControlOf(path: string, fastRollback = false): string {
+  return /\.html?$/i.test(path) ? (fastRollback ? HTML_FAST : HTML) : IMMUTABLE
 }
 
 function status(e: unknown): number | undefined {
@@ -108,6 +113,8 @@ export class S3ReleaseStorage implements ReleaseStorage {
     client?: S3Client,
     /** 사내 배포가 바꾸는 파일. 'spa'는 index.html, 'files'는 나누는 주소들 */
     private readonly rootKeys: string[] = ['index.html'],
+    /** 빠른 롤백을 켠 설치. 첫 화면을 CDN에 오래 두지 않게 올린다 */
+    private readonly fastRollback = false,
   ) {
     // 응답이 없을 때 오래 붙잡지 않는다. 롤백은 S3 없이도 끝나야 한다
     this.client = client ?? new S3Client({ region, maxAttempts: 2, requestHandler: limits(10_000, 5_000) })
@@ -198,7 +205,7 @@ export class S3ReleaseStorage implements ReleaseStorage {
               Body: createReadStream(file.abs),
               ContentLength: file.size,
               ContentType: contentTypeOf(file.path),
-              CacheControl: cacheControlOf(file.path),
+              CacheControl: cacheControlOf(file.path, this.fastRollback),
               IfNoneMatch: '*',
             }),
           )

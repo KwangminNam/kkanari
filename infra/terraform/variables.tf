@@ -69,6 +69,18 @@ variable "files" {
   }
 }
 
+variable "fast_rollback" {
+  description = <<-EOT
+    빠른 롤백을 켠다 (kkanari.config.ts의 rollback.fast = true와 함께). 기본은 꺼짐이다.
+    켜면 제어 정책(control_policy_json)에 권한 하나가 더해진다: 카나리 폴더의 index.html을 버킷 루트의 index.html로 덮어쓰기.
+    할 수 있는 것: `<prefix>/<릴리스>/index.html`을 지금 운영 중인 index.html의 내용으로 바꾸기.
+    할 수 없는 것: 운영 중인 파일(버킷 루트) 바꾸기, 다른 내용 올리기, 메타데이터(Content-Type 등) 바꾸기, 지우기.
+    꺼 두면 롤백은 KVS가 엣지에 퍼지는 대로(약 45초) 된다. 화면을 나누는 설치(files가 비어 있을 때)에만 쓴다.
+  EOT
+  type        = bool
+  default     = false
+}
+
 variable "always_stable" {
   description = "항상 버킷 루트에서 주는 주소 glob."
   type        = list(string)

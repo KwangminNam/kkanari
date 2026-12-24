@@ -56,19 +56,24 @@ describe('Terraform 모듈이 CLI·엣지와 맞는다 (손으로 맞추는 값�
     expect(main).toContain('cloudfront-keyvaluestore:UpdateKeys')
     const iam = main.slice(main.indexOf('data "aws_iam_policy_document" "deploy"'), main.indexOf('# kkanari prune'))
     expect(iam).not.toContain('s3:DeleteObject')
-    // 쓰기를 허용하는 문장은 도구 폴더 안만 가리키고, "새 객체만"(if-none-match)이거나 "루트의 index.html을 복사할 때만"이다
-    const allows = iam.split(/\n  statement \{/).filter((b) => b.includes('"s3:PutObject"') && !b.includes('effect    = "Deny"'))
-    expect(allows.length).toBeGreaterThan(1)
-    for (const b of allows) {
-      expect(/resources\s*=\s*\[([^\]]*)\]/.exec(b)![1]).toContain('${var.prefix}/')
-      expect(b.includes('variable = "s3:if-none-match"') || b.includes('variable = "s3:x-amz-copy-source"')).toBe(true)
-    }
-    // 복사로 쓰는 것은 제어 역할의 첫 화면 하나뿐이고, 메타데이터를 바꾸는 복사와 더 깊은 자리는 Deny로 막는다
-    const copies = allows.filter((b) => b.includes('s3:x-amz-copy-source'))
-    expect(copies.length).toBe(1)
-    expect(copies[0]).toContain('${var.prefix}/*/index.html')
-    expect(copies[0]).toContain('"${var.bucket_name}/index.html"')
+    // 쓰기를 허용하는 문장은 모두 도구 폴더 안만 가리킨다 (Deny 문장은 버킷 전체를 가리켜도 된다)
+    const writes = iam.split(/\n  (?:dynamic "statement"|statement) \{/).filter((b) => b.includes('"s3:PutObject"') && !b.includes('= "Deny"'))
+    expect(writes.length).toBeGreaterThan(2)
+    for (const b of writes) expect(/resources\s*=\s*\[([^\]]*)\]/.exec(b)![1]).toContain('${var.prefix}/')
+    // 빠른 롤백(선택)의 문장은 fast_rollback을 켰을 때만 들어간다. 그 밖의 쓰기는 모두 "새 객체만"이다
+    const always = iam.split(/\n  dynamic "statement" \{/)[0] + iam.slice(iam.lastIndexOf('\n  statement {'))
+    expect(always.match(/"s3:PutObject"/g)!.length).toBe(always.match(/variable = "s3:if-none-match"/g)!.length)
+    const optional = iam.split(/\n  dynamic "statement" \{/).slice(1)
+    expect(optional.length).toBe(4)
+    for (const b of optional) expect(b).toContain('for_each = var.fast_rollback ? [1] : []')
+    // 허용은 하나: 루트의 index.html을 릴리스의 index.html로 복사할 때만
+    const allow = optional.filter((b) => !b.includes('effect    = "Deny"'))
+    expect(allow.length).toBe(1)
+    expect(allow[0]).toContain('${var.prefix}/*/index.html')
+    expect(allow[0]).toContain('"${var.bucket_name}/index.html"')
+    // 메타데이터를 바꾸는 복사와 더 깊은 자리는 막는다. 이력을 쓰는 폴더는 복사일 때만 막는다
     expect(iam).toContain('variable = "s3:x-amz-metadata-directive"')
-    expect(iam).toContain('${var.prefix}/*/*/index.html')
+    const deep = optional.find((b) => b.includes('${var.prefix}/*/*/index.html'))!
+    expect(deep).toContain('variable = "s3:x-amz-copy-source"')
   })
 })

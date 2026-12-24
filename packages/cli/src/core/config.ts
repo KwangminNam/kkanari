@@ -33,6 +33,13 @@ export interface CanaryConfig {
   guard?: GuardConfig
   notify?: NotifyConfig
   retention?: RetentionConfig
+  /**
+   * 롤백을 어떻게 할지.
+   * fast: true면 롤백할 때 그 릴리스의 첫 화면(index.html)을 사내 배포의 것으로 덮어쓴다. 새로 여는 화면이 몇 초 안에 사내 배포가 된다.
+   * 꺼 두면(기본값) KVS가 엣지에 퍼지는 대로, 약 45초에 걸쳐 꺼진다. 어느 쪽이든 롤백은 된다.
+   * 켜려면 제어 역할에 권한이 하나 더 필요하다(Terraform 모듈의 fast_rollback = true). 켠 뒤에 올린 릴리스부터 듣는다
+   */
+  rollback?: { fast?: boolean }
 }
 
 export interface AwsProvider {
@@ -252,6 +259,7 @@ export interface ResolvedConfig {
   guard: ResolvedGuard | null
   notify: NotifyConfig
   retention: { keep: number; minAgeDays: number }
+  rollback: { fast: boolean }
 }
 
 export interface ResolvedStep {
@@ -351,7 +359,7 @@ export function validateConfig(raw: unknown, opts: { skipEdgeSize?: boolean } = 
   }
 
   if (!isObj(raw)) return { ok: false, errors: [{ path: '', message: '설정은 객체여야 한다' }] }
-  known(raw, '', ['app', 'provider', 'build', 'routing', 'sticky', 'segments', 'rollout', 'guard', 'notify', 'retention'])
+  known(raw, '', ['app', 'provider', 'build', 'routing', 'sticky', 'segments', 'rollout', 'guard', 'notify', 'retention', 'rollback'])
 
   const app = str(raw.app, 'app')
 
@@ -772,6 +780,18 @@ export function validateConfig(raw: unknown, opts: { skipEdgeSize?: boolean } = 
     }
   }
 
+  // rollback
+  const rollback = { fast: false }
+  if (raw.rollback !== undefined) {
+    if (!isObj(raw.rollback)) err('rollback', '객체여야 한다')
+    else {
+      known(raw.rollback, 'rollback', ['fast'])
+      if (raw.rollback.fast !== undefined && typeof raw.rollback.fast !== 'boolean') err('rollback.fast', 'true나 false여야 한다')
+      else if (raw.rollback.fast === true && routing.mode === 'files') err('rollback.fast', "mode가 'files'면 아직 쓸 수 없다. 파일이 여러 개면 한 번에 바꿀 수 없다")
+      else rollback.fast = raw.rollback.fast === true
+    }
+  }
+
   // retention
   const retention = { keep: 10, minAgeDays: 7 }
   if (raw.retention !== undefined) {
@@ -788,7 +808,7 @@ export function validateConfig(raw: unknown, opts: { skipEdgeSize?: boolean } = 
   }
 
   if (errors.length) return { ok: false, errors }
-  const config: ResolvedConfig = { app, provider, build, routing, sticky, segments, rollout, guard, notify, retention }
+  const config: ResolvedConfig = { app, provider, build, routing, sticky, segments, rollout, guard, notify, retention, rollback }
   if (opts.skipEdgeSize) return { ok: true, config }
   // 옵션은 함수 코드에 그대로 박힌다. 개수 제한만으로는 10KB를 넘을 수 있어 실제로 만들어 본다
   try {

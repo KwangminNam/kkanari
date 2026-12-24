@@ -7,8 +7,10 @@ import { A, MIN, cli, fastRolledBack, justChanged, makeCtx, makeDist, type TestC
  * 빠른 롤백: KVS를 끈 뒤 그 릴리스의 첫 화면을 사내 배포의 것으로 덮어쓴다.
  * KVS가 엣지에 퍼지는 약 45초 동안에도, 옛 값을 가진 엣지가 사내 배포의 화면을 주게 한다 (docs/fast-rollback.md)
  */
-async function serving(weight = 100, config: Parameters<typeof makeCtx>[0] = {}): Promise<TestCtx> {
-  const ctx = makeCtx(config)
+/** 빠른 롤백을 켠 설치에서 카나리를 내보낸다 */
+const FAST = { rollback: { fast: true } }
+async function serving(weight = 100, opts: { config?: Record<string, unknown> } = {}, fast = true): Promise<TestCtx> {
+  const ctx = makeCtx({ config: { ...(fast ? FAST : {}), ...(opts.config ?? {}) } as never })
   const { cwd } = makeDist(A)
   expect((await cli(ctx, `canary --id ${A} --weight ${weight} --skip-build`, { cwd })).code).toBe(0)
   return ctx
@@ -26,7 +28,7 @@ async function staleEdge(ctx: TestCtx, before: NonNullable<TestCtx['store']['cha
   return got
 }
 
-describe('빠른 롤백: 롤백이 카나리의 첫 화면을 사내 배포의 것으로 덮어쓴다', () => {
+describe('빠른 롤백 (선택 기능, rollback.fast): 롤백이 카나리의 첫 화면을 사내 배포의 것으로 덮어쓴다', () => {
   it('FR-01 롤백 뒤에는 옛 값을 가진 엣지도 사내 배포의 화면을 준다', async () => {
     const ctx = await serving()
     const before = ctx.store.channel!
@@ -59,17 +61,18 @@ describe('빠른 롤백: 롤백이 카나리의 첫 화면을 사내 배포의 �
     ctx.storage.failRestore = Object.assign(new Error('Access Denied'), { name: 'AccessDenied' })
     const r = await cli(ctx, `rollback ${A}`)
     expect(r.code).toBe(0)
-    expect(r.out).toContain('첫 화면을 사내 배포의 것으로 덮어쓰지 못했다 (AccessDenied: Access Denied). 롤백은 됐고')
+    expect(r.out).toContain('첫 화면을 사내 배포의 것으로 덮어쓰지 못했다 (복사가 거절됐다: 권한이 없다. Terraform 모듈에 fast_rollback = true')
+    expect(r.out).toContain('롤백은 됐고')
     expect(r.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
     expect(ctx.store.channel!.canary).toBe(null)
   })
 
-  it('FR-04 예전 방식으로 올린 릴리스(CDN이 첫 화면을 오래 캐시한다)는 덮어쓰지 않는다. 소용이 없고 릴리스만 못 쓰게 된다', async () => {
+  it('FR-04 켜기 전에 올린 릴리스(CDN이 첫 화면을 오래 캐시한다)는 덮어쓰지 않는다. 소용이 없고 릴리스만 못 쓰게 된다', async () => {
     const ctx = await serving()
     ctx.storage.cachedForever.add(A)
     const r = await cli(ctx, `rollback ${A}`)
     expect(r.code).toBe(0)
-    expect(r.out).toContain('예전 방식으로 올라가 있어')
+    expect(r.out).toContain('빠른 롤백을 켜기 전에 올린 것이라')
     expect(r.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
     expect(ctx.storage.restored.size).toBe(0)
   })
@@ -80,7 +83,7 @@ describe('빠른 롤백: 롤백이 카나리의 첫 화면을 사내 배포의 �
     await cli(ctx, `rollback ${A} --dry-run`)
     expect(ctx.storage.restored.size).toBe(0)
 
-    const expired = await serving(5, { config: { rollout: { lease: '5m' as never } } })
+    const expired = await serving(5, { config: { rollout: { lease: '5m' } } })
     expired.clock.advance(6 * MIN)
     expect((await cli(expired, `rollback ${A}`)).code).toBe(0)
     expect(expired.storage.restored.size).toBe(0)
@@ -119,8 +122,47 @@ describe('빠른 롤백: 롤백이 카나리의 첫 화면을 사내 배포의 �
     expect(r.out + r.err).toContain(`kkanari rollback ${A}`)
   })
 
-  it('FR-10 첫 화면은 CDN에 오래 두지 않게 올린다. 나머지 파일은 1년 그대로다', () => {
-    expect(cacheControlOf('index.html')).toBe('no-cache')
-    expect(cacheControlOf('assets/main-abc123.js')).toBe('public, max-age=31536000, immutable')
+  it('FR-10 켠 설치는 첫 화면을 CDN에 오래 두지 않게 올린다. 나머지 파일은 1년 그대로다. 끈 설치는 지금과 같다', () => {
+    expect(cacheControlOf('index.html', true)).toBe('no-cache')
+    expect(cacheControlOf('assets/main-abc123.js', true)).toBe('public, max-age=31536000, immutable')
+    expect(cacheControlOf('index.html')).toBe('public, max-age=0, s-maxage=31536000')
+  })
+
+  it('FR-11 기본은 꺼짐이다: 롤백은 지금처럼 되고, 첫 화면을 건드리지 않으며, 꺼져 있다고 말한다', async () => {
+    const ctx = await serving(100, {}, false)
+    const r = await cli(ctx, `rollback ${A}`)
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('빠른 롤백은 꺼져 있다')
+    expect(r.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
+    expect(ctx.storage.restored.size).toBe(0)
+    // 릴리스가 그대로라 다시 내보낼 수 있다
+    expect((await cli(ctx, `canary --release ${A} --weight 1`)).code).toBe(0)
+  })
+
+  it('FR-12 켠 설치에서 롤백한 릴리스는 다시 내보낼 수 없다. 첫 화면이 사내 배포의 것으로 바뀌었다', async () => {
+    const ctx = await serving()
+    expect((await cli(ctx, `rollback ${A}`)).code).toBe(0)
+    for (const cmd of [`canary --release ${A} --weight 1`, `canary --preview --release ${A}`, `preview add ${A}`]) {
+      const again = await cli(ctx, cmd, { cwd: '/nonexistent' })
+      expect(again.code, cmd).toBe(3)
+      expect(again.err, cmd).toContain('첫 화면(index.html)이 올릴 때와 다르다')
+      expect(again.err, cmd).toContain('새로 올린다')
+    }
+    expect(ctx.store.channel).toMatchObject({ canary: null, previews: [] })
+  })
+
+  it("FR-13 설정: 기본값은 꺼짐이고, 고정 주소 파일을 나누는 방식(files)에서는 켤 수 없다", () => {
+    expect(makeCtx().config.rollback.fast).toBe(false)
+    expect(makeCtx({ config: FAST }).config.rollback.fast).toBe(true)
+    expect(() => makeCtx({ config: { ...FAST, routing: { mode: 'files', files: ['/v1/sdk.js'] } } })).toThrow(/rollback\.fast/)
+    expect(() => makeCtx({ config: { rollback: { fast: 'yes' } } as never })).toThrow(/rollback\.fast/)
+  })
+
+  it('FR-14 켠 설치의 doctor는 권한을 확인하지 못했다고 말한다 (써 보지 않고는 알 수 없다)', async () => {
+    const ctx = makeCtx({ config: FAST })
+    const r = await cli(ctx, 'doctor')
+    expect(r.out + r.err).toContain('빠른 롤백이 켜져 있다(rollback.fast)')
+    expect(r.out + r.err).toContain('fast_rollback = true')
+    expect((await cli(makeCtx(), 'doctor')).out).not.toContain('빠른 롤백')
   })
 })

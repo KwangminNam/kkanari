@@ -311,7 +311,7 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
       files: files.length,
       bytes,
       digest: createHash('sha256').update(files.map((f) => `${f.path}:${f.md5}\n`).join('')).digest('hex'),
-      ...(files.some((f) => f.path === 'index.html') ? { entry: (files.find((f) => f.path === 'index.html') as { md5: string }).md5 } : {}),
+      ...(config.rollback.fast && files.some((f) => f.path === 'index.html') ? { entry: (files.find((f) => f.path === 'index.html') as { md5: string }).md5 } : {}),
     }
     const commit = await git(args.cwd, 'rev-parse', 'HEAD')
     const branch = await git(args.cwd, 'rev-parse', '--abbrev-ref', 'HEAD')

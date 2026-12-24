@@ -161,9 +161,12 @@ export class MemoryReleaseStorage implements ReleaseStorage {
       opts?.onProgress?.(uploaded + skipped, files.length)
     }
     this.metas.set(releaseId, meta)
+    if (!this.fast) this.cachedForever.add(releaseId)
     return { uploaded, skipped }
   }
 
+  /** 빠른 롤백을 켠 설치인지. 꺼져 있으면 올린 릴리스의 첫 화면은 CDN에 오래 캐시된다 */
+  fast = false
   /** 첫 화면을 사내 배포의 것으로 덮어쓴 릴리스 */
   restored = new Set<string>()
   /** 켜면 덮어쓰기가 실패한다 (권한 없음, 조건부 쓰기를 강제한 버킷 등) */

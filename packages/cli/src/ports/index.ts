@@ -61,7 +61,7 @@ export interface ReleaseMeta {
   bytes: number
   /** 파일 목록과 내용의 지문. 같은 ID로 다시 올릴 때 내용이 같은지 본다 */
   digest?: string
-  /** 올릴 때의 첫 화면(index.html)의 MD5. 롤백이 첫 화면을 덮어쓴 릴리스를 가려내는 데 쓴다 */
+  /** 올릴 때의 첫 화면(index.html)의 MD5. 빠른 롤백을 켜고 올린 릴리스에만 있다. 롤백이 첫 화면을 덮어쓴 릴리스를 가려내는 데 쓴다 */
   entry?: string
 }
 

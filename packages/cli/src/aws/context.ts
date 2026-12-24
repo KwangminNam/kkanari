@@ -47,7 +47,7 @@ export async function createAwsContext(config: ResolvedConfig, opts: { log: Logg
     },
     config,
     store: new KvsChannelStore(config.provider.kvsArn, config.provider.key),
-    storage: new S3ReleaseStorage(config.provider.bucket, config.provider.prefix, config.provider.region, undefined, rootKeys(config)),
+    storage: new S3ReleaseStorage(config.provider.bucket, config.provider.prefix, config.provider.region, undefined, rootKeys(config), config.rollback.fast),
     clock: { now: () => new Date(), sleep: (ms) => new Promise((done) => setTimeout(done, ms)) },
     actor: await resolveActor(config.provider.region),
     log: opts.log,

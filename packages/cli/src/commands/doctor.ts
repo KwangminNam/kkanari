@@ -196,6 +196,8 @@ export interface InspectInput {
   distributionConfig: DistributionConfigLike
   /** 기본 동작이 캐시 정책을 쓸 때. 읽지 못했으면 undefined */
   cachePolicy?: CachePolicyLike | null | undefined
+  /** 설정에서 빠른 롤백을 켰다. 캐시 정책의 최소 캐시 시간을 함께 본다 */
+  fastRollback?: boolean
   /** 기본 동작에 붙은 함수의 코드. 읽지 못했으면 undefined */
   functions: Partial<Record<ViewerEvent, DeployedFunction | null>>
   /** 설정 파일에서 만든 옵션. secret은 비교하지 않는다 */
@@ -359,7 +361,7 @@ export function inspectDistribution(input: InspectInput): InspectOutput {
     }
     // 빠른 롤백은 카나리의 첫 화면을 사내 배포의 것으로 덮어쓴다. 최소 캐시 시간만큼은 엣지가 옛 화면을 계속 준다
     const minTtl = input.cachePolicy?.MinTTL
-    if (typeof minTtl === 'number' && minTtl > FAST_ROLLBACK_TTL_SEC) {
+    if (input.fastRollback && typeof minTtl === 'number' && minTtl > FAST_ROLLBACK_TTL_SEC) {
       findings.push({
         id: 'dist.min-ttl',
         level: 'info',
@@ -826,7 +828,7 @@ export async function doctor(ctx: Ctx, args: DoctorArgs): Promise<DoctorResult> 
         const arn = behavior.FunctionAssociations?.Items?.find((a) => a.EventType === event)?.FunctionARN
         if (arn) functions[event] = await ctx.infra.liveFunction(arn).catch(() => undefined)
       }
-      const inspected = inspectDistribution({ distributionConfig: dc, cachePolicy, functions, expected, kvsArn: config.provider.kvsArn, bucket: config.provider.bucket, preflight })
+      const inspected = inspectDistribution({ distributionConfig: dc, cachePolicy, fastRollback: config.rollback.fast, functions, expected, kvsArn: config.provider.kvsArn, bucket: config.provider.bucket, preflight })
       requestFunctionIsOurs = inspected.requestFunctionIsOurs
       findings.push(...inspected.findings)
     } catch (e) {
@@ -842,6 +844,16 @@ export async function doctor(ctx: Ctx, args: DoctorArgs): Promise<DoctorResult> 
   if (config.routing.mode === 'files') {
     findings.push({ id: 'note.files', level: 'info', message: `고정 주소 파일을 나눈다(${rootName(config)}). 남의 사이트에서 불러 갈 때는 쿠키가 오지 않아 IP·브라우저·언어로 방문자를 가른다. IP가 바뀌면 받는 버전도 바뀔 수 있다` })
   } else findings.push({ id: 'note.page-patterns', level: 'info', message: "점이 든 화면 주소(/user/john.doe)가 있으면 설정의 routing.pagePatterns에 적는다. 적지 않으면 파일로 보고 카나리를 주지 않는다" })
+
+  if (config.rollback.fast) {
+    // 권한은 써 보지 않고는 확실히 알 수 없다. 운영 버킷에 시험 삼아 쓰지 않는다
+    findings.push({
+      id: 'rollback.fast',
+      level: 'info',
+      message: '빠른 롤백이 켜져 있다(rollback.fast). 롤백하는 역할에 첫 화면을 복사하는 권한이 있는지는 확인하지 못했다. 써 보지 않고는 알 수 없다. 권한이 없으면 롤백은 되고, 퍼지는 대로(1분쯤) 꺼진다',
+      fix: 'Terraform 모듈에 fast_rollback = true를 주고, 출력 control_policy_json을 롤백하는 역할에 붙였는지 본다',
+    })
+  }
 
   // 요금. 계속 도는 비용은 KVS API뿐이다
   findings.push(costFinding(config))
