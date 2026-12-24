@@ -75,7 +75,7 @@ kkanari splits **the HTML of your own site**: a chosen visitor gets the new `ind
 | Case | Canary |
 |---|---|
 | Your SPA, including a new version of a package it bundles or a changed script URL in its `index.html` | Works |
-| A file at a fixed URL that other sites load (`<script src="https://js.example.com/v1/sdk.js">`), or a thin npm loader that fetches such a file | Not yet. A `files` mode is planned for this |
+| A file at a fixed URL that other sites load (`<script src="https://js.example.com/v1/sdk.js">`), or a thin npm loader that fetches such a file | `routing.mode: 'files'` (first version, on the `files` branch). See [docs/files.md](docs/files.md) |
 | An npm package that contains all of its code | Cannot work. The code ships inside the consumer's bundle and never passes your CloudFront. The site that uses the package canaries its own build |
 | Files on someone else's server | Cannot work. They do not pass your CloudFront |
 | Server-rendered Next.js (SSR, ISR) | Not supported. The HTML comes from a server, so the server would need two versions too |

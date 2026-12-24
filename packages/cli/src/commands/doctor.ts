@@ -815,7 +815,9 @@ export async function doctor(ctx: Ctx, args: DoctorArgs): Promise<DoctorResult> 
 
   // 저장소
   findings.push(...scanRepository(collectRepoFiles(args.cwd), { prefix: config.provider.prefix }))
-  findings.push({ id: 'note.page-patterns', level: 'info', message: "점이 든 화면 주소(/user/john.doe)가 있으면 설정의 routing.pagePatterns에 적는다. 적지 않으면 파일로 보고 카나리를 주지 않는다" })
+  if (config.routing.mode === 'files') {
+    findings.push({ id: 'note.files', level: 'info', message: `고정 주소 파일을 나눈다(${rootName(config)}). 남의 사이트에서 불러 갈 때는 쿠키가 오지 않아 IP·브라우저·언어로 방문자를 가른다. IP가 바뀌면 받는 버전도 바뀔 수 있다` })
+  } else findings.push({ id: 'note.page-patterns', level: 'info', message: "점이 든 화면 주소(/user/john.doe)가 있으면 설정의 routing.pagePatterns에 적는다. 적지 않으면 파일로 보고 카나리를 주지 않는다" })
 
   // 요금. 계속 도는 비용은 KVS API뿐이다
   findings.push(costFinding(config))
