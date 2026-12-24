@@ -210,17 +210,19 @@ export async function edgeLine(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, did
   }
   // 엣지 서버마다 값이 도착하는 때가 다르다. 방금 누가 바꿨다면 이 답은 1~2분 동안 틀릴 수 있다
   // 도중에 실패한 명령은 썼는지 알 수 없다. "바뀐 것이 없다"고 하지 않는다
-  const what = did === 'nothing' ? '이 명령으로 바뀐 것은 없다' : did === 'read' ? 'KVS는 확인하지 못했다' : did === 'stopped' ? '지켜보기만 그만뒀다. 카나리는 그대로 나간다' : '이 명령이 반영됐는지는 확인하지 못했다. 다시 본다: kkanari status'
+  const what = did === 'nothing' ? '이 명령으로 바뀐 것은 없다' : did === 'read' ? 'KVS는 확인하지 못했다. 방금 바꾼 것이 있으면 이 값은 1~2분 늦다' : did === 'stopped' ? '지켜보기만 그만뒀다. 카나리는 그대로 나간다' : '이 명령이 반영됐는지는 확인하지 못했다. 방금 바꾼 것이 있으면 이 값은 1~2분 늦다. 다시 본다: kkanari status'
   // 카나리와 상관없이 다른 릴리스를 보는 사람. 빼면 "모두 사내 배포를 본다"가 거짓이 된다
   const fixed = fixedOf(body.f)
   const except = fixed ? `예외: 고정된 대상 ${fixed}. ` : ''
   const targets = Array.isArray(body.g) && body.g.length ? ` + 대상 ${body.g.filter((x) => typeof x === 'string').join(', ')}` : ''
   // 엣지의 상태 주소는 미리 보기 링크를 알려 주지 않는다(릴리스 ID를 밖에 보이지 않으려고). 없다고 읽히지 않게 적는다
   const tail = `${except}${what} (엣지에 물어본 값. 미리 보기 링크는 여기 나오지 않는다. 방금 바꾼 것이 있으면 1~2분 동안은 다를 수 있다, 앱 ${app})`
-  if (!serving) return `방문자: 모두 사내 배포를 본다. ${tail}`
+  // KVS를 읽지 못한 채 엣지의 답만 옮길 때는 단정하지 않는다. 방금 누가 바꿨으면 엣지의 답이 1~2분 늦다 (실측: 시작 20초 뒤 "모두 사내 배포"라고 했다)
+  const lead = did === 'unknown' || did === 'read' ? '방문자: 엣지에 물어보니 ' : '방문자: '
+  if (!serving) return `${lead}모두 사내 배포를 본다. ${tail}`
   const still = did === 'nothing' ? '아직 ' : ''
-  if (weight >= 100) return `방문자: ${still}모두 카나리 ${serving}를 본다. ${tail}`
-  return `방문자: ${still}${weight}%${targets}가 카나리 ${serving}, 나머지는 사내 배포를 본다. ${tail}`
+  if (weight >= 100) return `${lead}${still}모두 카나리 ${serving}를 본다. ${tail}`
+  return `${lead}${still}${weight}%${targets}가 카나리 ${serving}, 나머지는 사내 배포를 본다. ${tail}`
 }
 
 /** 사람이 보고 판단한 것. 다시 읽었을 때 이것이 달라졌으면 그 사람의 판단은 낡은 것이다 */

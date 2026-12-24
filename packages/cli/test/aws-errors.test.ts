@@ -101,7 +101,7 @@ describe('명령이 로그인이나 권한 때문에 막혔을 때', () => {
       expect(r.err).toContain(first)
       expect(r.err).not.toContain('kkanari status로')
       // 엣지는 로그인 없이도 물어볼 수 있다
-      expect(r.last).toContain(`방문자: 10%가 카나리 ${A}, 나머지는 사내 배포를 본다. KVS는 확인하지 못했다`)
+      expect(r.last).toContain(`방문자: 엣지에 물어보니 10%가 카나리 ${A}, 나머지는 사내 배포를 본다. KVS는 확인하지 못했다`)
     })
 
     it(`AE-11 ${name}: rollback은 카나리가 아직 나간다고 분명히 적는다`, async () => {
@@ -153,6 +153,20 @@ describe('명령이 로그인이나 권한 때문에 막혔을 때', () => {
     const body = JSON.parse(r.out)
     expect(body.ok).toBe(false)
     expect(body.aws).toMatchObject({ problem: 'denied', who: WHO, action: 'cloudfront-keyvaluestore:GetKey' })
+  })
+
+  it('AE-17 --json도 마지막 줄과 같은 문장을 준다: KVS를 읽지 못하면 엣지에 물어본 값이다 (마지막 심사에서 찾은 것)', async () => {
+    const ctx = started()
+    ctx.store.down = new Error('KVS가 제한 시간 안에 답하지 않았다')
+    const r = await cli(ctx, 'rollback --json')
+    expect(r.code).toBe(1)
+    const body = JSON.parse(r.out)
+    expect(body.visitors).toContain(`엣지에 물어보니 10%가 카나리 ${A}`)
+    expect(body.visitors).toContain('이 명령이 반영됐는지는 확인하지 못했다')
+    expect(body.visitorsFrom).toBe('edge')
+    // 엣지에도 물을 수 없으면 전처럼 "확인하지 못했다"
+    ctx.site.down = new Error('ECONNREFUSED')
+    expect(JSON.parse((await cli(ctx, 'rollback --json')).out).visitors).toContain('확인하지 못했다')
   })
 
   it('AE-16 로그인 문제가 아닌 오류는 전처럼 나온다', async () => {

@@ -77,6 +77,7 @@ id를 주면 그 카나리일 때만 한다. CI에서는 set·approve·pause·re
 종료 코드  0 성공 · 1 오류(확인하지 못함 포함) · 2 입력 오류 · 3 지금 상태에서 할 수 없음 · 4 동시 수정 충돌
            5 지표가 나빠 자동으로 롤백됐다(또는 멈췄다) · 6 했지만 이력을 남기지 못했다 (CI에서만)
            7 지켜보던 카나리가 다른 사람의 롤백·교체나 만료로 끝났다
+           8 바꿨지만 --wait가 엣지에 다 퍼진 것을 확인하지 못했다
 `
 
 /** 옛 구조의 명령. 무엇을 대신 쓰는지 알려 준다 */
@@ -161,7 +162,43 @@ const VISITOR_COMMANDS = new Set(['canary', 'set', 'approve', 'pause', 'resume',
  */
 export async function runCli(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Promise<number> {
   const { flags, positionals } = parseFlags(argv)
-  if (flags.json === true) return runCommand(argv, rawIo, deps)
+  if (flags.json === true) {
+    // --json도 마지막 줄과 같은 문장을 준다. KVS를 읽지 못해 방문자를 말하지 못한 출력은 붙잡아 엣지에 물은 값으로 바꾼다
+    let heldJson: { body: Record<string, unknown>; did: 'nothing' | 'unknown' } | null = null
+    const out = (text: string): void => {
+      const line = text.trim()
+      if (line.startsWith('{') && !line.includes('\n')) {
+        try {
+          const body = JSON.parse(line) as Record<string, unknown>
+          const v = typeof body.visitors === 'string' ? body.visitors : ''
+          if (v.startsWith(UNKNOWN_VISITORS) || v.startsWith(BLOCKED_VISITORS)) {
+            heldJson = { body, did: v.startsWith(UNKNOWN_VISITORS) ? 'unknown' : 'nothing' }
+            return
+          }
+        } catch {
+          // JSON이 아니면 그대로 낸다
+        }
+      }
+      rawIo.stdout(text)
+    }
+    const code = await runCommand(argv, { ...rawIo, stdout: out }, deps)
+    const hj = heldJson as { body: Record<string, unknown>; did: 'nothing' | 'unknown' } | null
+    if (hj) {
+      let line: string | null = null
+      try {
+        const quiet = { info: () => undefined, warn: () => undefined }
+        const configFlag = typeof flags.config === 'string' ? flags.config : undefined
+        const at = deps.createCtx
+          ? await deps.createCtx({ dryRun: flags['dry-run'] === true, log: quiet })
+          : { config: await loadConfig(findConfigPath(rawIo.cwd, configFlag), { essentialsOnly: () => undefined }), fetch: siteFetch, clock: { now: () => new Date(), sleep: async () => undefined } }
+        line = await edgeLine(at, positionals[0] === 'status' ? 'read' : hj.did)
+      } catch {
+        // 설정을 읽지 못했다. 붙잡아 둔 문장을 그대로 낸다
+      }
+      rawIo.stdout(JSON.stringify(line ? { ...hj.body, visitors: line, visitorsFrom: 'edge' } : hj.body) + '\n')
+    }
+    return code
+  }
   let said = false
   /** 붙잡아 둔 마지막 줄. 엣지에 물어 더 나은 줄이 나오면 그것으로 바꾼다 */
   let held: { line: string; did: 'nothing' | 'unknown'; to: 'stdout' | 'stderr' } | null = null
