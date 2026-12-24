@@ -60,7 +60,8 @@ async function handler(event) {
     return req;
   }
   if (result.kind === 'deny') {
-    return { statusCode: result.status, statusDescription: result.status === 403 ? 'Forbidden' : result.status === 404 ? 'Not Found' : 'Bad Request' };
+    // 브라우저가 거절을 기억하지 않게 한다. 없는 버전의 404는 1~2분 뒤(퍼진 뒤)에는 200이 될 수 있다
+    return { statusCode: result.status, statusDescription: result.status === 403 ? 'Forbidden' : result.status === 404 ? 'Not Found' : 'Bad Request', headers: { 'cache-control': { value: 'no-store' } } };
   }
   if (result.kind === 'status') {
     return {

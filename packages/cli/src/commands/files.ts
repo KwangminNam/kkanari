@@ -67,6 +67,17 @@ export async function verifyOutput(
         problems.push(`${dir}${sep}${f.slice(1)}이 없다. routing.files의 '${f}'는 빌드 결과 폴더에 같은 경로로 있어야 한다. build.outDir와 빌드의 출력 경로를 확인한다`)
       }
     }
+    // 적지 않은 JS·CSS는 방문자가 버킷 맨 위에서 찾는다. 새 파일이면 거기 없어서 카나리 방문자에게만 깨진다.
+    // 조각을 나눠 불러오는 SDK는 아직 지원하지 않는다 (불러올 주소를 카나리 폴더로 잡는 방법이 정해지기 전이다)
+    const listed = new Set(splitFiles.map((f) => f.slice(1)))
+    const extra = files.filter((f) => /\.(m?js|css)$/i.test(f.path) && !listed.has(f.path)).map((f) => f.path)
+    if (extra.length) {
+      const shown = extra.slice(0, 5).join(', ') + (extra.length > 5 ? ` 외 ${extra.length - 5}개` : '')
+      problems.push(
+        `routing.files에 적지 않은 JS·CSS가 빌드 결과에 있다: ${shown}. SDK가 이 파일을 불러오면 카나리 방문자에게만 깨진다(버킷 맨 위에는 새 파일이 없다). ` +
+          '파일 하나로 묶어 빌드하거나, 함께 나눌 파일이면 routing.files에 적는다. 쓰지 않는 파일이면 build.exclude에 적는다',
+      )
+    }
   } else if (!files.some((f) => f.path === 'index.html')) {
     problems.push(`${dir}${sep}index.html이 없다. build.outDir가 맞는지 확인한다`)
   }

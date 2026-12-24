@@ -7,8 +7,7 @@ import {
   isSegmentName,
   parseCidr,
   type EdgeOptions,
-  type SegmentRule,
-} from '@kkanari/edge'
+  type SegmentRule, globMatch } from '@kkanari/edge'
 
 // ───────────────────────── 사용자가 쓰는 형태 ─────────────────────────
 
@@ -434,6 +433,11 @@ export function validateConfig(raw: unknown, opts: { skipEdgeSize?: boolean } = 
     pagePatterns: strList(r.pagePatterns, 'routing.pagePatterns', []),
     alwaysStable: strList(r.alwaysStable, 'routing.alwaysStable', DEFAULT_ALWAYS_STABLE),
   }
+  // 엣지는 alwaysStable에 걸린 주소를 나누지 않고 기존 파일을 준다. 나누겠다고 적은 주소가 거기 걸리면 카나리가 한 명에게도 나가지 않는다
+  routing.files.forEach((f, i) => {
+    const hit = routing.alwaysStable.find((g) => globMatch(g, f))
+    if (hit) err(`routing.files[${i}]`, `routing.alwaysStable의 '${hit}'에 걸린다. 그 주소는 항상 기존 파일이 나가서 카나리가 나가지 않는다. 둘 중 하나에서 뺀다`)
+  })
   if (routing.pagePatterns.length + routing.alwaysStable.length > MAX_PATH_GLOBS) {
     err('routing', `pagePatterns와 alwaysStable은 합쳐 ${MAX_PATH_GLOBS}개까지다 (엣지 함수 실행량 한도)`)
   }

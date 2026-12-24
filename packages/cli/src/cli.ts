@@ -323,6 +323,11 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
   /** 미리 보기를 여는 법과 빠져나오는 법 */
   const previewHint = (c: Ctx, release: string): string => {
     const site = c.config.provider.siteUrl
+    if (c.config.routing.mode === 'files') {
+      // 고정 주소 파일: 링크와 쿠키를 쓰지 않는다. 시험 페이지의 주소에 쿼리를 붙인 그 요청만 이 버전을 받는다
+      const urls = c.config.routing.files.map((f) => `${site ?? '<사이트 주소>'}${f}?__canary=${release}`)
+      return `미리 보기 주소: ${urls.join(', ')}\n시험 페이지에서 파일 주소를 위처럼 바꿔 부른 요청만 ${release}를 받는다. 다른 방문자는 그대로다\n엣지에 퍼지는 1~2분 동안은 이 주소가 404일 수 있다. 끝난 버전과 틀린 ID도 404다`
+    }
     const open = site ? `${site}/?__canary=${release}` : `<사이트 주소>/?__canary=${release}`
     const leave = site ? `${site}/?__canary=stable` : `<사이트 주소>/?__canary=stable`
     return `미리 보기 링크: ${open}\n원래 화면으로 돌아가는 링크: ${leave}\n이 링크를 연 사람만 ${release}를 본다. 다른 방문자는 그대로다`

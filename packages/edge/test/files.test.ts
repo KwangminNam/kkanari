@@ -66,9 +66,19 @@ describe('고정 주소 파일 나누기 (mode: files)', () => {
     const st = state({ weight: 0, previews: ['pv1'] })
     expect(go(st, SDK, { pinQuery: 'canary' })).toMatchObject({ kind: 'rewrite', uri: `/_kk/${CANARY}${SDK}`, channel: 'canary', pinned: true })
     expect(go(st, SDK, { pinQuery: 'pv1' })).toMatchObject({ kind: 'rewrite', uri: `/_kk/pv1${SDK}`, channel: 'preview', pinned: true })
-    // 없는 버전, stable, off: 기존 파일
-    for (const q of ['gone123', 'stable', 'off']) expect(go(st, SDK, { pinQuery: q }).kind).toBe('pass')
-    expect(go(none, SDK, { pinQuery: 'canary' })).toEqual(PASS)
+    // stable, off: 기존 파일
+    for (const q of ['stable', 'off']) expect(go(st, SDK, { pinQuery: q }).kind).toBe('pass')
+  })
+
+  it('F-06b 없는 버전을 요청하면 404다. 말없이 기존 파일을 주지 않는다 (옛 SDK를 새 버전인 줄 알고 확인하게 된다)', () => {
+    const st = state({ weight: 0, previews: ['pv1'] })
+    // 끝난 버전, 오타, 이름이 될 수 없는 값
+    for (const q of ['gone123', 'pv2', 'PV1', '../x', '']) expect(go(st, SDK, { pinQuery: q }), q).toEqual({ kind: 'deny', status: 404 })
+    // 카나리가 없는데 canary를 달라고 했다
+    expect(go(none, SDK, { pinQuery: 'canary' })).toEqual({ kind: 'deny', status: 404 })
+    expect(go(state({ weight: 100, expires: 1 }), SDK, { pinQuery: 'canary' })).toEqual({ kind: 'deny', status: 404 })
+    // 적지 않은 주소는 쿼리가 붙어도 건드리지 않는다
+    expect(go(st, '/v1/other.js', { pinQuery: 'gone123' })).toEqual(PASS)
   })
 
   it('F-07 만료된 카나리는 내보내지 않는다', () => {

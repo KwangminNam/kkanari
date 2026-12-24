@@ -450,8 +450,11 @@ export function route(
   if (fm) {
     if ((opts.files as string[]).indexOf(uri) < 0) return pass(false, false, false)
     if (q !== undefined) {
+      // stable·off는 기존 파일. 그 밖에 없는 버전(끝났거나, 오타거나, 아직 퍼지지 않았다)은 404를 준다.
+      // 말없이 기존 파일을 주면 옛 SDK를 새 버전인 줄 알고 확인하게 된다. 이 방식에는 화면의 패널 같은 알림이 없다
+      if (q === 'stable' || q === 'off') return pass(!!canary, !!canary, false)
       var want = q === 'canary' ? canary : allowed(q) ? q : null
-      if (!want) return pass(!!canary, !!canary, false)
+      if (!want) return { kind: 'deny', status: 404 }
       return { kind: 'rewrite', uri: '/' + opts.prefix + '/' + want + uri, release: want, channel: want === canary ? 'canary' : 'preview', pinned: true, bucket: null, segment: null }
     }
   } else if (q !== undefined) {

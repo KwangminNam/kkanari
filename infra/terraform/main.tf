@@ -32,6 +32,9 @@ locals {
     { for k, v in { segments = var.segments } : k => v if length(v) > 0 },
   ))
 
+  # 사내 배포가 바꾸는 파일. canary, finish, doctor가 읽는다. 화면을 나누면 index.html, 고정 주소 파일을 나누면 그 파일들이다
+  root_file_arns = var.bucket_name == null ? [] : (length(var.files) > 0 ? [for f in var.files : "arn:${data.aws_partition.current.partition}:s3:::${var.bucket_name}${f}"] : ["arn:${data.aws_partition.current.partition}:s3:::${var.bucket_name}/index.html"])
+
   iam_enabled  = var.bucket_name != null
   bucket_arn   = var.bucket_name == null ? null : "arn:${data.aws_partition.current.partition}:s3:::${var.bucket_name}"
   oidc_enabled = var.github_oidc != null
@@ -115,7 +118,7 @@ data "aws_iam_policy_document" "deploy" {
   statement {
     sid       = "ReadRootIndex"
     actions   = ["s3:GetObject"]
-    resources = ["${local.bucket_arn}/index.html"]
+    resources = local.root_file_arns
   }
 
   # 새 파일만 쓴다. If-None-Match 없는 쓰기(덮어쓰기)를 정책으로 막는다. 지우는 권한은 없다
@@ -158,7 +161,7 @@ data "aws_iam_policy_document" "control" {
   statement {
     sid       = "ReadRootIndex"
     actions   = ["s3:GetObject"]
-    resources = ["${local.bucket_arn}/index.html"]
+    resources = local.root_file_arns
   }
 
   # 이력만 쓴다. 한 건에 파일 하나라 덮어쓰지 않는다
