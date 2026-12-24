@@ -55,7 +55,7 @@ interface EdgeNow {
 }
 
 /** 사이트의 상태 주소를 여러 번 동시에 받아, 읽힌 답을 모두 돌려준다. 하나도 못 읽으면 빈 배열 */
-async function askEdge(ctx: Pick<Ctx, 'config' | 'fetch'>, fresh = false): Promise<EdgeNow[]> {
+async function askEdge(ctx: Pick<Ctx, 'config' | 'fetch'>, fresh = false, samples = EDGE_SAMPLES): Promise<EdgeNow[]> {
   const { siteUrl, publicStatus, prefix } = ctx.config.provider
   if (!siteUrl || !publicStatus) return []
   const one = async (): Promise<EdgeNow | null> => {
@@ -75,7 +75,7 @@ async function askEdge(ctx: Pick<Ctx, 'config' | 'fetch'>, fresh = false): Promi
       return null
     }
   }
-  const all = await Promise.all(Array.from({ length: EDGE_SAMPLES }, one))
+  const all = await Promise.all(Array.from({ length: samples }, one))
   return all.filter((b): b is EdgeNow => b !== null)
 }
 const revOf = (b: EdgeNow): number => (typeof b.r === 'number' ? b.r : -1)
@@ -163,12 +163,18 @@ const WAIT_ROUNDS = 4
  * 사이트의 상태 주소만 읽는다. KVS API를 부르지 않아 요금이 들지 않는다.
  * 방문자 전체를 센 것이 아니라 엣지의 답을 여러 번 본 것이다. 물을 수 없으면(siteUrl 없음, 상태 주소 꺼짐) null.
  */
+/**
+ * --wait가 한 번에 묻는 수. 엣지 서버마다 값이 도착하는 때가 달라, 적게 물으면 옛 값을 가진 서버를 놓친다.
+ * 실측(서울): 3개씩 물었을 때는 "퍼졌다" 직후 40번 중 6번이 옛 값이었다. 엣지에 묻는 것은 KVS API가 아니라 요금이 거의 없다
+ */
+const WAIT_SAMPLES = 10
+
 export async function waitEdge(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, rev: number, timeoutMs: number, onRound?: (w: EdgeWait) => void): Promise<EdgeWait | null> {
   const start = ctx.clock.now().getTime()
   let streak = 0
   let last: EdgeWait | null = null
   for (;;) {
-    const answers = await askEdge(ctx, true)
+    const answers = await askEdge(ctx, true, WAIT_SAMPLES)
     const seconds = Math.round((ctx.clock.now().getTime() - start) / 1000)
     if (!answers.length) {
       // 처음부터 답이 없으면 기다려도 알 수 없다
@@ -176,7 +182,7 @@ export async function waitEdge(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, rev
       streak = 0
     } else {
       const behind = answers.filter((a) => a.h !== configId(ctx.config) || revOf(a) < rev).length
-      streak = behind === 0 && answers.length === EDGE_SAMPLES ? streak + 1 : 0
+      streak = behind === 0 && answers.length === WAIT_SAMPLES ? streak + 1 : 0
       last = { done: streak >= WAIT_ROUNDS, seconds, asked: answers.length, behind }
       if (last.done) return last
       onRound?.(last)
