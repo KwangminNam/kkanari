@@ -216,6 +216,23 @@ describe('고정 주소 파일의 카나리 (가짜 사이트는 실제 엣지 �
     expect(r.code).toBe(0)
   })
 
+  it('FM-12l 세 번째 재심사에서 뚫린 것: 프로토콜 없는 내 사이트 주소, 릴리스 폴더의 HTML. 도구가 주석에 적는 LEGAL.txt는 막지 않는다', async () => {
+    const ctx = makeCtx({ config: FILES })
+    ctx.site.rootFiles.set(SDK, { body: 'old' })
+    for (const ref of ['//shop.example.com/v1/p2.json', 'http://shop.example.com/v1/p2.json']) {
+      const { cwd } = sdkDist({ 'v1/payment.js': `fetch("${ref}")`, 'v1/p2.json': '{}' })
+      const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
+      expect(r.code, ref).toBe(2)
+      expect(r.err).toContain(ref)
+    }
+    const page = sdkDist({ 'v1/payment.js': `f.src="https://shop.example.com/_kk/${A}/v1/pay-frame.html"`, 'v1/pay-frame.html': '<html></html>' })
+    const blocked = await cli(ctx, `canary --id ${A} --skip-build`, { cwd: page.cwd })
+    expect(blocked.code).toBe(2)
+    expect(blocked.err).toContain('빌드 결과에 HTML이 있다: v1/pay-frame.html')
+    const legal = sdkDist({ 'v1/payment.js': '/*! For license information please see payment.js.LEGAL.txt */x', 'v1/payment.js.LEGAL.txt': 'MIT', 'v1/payment.js.map': '{}' })
+    expect((await cli(ctx, `canary --id ${A} --skip-build`, { cwd: legal.cwd })).code).toBe(0)
+  })
+
   it('FM-12k 이름에 공백이나 한글이 있는 파일은 올리지 않는다. 릴리스 폴더에서 400으로 거절된다 (실제 CloudFront에서 찾은 것)', async () => {
     const ctx = makeCtx({ config: FILES })
     ctx.site.rootFiles.set(SDK, { body: 'old' })

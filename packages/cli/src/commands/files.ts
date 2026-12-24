@@ -76,6 +76,8 @@ function strayRefs(path: string, text: string, unlisted: string[], fullBase: str
   const hits: string[] = []
   for (const target of unlisted) {
     if (target === path) continue
+    // 도구가 주석에 적는 이름. 브라우저가 받아 가지 않는다 (esbuild의 payment.js.LEGAL.txt, webpack의 payment.js.LICENSE.txt, 소스맵)
+    if (/\.(LEGAL|LICENSE)\.txt$|\.map$/i.test(target)) continue
     const name = posix.basename(target)
     for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
       const before = at === 0 ? '"' : text[at - 1]!
@@ -88,7 +90,10 @@ function strayRefs(path: string, text: string, unlisted: string[], fullBase: str
       if (/^[a-z][a-z0-9+.-]*:/i.test(lead) || lead.startsWith('//')) {
         // 전체 주소. 이 릴리스의 폴더면 맞다. 내 사이트의 맨 위를 가리키면 틀리다. 다른 사이트와 data:는 보지 않는다
         if (fullBase && whole.startsWith(fullBase)) continue
-        if (site && whole.startsWith(`${site}/`) && posix.normalize(whole.slice(site.length + 1)) === target) hits.push(whole)
+        // 내 사이트의 맨 위: https://, http://, //(프로토콜 없음) 모두 같다
+        const host = site ? site.replace(/^https:/, '') : null
+        const rest = whole.replace(/^https?:/i, '')
+        if (host && rest.startsWith(`${host}/`) && posix.normalize(rest.slice(host.length + 1)) === target) hits.push(whole)
         continue
       }
       const resolved = lead.startsWith('/') ? posix.normalize(whole.slice(1)) : inListed ? posix.normalize(posix.join(posix.dirname(path), whole)) : null
@@ -128,6 +133,15 @@ export async function verifyOutput(
     // 상대 주소(./chunk.js)나 도메인 없는 주소로 부르면 방문자는 버킷 맨 위나 남의 사이트에서 찾는다. 카나리 방문자에게만 깨진다.
     // 어떤 도구로 만들었는지는 보지 않는다. 빌드 결과에 그 주소가 글자로 들어 있는지만 본다 (모든 경우를 잡지는 못한다)
     const listed = new Set(splitFiles.map((f) => f.slice(1)))
+    // 릴리스 폴더의 HTML은 주소로 받을 수 없다(엣지가 404를 준다. 화면을 나누는 방식에서 릴리스의 index.html을 직접 열지 못하게 하려는 것이다).
+    // iframe으로 여는 HTML이 SDK에 있으면 카나리에서만 깨진다
+    const pages = files.filter((f) => /\.html?$/i.test(f.path)).map((f) => f.path)
+    if (pages.length) {
+      problems.push(
+        `빌드 결과에 HTML이 있다: ${pages.slice(0, 5).join(', ')}. 릴리스 폴더의 HTML은 주소로 받을 수 없다(404). SDK가 iframe 등으로 이 HTML을 열면 카나리 방문자에게만 깨진다. ` +
+          'HTML은 카나리로 나눌 수 없다. 쓰지 않는 파일이면 build.exclude에 적는다',
+      )
+    }
     const extra = files.filter((f) => /\.(m?js|css)$/i.test(f.path) && !listed.has(f.path)).map((f) => f.path)
     // KKANARI_BASE는 https://<사이트>/<prefix>/<id>/ 이다. 앞의 사이트 주소만 떼어 낸다
     const site = fullBase ? fullBase.slice(0, fullBase.length - `/${prefix}/${releaseId}/`.length) : null
