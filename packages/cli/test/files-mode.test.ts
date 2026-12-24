@@ -118,7 +118,7 @@ describe('고정 주소 파일의 카나리 (가짜 사이트는 실제 엣지 �
     const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
     expect(r.code).toBe(2)
     // ESM으로 나눈 빌드가 이렇게 만든다. 무엇이 무엇을 부르는지 적는다
-    expect(r.err).toContain('적어 둔 파일이 조각을 상대 주소로 부른다: v1/payment.js → ./chunk-new.js')
+    expect(r.err).toContain('도메인 없는 주소로 부른다: v1/payment.js → ./chunk-new.js')
     expect(r.err).toContain('inlineDynamicImports')
     // 부르는 곳을 찾지 못한 파일은 전처럼 알린다
     const other = sdkDist({ 'v1/payment.js': 'x', 'v1/payment.css': 'a{}' })
@@ -153,18 +153,47 @@ describe('고정 주소 파일의 카나리 (가짜 사이트는 실제 엣지 �
       const { cwd } = sdkDist({ 'v1/payment.js': 'x', 'v1/payment.css': css, 'v1/logo-v3.svg': '<svg/>' })
       const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
       expect(r.code).toBe(2)
-      expect(r.err).toContain('상대 주소로 부른다: v1/payment.css → ')
-      expect(r.err).toContain('CSS가 부르는 이미지·폰트라면')
+      expect(r.err).toContain('도메인 없는 주소로 부른다: v1/payment.css → ')
+      expect(r.err).toContain('data:')
     }
     expect(ctx.storage.releases.size).toBe(0)
     // 빌드 결과에 없는 것을 가리키는 주소(기존 파일을 그대로 쓴다)와 data:, 전체 주소는 막지 않는다
     const ok = sdkDist({ 'v1/payment.js': 'x', 'v1/payment.css': `.a{background:url(./already-in-root.svg)}.b{background:url(data:image/png;base64,AA)}.c{background:url(https://shop.example.com/_kk/${A}/v1/logo-v3.svg)}`, 'v1/logo-v3.svg': '<svg/>' })
     expect((await cli(ctx, `canary --id ${A} --skip-build`, { cwd: ok.cwd })).code).toBe(0)
   })
+  it('FM-12i 재심사에서 뚫린 변형: /로 시작하는 주소, ?v=가 붙은 주소, ./ 없는 주소도 빌드 결과의 파일을 가리키면 막는다', async () => {
+    const CSS = '/v1/payment.css'
+    const ctx = makeCtx({ config: { routing: { mode: 'files', files: [SDK, CSS] } } })
+    ctx.site.rootFiles.set(SDK, { body: 'old' })
+    ctx.site.rootFiles.set(CSS, { body: 'a{}' })
+    const cases: [string, string, string, string][] = [
+      ['x', '.a{background:url(/v1/logo-v3.svg)}', 'v1/logo-v3.svg', 'v1/payment.css → /v1/logo-v3.svg'],
+      ['x', '.a{background:image-set("badge.png" 1x)}', 'v1/badge.png', 'v1/payment.css → badge.png'],
+      ['new URL("./config.json?v=3", me)', 'a{}', 'v1/config.json', 'v1/payment.js → ./config.json?v=3'],
+      ['new URL("/v1/abs.json", me)', 'a{}', 'v1/abs.json', 'v1/payment.js → /v1/abs.json'],
+      ['new URL("locales/ko.json", me)', 'a{}', 'v1/locales/ko.json', 'v1/payment.js → locales/ko.json'],
+      ['x', '.a{background:URL( "../v1/font.woff2#x" )}', 'v1/font.woff2', 'v1/payment.css → ../v1/font.woff2#x'],
+    ]
+    for (const [js, css, extra, shown] of cases) {
+      const { cwd } = sdkDist({ 'v1/payment.js': js, 'v1/payment.css': css, [extra]: 'data' })
+      const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
+      expect(r.code, shown).toBe(2)
+      expect(r.err).toContain(shown)
+    }
+    expect(ctx.storage.releases.size).toBe(0)
+    // 전체 주소 뒤에 붙이는 뒷부분은 막지 않는다 (base + "heavy.js")
+    const joined = sdkDist({ 'v1/payment.js': `const b="https://shop.example.com/_kk/${A}/v1/";import(b+"heavy.js")`, 'v1/payment.css': 'a{}', 'v1/heavy.js': 'x' })
+    expect((await cli(ctx, `canary --preview --id ${B} --skip-build`, { cwd: joined.cwd })).code).toBe(2) // B의 주소가 아니다
+    expect((await cli(ctx, `canary --preview --id ${A} --skip-build`, { cwd: joined.cwd })).code).toBe(0)
+    expect((await cli(ctx, `preview rm ${A}`)).code).toBe(0)
+    // 빌드 결과에 없는 것을 가리키는 글자는 막지 않는다 (버전 문자열, 다른 사이트의 경로)
+    const ok = sdkDist({ 'v1/payment.js': 'const v="2.1.0";fetch("/api/pay");const t="text/css"', 'v1/payment.css': 'a{}', 'v1/README.txt': 'doc' })
+    expect((await cli(ctx, `canary --id ${A} --skip-build`, { cwd: ok.cwd })).code).toBe(0)
+  })
   it('FM-12e 조각을 도메인 없는 주소나 다른 릴리스의 주소로 부르면 막고, KKANARI_BASE를 쓰라고 알려 준다', async () => {
     const ctx = makeCtx({ config: FILES })
     ctx.site.rootFiles.set(SDK, { body: 'old' })
-    for (const body of [`import("/v1/chunk-new.js")`, `import("/_kk/${A}/v1/chunk-new.js")`, `import("https://shop.example.com/_kk/${B}/v1/chunk-new.js")`]) {
+    for (const body of [`import("/_kk/${A}/v1/chunk-new.js")`, `import("https://shop.example.com/_kk/${B}/v1/chunk-new.js")`]) {
       const { cwd } = sdkDist({ 'v1/payment.js': body, 'v1/chunk-new.js': 'x' })
       const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
       expect(r.code).toBe(2)
@@ -175,7 +204,7 @@ describe('고정 주소 파일의 카나리 (가짜 사이트는 실제 엣지 �
   })
   it('FM-12f siteUrl이 없으면 전체 주소를 만들 수 없다. 조각이 있으면 막고 siteUrl을 적으라고 한다', async () => {
     const ctx = makeCtx({ config: { ...FILES, provider: { ...baseConfig.provider, siteUrl: undefined } } })
-    const { cwd } = sdkDist({ 'v1/payment.js': 'import("/v1/c.js")', 'v1/c.js': 'x' })
+    const { cwd } = sdkDist({ 'v1/payment.js': 'x', 'v1/c.js': 'x' })
     const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
     expect(r.code).toBe(2)
     expect(r.err).toContain('provider.siteUrl')

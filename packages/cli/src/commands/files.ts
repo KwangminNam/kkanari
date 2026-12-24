@@ -84,22 +84,31 @@ export async function verifyOutput(
       for (const f of files.filter((x) => listed.has(x.path))) {
         const text = await readFile(f.abs, 'utf8')
         if (fullBase && text.includes(fullBase)) pointed = true
+        // 따옴표 안의 글자와 CSS의 url(…) 안의 글자를 모두 본다. 그 글자가 빌드 결과의 적지 않은 파일을 가리키면 걸린다.
+        // 모양(./로 시작하는가, /로 시작하는가)이 아니라 "실제로 있는 파일을 가리키는가"로 판단한다
         const refs = [
-          ...[...text.matchAll(/["'`](\.{1,2}\/[^"'`\s?#]+)["'`]/g)].map((m) => m[1]!),
-          // CSS: url(logo.svg), url(./a.woff2), @import "theme.css"
-          ...(/\.css$/i.test(f.path) ? [...text.matchAll(/url\(\s*["']?([^"')\s?#]+)/gi), ...text.matchAll(/@import\s+["']([^"'\s?#]+)["']/gi)].map((m) => m[1]!) : []),
+          ...[...text.matchAll(/["'`]([^"'`\s]{1,300})["'`]/g)].map((m) => m[1]!),
+          ...(/\.css$/i.test(f.path) ? [...text.matchAll(/url\(\s*["']?([^"')\s]+)/gi)].map((m) => m[1]!) : []),
         ]
-        for (const ref of refs) {
-          if (/^([a-z][a-z0-9+.-]*:|\/|#)/i.test(ref)) continue
-          const target = posix.normalize(posix.join(posix.dirname(f.path), ref))
-          if (unlisted.has(target)) relative.add(`${f.path} → ${ref}`)
+        const hasBase = !!fullBase && text.includes(fullBase)
+        const css = /\.css$/i.test(f.path)
+        for (const raw of refs) {
+          // JS에서 앞머리(./, ../, /)가 없는 글자는 주소의 뒷부분일 수 있다(base + "heavy.js"). 파일에 전체 주소가 있으면 그렇게 쓴 것으로 본다
+          if (!css && hasBase && !/^\.{0,2}\//.test(raw)) continue
+          // 전체 주소(https:, data: 등)와 //host 는 버킷 맨 위에서 찾지 않는다
+          if (/^([a-z][a-z0-9+.-]*:|\/\/|#)/i.test(raw)) continue
+          const ref = raw.replace(/[?#].*$/, '')
+          if (!ref || !/[./]/.test(ref)) continue
+          // /v1/logo.svg는 사이트 맨 위 기준, logo.svg와 ./logo.svg는 적어 둔 파일의 주소 기준이다. 둘 다 버킷 맨 위에서 찾게 된다
+          const target = ref.startsWith('/') ? posix.normalize(ref.slice(1)) : posix.normalize(posix.join(posix.dirname(f.path), ref))
+          if (unlisted.has(target)) relative.add(`${f.path} → ${raw}`)
         }
       }
       if (relative.size) {
-        const shown = [...relative].slice(0, 3).join(', ') + (relative.size > 3 ? ` 외 ${relative.size - 3}개` : '')
+        const shown = [...relative].slice(0, 8).join(', ') + (relative.size > 8 ? ` 외 ${relative.size - 8}개` : '')
         problems.push(
-          `적어 둔 파일이 조각을 상대 주소로 부른다: ${shown}. 방문자의 브라우저는 이것을 버킷 맨 위에서 찾으므로 카나리 방문자에게만 깨진다. ` +
-            'CSS가 부르는 이미지·폰트라면 주소를 전체 주소로 쓰거나(KKANARI_BASE), 파일 안에 넣거나(data:), 그 파일도 routing.files에 적는다. ' +
+          `적어 둔 파일이 빌드 결과의 다른 파일을 도메인 없는 주소로 부른다: ${shown}. 방문자의 브라우저는 이것을 버킷 맨 위에서 찾으므로 카나리 방문자에게만 깨진다(새 파일은 릴리스 폴더에만 있다). ` +
+            `이미지·폰트·JSON이라면 주소를 전체 주소로 쓰거나(${fullBase ? fullBase : 'KKANARI_BASE'} 뒤에 경로를 붙인다) 파일 안에 넣는다(data:). 버킷 맨 위에 이미 있고 바뀌지 않은 파일이라면 build.exclude에 적어 빌드 결과에서 뺀다. ` +
             'ESM으로 조각을 나누는 빌드(Vite, Rollup의 코드 나누기)가 이렇게 만든다. 파일 하나로 묶어 빌드하거나(Rollup·Vite는 output.inlineDynamicImports), ' +
             `조각을 전체 주소로 부르게 한다(webpack은 output.publicPath, esbuild는 publicPath에 KKANARI_BASE${fullBase ? `=${fullBase}` : ''})`,
         )

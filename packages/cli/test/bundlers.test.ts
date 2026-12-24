@@ -100,7 +100,7 @@ describe('고정 주소 파일(files): 조각을 나누는 SDK', () => {
     ctx.site.rootFiles.set(SDK, { body: 'old' })
     const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
     expect(r.code).toBe(2)
-    expect(r.err).toContain('적어 둔 파일이 조각을 상대 주소로 부른다')
+    expect(r.err).toContain('도메인 없는 주소로 부른다')
   }, 60_000)
 
   for (const tool of ['vite', 'rollup'] as const) {
@@ -111,7 +111,7 @@ describe('고정 주소 파일(files): 조각을 나누는 SDK', () => {
       ctx.site.rootFiles.set(SDK, { body: 'old' })
       const r = await cli(ctx, `canary --id ${A} --skip-build`, { cwd })
       expect(r.code).toBe(2)
-      expect(r.err).toContain('적어 둔 파일이 조각을 상대 주소로 부른다: v1/payment.js → ./chunks/')
+      expect(r.err).toContain('도메인 없는 주소로 부른다: v1/payment.js → ./chunks/')
       expect(ctx.storage.releases.size).toBe(0)
       expect(ctx.store.channel?.canary ?? null).toBeNull()
     }, 60_000)
