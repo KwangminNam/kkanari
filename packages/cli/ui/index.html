@@ -201,6 +201,9 @@ async function api(path, body) {
     method: body ? 'POST' : 'GET',
     headers: { 'x-kkanari-token': TOKEN, ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
+  }).catch(() => {
+    // 브라우저의 문구(Failed to fetch)는 무엇을 해야 하는지 말해 주지 않는다
+    throw new Error(body ? '화면 서버(kkanari ui)에 닿지 못했다. 실행됐는지 알 수 없다. 터미널에서 kkanari ui를 다시 띄우고 상태를 확인한다' : '화면 서버(kkanari ui)에 닿지 못했다. 터미널에서 kkanari ui를 다시 띄운다')
   })
   const data = await res.json().catch(() => ({ ok: false, message: `응답을 읽지 못했다 (${res.status})` }))
   if (!res.ok || data.ok === false) throw new Error(data.message || `실패 (${res.status})`)
@@ -226,7 +229,9 @@ function render() {
 
   const alerts = []
   if (!TOKEN) alerts.push(['bad', '토큰이 없다. 터미널에 나온 주소로 다시 연다'])
-  if (failed) alerts.push(['bad', `${failed}. 아래 숫자는 지난 값이다. 롤백만 할 수 있다`])
+  // 한 번도 읽지 못했으면 아래는 지난 값이 아니라 빈 화면이다. "카나리 없음"으로 읽히면 안 된다
+  if (failed) alerts.push(['bad', S ? `${failed}. 아래 숫자는 지난 값이다. 롤백만 할 수 있다` : `${failed}. 지금 상태를 한 번도 읽지 못했다. 카나리가 있는지 없는지 모른다. 터미널에서 kkanari status를 친다 (마지막 줄이 방문자가 보는 것이다)`])
+  if (!S) $('canaryId').textContent = failed ? '모름' : '읽는 중'
   if (st) {
     if (st.kvs === 'missing') alerts.push(['bad', 'KVS에 값이 없다. 지금 상태를 확인하지 못했다. 설정의 provider.kvsArn과 provider.key를 확인한다'])
     if (st.kvs === 'broken') alerts.push(['bad', 'KVS 값을 읽을 수 없다. 엣지는 카나리를 내보내지 않는다. 터미널에서 kkanari rollback --force'])
@@ -290,7 +295,8 @@ function render() {
   // 확인 창을 연 사이에 달라졌으면 창에서 알리고 실행을 막는다
   if (pending) {
     const changed = pending.body.expect !== undefined && (pending.seen.canary !== st.canary || pending.seen.weight !== st.weight || pending.seen.phase !== st.phase)
-    $('dlgWarn').textContent = changed ? `창을 연 사이에 상태가 바뀌었다 (지금: ${S.visitors.replace('방문자: ', '')}). 닫고 다시 확인한다` : old && pending.body.type !== 'rollback' ? '지금 상태를 읽지 못하고 있다. 닫고 다시 확인한다' : ''
+    // 실행이 거절된 이유는 창에 남긴다. 다시 그리면서 지우면 왜 안 됐는지 모르고 또 누르게 된다
+    $('dlgWarn').textContent = changed ? `창을 연 사이에 상태가 바뀌었다 (지금: ${S.visitors.replace('방문자: ', '')}). 닫고 다시 확인한다` : pending.error ? `하지 못했다: ${pending.error}` : old && pending.body.type !== 'rollback' ? '지금 상태를 읽지 못하고 있다. 닫고 다시 확인한다' : ''
     $('dlgOk').disabled = busy || changed || (old && pending.body.type !== 'rollback')
   }
 }
@@ -381,7 +387,8 @@ $('dlgOk').onclick = async () => {
     alertOnce([r.noop ? '바뀐 것이 없다' : '실행했다. 엣지 전체에 퍼지는 데 1~2분 걸린다', ...(r.notes || []), r.recordFailed ? `${r.recordFailed}. 방문자에게는 반영됐다` : ''].filter(Boolean).join(' · '))
     if (body.type === 'rollback') $('reason').value = ''
   } catch (e) {
-    $('dlgWarn').textContent = e.message
+    if (pending) pending.error = e.message
+    $('dlgWarn').textContent = `하지 못했다: ${e.message}`
   } finally {
     busy = false
     $('dlgCancel').disabled = false
