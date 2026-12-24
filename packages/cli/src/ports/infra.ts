@@ -34,6 +34,8 @@ export interface DistributionConfigLike {
 /** GetCachePolicy의 CachePolicy.CachePolicyConfig */
 export interface CachePolicyLike {
   Name?: string | undefined
+  /** 최소 캐시 시간(초). 0보다 크면 오리진이 no-cache라고 해도 그 시간만큼 캐시한다 */
+  MinTTL?: number | undefined
   ParametersInCacheKeyAndForwardedToOrigin?:
     | { CookiesConfig?: { CookieBehavior?: string | undefined; Cookies?: { Items?: string[] | undefined } | undefined } | undefined }
     | undefined

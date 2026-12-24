@@ -356,6 +356,16 @@ export function inspectDistribution(input: InspectInput): InspectOutput {
     } else {
       findings.push({ id: 'dist.cache-key', level: 'ok', message: '캐시 키에 방문자 쿠키가 들어가지 않는다' })
     }
+    // 빠른 롤백은 카나리의 첫 화면을 사내 배포의 것으로 덮어쓴다. 최소 캐시 시간만큼은 엣지가 옛 화면을 계속 준다
+    const minTtl = input.cachePolicy?.MinTTL
+    if (typeof minTtl === 'number' && minTtl > FAST_ROLLBACK_TTL_SEC) {
+      findings.push({
+        id: 'dist.min-ttl',
+        level: 'info',
+        message: `캐시 정책 ${input.cachePolicy?.Name ?? behavior.CachePolicyId}의 최소 캐시 시간이 ${minTtl}초다. 롤백할 때 카나리의 첫 화면을 사내 배포의 것으로 덮어쓰는 효과가 그만큼 늦게 나타난다 (KVS가 퍼지는 약 1분보다 길면 효과가 없다)`,
+        fix: '롤백이 몇 초 안에 보이게 하려면 최소 캐시 시간이 0~1초인 캐시 정책을 쓴다 (예: 관리형 CachingOptimized)',
+      })
+    }
   } else if (behavior.ForwardedValues) {
     const cookies = behavior.ForwardedValues.Cookies
     if (cookieInKey(cookies?.Forward, cookies?.WhitelistedNames?.Items ?? [], cookie)) {
@@ -507,6 +517,9 @@ function seconds(n: number): string {
   if (n < 172800) return `${Math.round(n / 3600)}시간`
   return `${Math.round(n / 86400)}일`
 }
+
+/** 최소 캐시 시간이 이보다 길면 빠른 롤백이 눈에 띄게 늦다 */
+const FAST_ROLLBACK_TTL_SEC = 5
 
 const looksLikeHtml = (res: SiteResponse): boolean => /^\s*<(!doctype|html)/i.test(res.body.subarray(0, 200).toString('utf8'))
 
@@ -673,6 +686,17 @@ async function checkSite(ctx: Ctx, view: KvsView | null, preflight: boolean): Pr
       })
     } else {
       const ref = new RegExp(`/${prefix}/${liveId}/[^"'\\s>]+\\.(?:js|css)`).exec(page.body.toString('utf8'))?.[0]
+      // 엣지는 이 카나리로 보냈는데 화면에 이 릴리스의 파일이 하나도 없다: 첫 화면이 사내 배포의 것으로 덮여 있다.
+      // 롤백하면서 덮어썼는데 KVS에는 카나리가 남은 것이다. 방문자는 사내 배포를 본다
+      if (!ref && !page.body.includes(`/${prefix}/${liveId}/`)) {
+        findings.push({
+          id: 'site.canary',
+          level: 'fail',
+          message: `카나리 ${liveId}로 보내진 방문자가 받는 화면이 이 릴리스의 것이 아니다. 첫 화면이 사내 배포의 것으로 덮여 있다(롤백한 릴리스다). 방문자는 사내 배포를 보는데 KVS에는 카나리가 남아 있다`,
+          fix: `kkanari rollback ${liveId}`,
+        })
+        return findings
+      }
       const asset = ref ? await get(ref) : null
       if (asset && (asset instanceof Error || asset.status !== 200 || looksLikeHtml(asset))) {
         findings.push({

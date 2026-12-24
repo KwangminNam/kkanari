@@ -40,6 +40,10 @@ export function visitorsLine(s: Status): string {
   // 방금 바꾼 것이 엣지에 퍼지는 중이면, 지금 이 순간 방문자 일부는 바꾸기 전의 것을 본다.
   // 엣지 서버마다 도착하는 때가 달라서, 물어봐서 못 봤어도 방금 바꿨으면 그렇게 적는다
   const sameCanary = s.spreading && s.spreading.fixed !== undefined && s.spreading.canary === (s.live ? s.canary : null) && (!s.spreading.canary || s.spreading.weight === s.weight)
+  // 빠른 롤백: 엣지가 아직 옛 값이어도 그 릴리스의 첫 화면은 이미 사내 배포의 것이다
+  if (s.restored && !s.canary) {
+    return `방문자: 모두 사내 배포를 본다${except}. 카나리 ${s.restored}의 첫 화면을 사내 배포의 것으로 덮었다. 엣지에 퍼지는 1~2분 동안에도 새로 여는 화면은 사내 배포다${app}`
+  }
   const edge = s.spreading
     ? `. 퍼지는 중(1~2분): 엣지 일부는 아직 ${[
         sameCanary ? '' : s.spreading.canary ? `카나리 ${s.spreading.canary} ${s.spreading.weight}%` : '카나리 없음',

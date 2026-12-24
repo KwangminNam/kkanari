@@ -48,6 +48,11 @@ export interface PanelView {
   missing: string | null
   /** 이 탭에서 패널로 고른 것. 사내 배포 응답에는 고정 표시가 실려 오지 않아 탭이 기억한다 */
   chose: PinTarget | null
+  /**
+   * 엣지는 이 릴리스로 보냈는데 화면은 사내 배포 빌드다. 그 릴리스는 방금 롤백됐다.
+   * 롤백은 그 릴리스의 첫 화면을 사내 배포의 것으로 덮어쓴다. 엣지에 퍼지는 1분쯤 동안 헤더는 옛 릴리스를 말한다
+   */
+  rolledBack: string | null
 }
 
 export function readView(env: {
@@ -64,6 +69,12 @@ export function readView(env: {
   // 깊은 주소(/products/1)의 사내 배포는 CloudFront의 오류 응답으로 나가고, 그 응답에는 엣지가 헤더를 붙이지 못한다.
   // 그래도 이 빌드가 카나리 빌드가 아니라는 것은 빌드에 적힌 릴리스 ID('local')로 안다
   const assumed = !env.channel && env.buildRelease === 'local' && env.navigationType !== 'back_forward'
+  // 헤더는 카나리(또는 미리 보기) 릴리스인데 이 빌드는 사내 배포다: 방금 롤백된 릴리스의 자리에 사내 배포의 화면이 들어 있다.
+  // 헤더를 믿고 "canary"라고 하면 옛 화면을 새 버전으로 알고 확인하게 된다. 빌드에 적힌 것을 믿는다
+  const rolledBack = env.channel && env.channel !== 'stable' && env.buildRelease === 'local' && env.timingRelease && env.timingRelease !== 'root' ? env.timingRelease : null
+  if (rolledBack) {
+    return { channel: 'stable', release: env.buildRelease, pinned: false, segment: null, unknown: null, noCanary: false, assumed: false, missing: env.missing || null, chose: null, rolledBack }
+  }
   const channel: Channel | null = env.channel ?? (assumed ? 'stable' : null)
   const unknown = channel ? null : env.navigationType === 'back_forward' ? 'restored' : 'no-header'
   return {
@@ -77,6 +88,7 @@ export function readView(env: {
     missing: env.missing || null,
     // 엣지가 알려 주면 그것을 쓴다. 헤더가 없을 때만 탭의 기억을 쓴다
     chose: !env.channel && env.chose === 'stable' ? 'stable' : null,
+    rolledBack: null,
   }
 }
 
@@ -190,6 +202,7 @@ export function renderPanel(view: PanelView): string {
       notes.push(`<p class="note warn">${what}. 끝났거나 아직 퍼지는 중이다(1~2분). 지금 보는 것은 위에 적힌 버전이다. 새 버전을 보려면 받은 링크를 다시 연다</p>`)
     }
   }
+  if (view.rolledBack) notes.push(`<p class="note warn">${escape(view.rolledBack)}는 방금 끝났다(롤백). 지금 보는 것은 사내 배포다. 새 버전을 보려면 새 링크를 받는다</p>`)
   if (view.noCanary) notes.push('<p class="note warn">지금 canary가 없다</p>')
   if (view.assumed) notes.push('<p class="note">사내 배포 빌드다 (엣지 헤더는 없다. 깊은 주소이거나 로컬 개발이다)</p>')
   if (view.unknown === 'restored') notes.push('<p class="note">뒤로 가기로 복원된 화면이다. 새로고침하면 보인다</p>')
@@ -197,13 +210,13 @@ export function renderPanel(view: PanelView): string {
   if (view.segment && !view.pinned) notes.push(`<p class="note">대상 지정: ${escape(view.segment)}</p>`)
   if (view.pinned) notes.push(`<p class="note">이 브라우저, 이 도메인만 ${escape(label)}로 고정됐다</p>`)
   return `<style>${CSS}</style>
-<div class="card"${view.missing ? '' : ' hidden'} role="dialog" aria-label="kkanari">
+<div class="card"${view.missing || view.rolledBack ? '' : ' hidden'} role="dialog" aria-label="kkanari">
   <div class="head"><span class="ch">${escape(label)}</span><button type="button" class="x" aria-label="패널 닫기">×</button></div>
   <div class="full">${escape(view.release)}</div>
   ${notes.join('')}
   <div class="seg" role="group" aria-label="이 브라우저에서 볼 버전">${seg('canary', 'canary')}${seg('stable', 'stable')}${seg('off', '자동')}</div>
 </div>
-<button type="button" class="badge" data-ch="${ch}" aria-expanded="${view.missing ? 'true' : 'false'}" title="kkanari">
+<button type="button" class="badge" data-ch="${ch}" aria-expanded="${view.missing || view.rolledBack ? 'true' : 'false'}" title="kkanari">
   <span class="dot"></span><span>${escape(label)}</span><span class="id">${escape(short)}</span>${view.pinned ? PIN_SVG : ''}
 </button>`
 }

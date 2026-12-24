@@ -281,7 +281,10 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
         io.stderr(`  ${w.seconds}초: 엣지 응답 ${w.asked}개 중 ${w.behind}개가 아직 옛 값\n`)
       })
       // 다 퍼졌으면 "퍼지는 중"을 뗀다. 방문자가 지금 보는 것을 그대로 말할 수 있다
-      if (waited?.done) s = { ...s, justChanged: false, spreading: null }
+      if (waited?.done) {
+        s = { ...s, justChanged: false, spreading: null }
+        delete s.restored
+      }
     }
     // 카나리가 없다고 말할 수 없으면 성공이 아니다. 스크립트가 0으로 읽고 넘어가지 않게 한다
     const code = s.unverified ? 1 : r.recordFailed && ci ? 6 : 0

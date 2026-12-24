@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { emptyChannel } from '../src/core/actions.js'
 import { nextCommands } from '../src/format.js'
-import { A, B, HOUR, MIN, T0_SEC, cli, live, makeCtx, makeDist, runOf, justChanged } from './helpers.js'
+import { A, B, HOUR, MIN, T0_SEC, cli, live, makeCtx, makeDist, runOf, justChanged, fastRolledBack } from './helpers.js'
 
 const VISITORS = /^방문자: /
 
@@ -27,7 +27,7 @@ describe('한 바퀴 (알파의 목표)', () => {
 
     const back = await cli(ctx, ['rollback', '--reason', '결제 오류'])
     expect(back.code).toBe(0)
-    expect(back.last).toBe(justChanged('방문자: 모두 사내 배포를 본다 (앱 shop)'))
+    expect(back.last).toBe(fastRolledBack('방문자: 모두 사내 배포를 본다 (앱 shop)', A))
     expect(ctx.store.channel).toMatchObject({ canary: null, weight: 0 })
     expect(ctx.store.run).toEqual({ kind: 'empty', rev: 4 })
 
@@ -106,11 +106,24 @@ describe('카나리 시작의 순서와 거절 (C)', () => {
   it('C-11 올라가 있는 릴리스는 빌드도 dist도 보지 않고 시작한다', async () => {
     const ctx = makeCtx()
     const { cwd } = makeDist(A)
-    expect((await cli(ctx, `canary --id ${A} --skip-build`, { cwd })).code).toBe(0)
-    expect((await cli(ctx, 'rollback')).code).toBe(0)
+    expect((await cli(ctx, `canary --preview --id ${A} --skip-build`, { cwd })).code).toBe(0)
+    expect((await cli(ctx, `preview rm ${A}`)).code).toBe(0)
     const again = await cli(ctx, `canary --release ${A} --weight 1`, { cwd: '/nonexistent' })
     expect(again.code).toBe(0)
     expect(ctx.store.channel).toMatchObject({ canary: A, weight: 1 })
+  })
+  it('C-11b 롤백한 릴리스는 다시 내보낼 수 없다. 롤백이 그 릴리스의 첫 화면을 사내 배포의 것으로 덮어썼다', async () => {
+    const ctx = makeCtx()
+    const { cwd } = makeDist(A)
+    expect((await cli(ctx, `canary --id ${A} --skip-build`, { cwd })).code).toBe(0)
+    expect((await cli(ctx, 'rollback')).code).toBe(0)
+    for (const cmd of [`canary --release ${A} --weight 1`, `canary --preview --release ${A}`, `preview add ${A}`]) {
+      const again = await cli(ctx, cmd, { cwd: '/nonexistent' })
+      expect(again.code, cmd).toBe(3)
+      expect(again.err, cmd).toContain('첫 화면(index.html)이 올릴 때와 다르다')
+      expect(again.err, cmd).toContain('새로 올린다')
+    }
+    expect(ctx.store.channel).toMatchObject({ canary: null, previews: [] })
   })
   it('C-12 사내 배포(루트 index.html)가 없으면 시작하지 않는다', async () => {
     const ctx = makeCtx()

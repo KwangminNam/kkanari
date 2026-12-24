@@ -106,8 +106,15 @@ export async function resolveReleaseId(
  * 올릴 때 적어 둔 파일 수(`_release.json`)와 지금 버킷에 있는 파일 수를 비교한다.
  * 사이트 주소로 받아 보는 확인은 버킷에 **있는** 파일만 보므로, 지워진 파일은 이것이 잡는다
  */
-export function missingFiles(release: string, meta: Pick<ReleaseMeta, 'files'>, present: { path: string }[]): string | null {
-  if (present.length >= meta.files) return null
+export function missingFiles(release: string, meta: Pick<ReleaseMeta, 'files' | 'entry'>, present: { path: string; md5?: string | null }[]): string | null {
+  if (present.length >= meta.files) {
+    // 롤백은 그 릴리스의 첫 화면을 사내 배포의 것으로 덮어쓴다(빠른 롤백). 그런 릴리스를 다시 내보내면 카나리라고 하면서 사내 배포를 준다
+    const entry = present.find((f) => f.path === 'index.html')
+    if (meta.entry && entry && typeof entry.md5 === 'string' && entry.md5 !== meta.entry) {
+      return `릴리스 ${release}는 첫 화면(index.html)이 올릴 때와 다르다. 롤백하면서 사내 배포의 것으로 덮어쓴 릴리스다. 이 릴리스는 쓸 수 없다. 새로 올린다`
+    }
+    return null
+  }
   return `릴리스 ${release}는 올릴 때의 파일 ${meta.files}개 중 ${present.length}개만 있다. 버킷에서 파일이 지워졌다(사내 배포의 sync --delete 등). 이 릴리스는 쓸 수 없다. 새로 올린다`
 }
 
@@ -303,6 +310,7 @@ export async function canary(ctx: Ctx, args: CanaryArgs): Promise<CommandResult<
       files: files.length,
       bytes,
       digest: createHash('sha256').update(files.map((f) => `${f.path}:${f.md5}\n`).join('')).digest('hex'),
+      ...(files.some((f) => f.path === 'index.html') ? { entry: (files.find((f) => f.path === 'index.html') as { md5: string }).md5 } : {}),
     }
     const commit = await git(args.cwd, 'rev-parse', 'HEAD')
     const branch = await git(args.cwd, 'rev-parse', '--abbrev-ref', 'HEAD')

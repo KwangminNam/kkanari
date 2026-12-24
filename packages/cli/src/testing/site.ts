@@ -60,6 +60,11 @@ export class FakeSite {
       const internal = this.internal.get(key)
       if (internal !== undefined) return { body: Buffer.from(internal), cacheControl: null }
       if (/\/_release\.json$/.test(key) && this.storage.metas.has(key.split('/')[0] as string)) return { body: Buffer.from('{}'), cacheControl: null }
+      // 롤백이 첫 화면을 사내 배포의 것으로 덮어썼다
+      if (/^[^/]+\/index\.html$/.test(key) && this.storage.restored.has(key.split('/')[0] as string)) {
+        const root = this.rootFiles.get('/index.html')
+        return root ? { body: Buffer.from(root.body), cacheControl: root.cacheControl ?? null } : null
+      }
       const body = this.storage.bodies.get(key)
       return body ? { body, cacheControl: 'public, max-age=31536000, immutable' } : null
     }

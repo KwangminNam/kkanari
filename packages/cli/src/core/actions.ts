@@ -75,6 +75,9 @@ export function emptyChannel(app: string, rev: number, keep?: ChannelState | nul
 }
 
 /** 시작할 때 KVS에 저장할 롤백 기준. 지표 주소와 토큰 변수 이름은 넣지 않는다 */
+/** 롤백했지만 그 카나리는 이미 엣지에서 꺼져 있었다는 참고. 이때는 빠른 롤백(첫 화면 덮어쓰기)을 하지 않는다 */
+export const ALREADY_EXPIRED = '이 카나리는 이미 유효 시간이 지나 꺼져 있었다'
+
 export function guardSpecOf(config: ResolvedConfig): GuardSpec | null {
   const g = config.guard
   return g ? { rules: g.rules, minSamples: g.minSamples, windowMs: g.windowMs, confidence: g.confidence, onFail: g.onFail } : null
@@ -518,7 +521,7 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
     case 'rollback': {
       if (!channel.canary) return nothing(['카나리가 없다. 바꾼 것이 없다'])
       const { next, notes } = ended(channel.canary)
-      if (!live) notes.push('이 카나리는 이미 유효 시간이 지나 꺼져 있었다. 값을 정리했다')
+      if (!live) notes.push(`${ALREADY_EXPIRED}. 값을 정리했다`)
       if (channel.app !== app) notes.push(`앱 '${channel.app}'의 카나리를 껐다. 키의 주인은 바꾸지 않았다`)
       return done(next, null, { action: 'rollback', release: channel.canary, weight: 0, reason: action.reason }, notes)
     }

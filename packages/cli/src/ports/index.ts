@@ -61,6 +61,8 @@ export interface ReleaseMeta {
   bytes: number
   /** 파일 목록과 내용의 지문. 같은 ID로 다시 올릴 때 내용이 같은지 본다 */
   digest?: string
+  /** 올릴 때의 첫 화면(index.html)의 MD5. 롤백이 첫 화면을 덮어쓴 릴리스를 가려내는 데 쓴다 */
+  entry?: string
 }
 
 export interface LocalFile {
@@ -106,6 +108,12 @@ export interface ReleaseStorage {
     meta: ReleaseMeta,
     opts?: { onProgress?: (done: number, total: number) => void },
   ): Promise<{ uploaded: number; skipped: number }>
+  /**
+   * 릴리스의 첫 화면(index.html)을 버킷 루트의 것으로 덮어쓴다. 롤백이 엣지에 퍼지는 동안을 메운다.
+   * 'cached-forever'는 예전 방식으로 올린 릴리스라 덮어써도 소용이 없어 하지 않았다는 뜻이다.
+   * 올린 릴리스를 바꾸는 유일한 동작이다. 덮어쓴 릴리스는 다시 쓸 수 없다
+   */
+  restoreEntry(releaseId: string): Promise<'restored' | 'cached-forever'>
   /** 완성된 릴리스의 메타데이터. 없거나 미완성이면 null */
   getMeta(releaseId: string): Promise<ReleaseMeta | null>
   /** 버킷 루트의 index.html. 없으면 null (사내 배포가 아직 없다) */

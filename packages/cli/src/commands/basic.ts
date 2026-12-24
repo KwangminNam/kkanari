@@ -15,12 +15,27 @@ export function set(ctx: Ctx, weight: number, id?: string, from?: number, reason
 }
 
 /** 카나리를 끈다. S3나 진행 상태가 망가져 있어도 KVS만으로 끝난다 */
-export function rollback(ctx: Ctx, opts: { reason?: string; id?: string; force?: boolean } = {}): Promise<CommandResult<ActionResult>> {
-  return runAction(
+export async function rollback(ctx: Ctx, opts: { reason?: string; id?: string; force?: boolean } = {}): Promise<CommandResult<ActionResult>> {
+  const r = await runAction(
     ctx,
     { type: 'rollback', reason: opts.reason ?? '수동 롤백', ...(opts.force ? { force: true } : {}) },
     expecting(opts),
   )
+  // 고정 주소 파일을 나누는 방식(files 브랜치)에서는 하지 않는다. 파일이 여러 개면 한 번에 바꿀 수 없어 섞인다
+  if (!r.ok || !r.data.rolledBack || (ctx.config.routing as { mode?: string }).mode === 'files') return r
+  // KVS는 이미 껐다. 엣지 전체에 퍼지는 데 1분쯤 걸리므로(실측 43~48초), 그동안을 메운다:
+  // 그 릴리스의 첫 화면을 사내 배포의 것으로 덮어쓰면 옛 값을 가진 엣지도 사내 배포의 화면을 준다.
+  // 보조 수단이다. 안 돼도 롤백은 성공이고, 퍼지는 대로 꺼진다
+  const release = r.data.rolledBack
+  try {
+    const how = await ctx.storage.restoreEntry(release)
+    if (how === 'restored') {
+      return { ...r, data: { ...r.data, status: { ...r.data.status, restored: release, spreading: null } }, notes: [...r.notes, `릴리스 ${release}는 첫 화면이 바뀌어 다시 쓸 수 없다. 다시 내보내려면 새로 올린다`] }
+    }
+    return { ...r, notes: [...r.notes, `릴리스 ${release}는 예전 방식으로 올라가 있어(CDN이 첫 화면을 오래 캐시한다) 첫 화면을 덮어쓰지 않았다. 엣지에 퍼지는 대로 꺼진다`] }
+  } catch (e) {
+    return { ...r, notes: [...r.notes, `카나리의 첫 화면을 사내 배포의 것으로 덮어쓰지 못했다 (${(e as Error).name || 'Error'}: ${(e as Error).message}). 롤백은 됐고, 엣지에 퍼지는 대로 꺼진다`] }
+  }
 }
 
 /** 본 것: 카나리 ID, 그리고 화면처럼 비율과 시작 표시까지 본 경우 그것도 */

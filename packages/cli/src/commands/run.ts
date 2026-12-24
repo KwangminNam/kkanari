@@ -5,6 +5,7 @@ import type { RunRead } from '../core/run.js'
 import { ConflictError, type KvsView } from '../ports/index.js'
 import type { CommandResult, Ctx, Status } from './context.js'
 
+import { ALREADY_EXPIRED } from '../core/actions.js'
 const MAX_ATTEMPTS = 4
 
 export function buildStatus(ctx: Pick<Ctx, 'config' | 'clock'>, view: Pick<KvsView, 'channel' | 'channelState'> & { run?: RunRead }): Status {
@@ -236,6 +237,8 @@ export interface ActionResult {
   /** 지금 방문자에게 나가는 상태. --dry-run이면 바꾸기 전의 것이다 */
   status: Status
   noop: boolean
+  /** 이 명령이 롤백으로 끈 릴리스. 나가고 있던 것만 (만료돼 이미 꺼져 있던 것은 싣지 않는다) */
+  rolledBack?: string
   /** --dry-run: 실행하면 될 상태 */
   would?: Status
 }
@@ -276,7 +279,9 @@ export async function runAction(ctx: Ctx, action: Action, opts: RunOptions = {})
   }
   const landed = async (t: NonNullable<typeof tried>): Promise<CommandResult<ActionResult>> => {
     const recordFailed = await record(t.history)
-    return { ok: true, data: { status: await checked(t.status, t.channel), noop: false }, notes: t.notes, ...(recordFailed ? { recordFailed } : {}) }
+    const ended = t.history.find((h) => h.action === 'rollback')
+    const wasLive = ended && !t.notes.some((n) => n.includes(ALREADY_EXPIRED))
+    return { ok: true, data: { status: await checked(t.status, t.channel), noop: false, ...(wasLive ? { rolledBack: ended.release } : {}) }, notes: t.notes, ...(recordFailed ? { recordFailed } : {}) }
   }
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {

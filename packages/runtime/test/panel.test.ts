@@ -115,11 +115,12 @@ describe('고정 주소', () => {
 })
 
 describe('패널 화면', () => {
-  const base = { timingRelease: 'c3d4e5f', buildRelease: 'local', pinned: false, navigationType: 'navigate', want: null }
+  // 엣지가 보낸 릴리스와 빌드에 적힌 릴리스가 같다 (평소). 다르면 방금 롤백된 것이다 (아래 '빠른 롤백')
+  const base = { timingRelease: 'c3d4e5f', buildRelease: 'c3d4e5f', pinned: false, navigationType: 'navigate', want: null }
 
   it('채널·릴리스·고정 여부', () => {
     const v = readView({ ...base, channel: 'canary', pinned: true })
-    expect(v).toEqual({ channel: 'canary', release: 'c3d4e5f', pinned: true, segment: null, unknown: null, noCanary: false, assumed: false, missing: null, chose: null })
+    expect(v).toEqual({ channel: 'canary', release: 'c3d4e5f', pinned: true, segment: null, unknown: null, noCanary: false, assumed: false, missing: null, chose: null, rolledBack: null })
     const html = renderPanel(v)
     expect(html).toContain('data-t="canary" aria-pressed="true"')
     expect(html).toContain('고정됐다')
@@ -130,7 +131,7 @@ describe('패널 화면', () => {
     expect(html).not.toContain('고정됐다')
   })
   it('채널을 모르면 이유를 보여 준다', () => {
-    expect(readView({ ...base, channel: null, timingRelease: null, navigationType: 'back_forward' })).toMatchObject({
+    expect(readView({ ...base, buildRelease: 'local', channel: null, timingRelease: null, navigationType: 'back_forward' })).toMatchObject({
       unknown: 'restored',
       release: 'local',
     })
@@ -138,33 +139,33 @@ describe('패널 화면', () => {
     expect(renderPanel(readView({ ...base, channel: null, timingRelease: null, buildRelease: 'c3d4e5f' }))).toContain('엣지 응답 헤더가 없다')
   })
   it('사내 배포 빌드는 헤더가 없어도 stable이다 (깊은 주소는 오류 응답으로 나가 엣지가 헤더를 못 붙인다)', () => {
-    const v = readView({ ...base, channel: null, timingRelease: null })
+    const v = readView({ ...base, buildRelease: 'local', channel: null, timingRelease: null })
     expect(v).toMatchObject({ channel: 'stable', release: 'local', unknown: null, assumed: true })
     const html = renderPanel(v)
     expect(html).toContain('data-ch="stable"')
     expect(html).not.toContain('알 수 없음')
     expect(html).toContain('사내 배포 빌드')
     // canary로 고정하려 했는데 사내 배포가 왔으면 canary가 없다는 것도 말한다
-    expect(renderPanel(readView({ ...base, channel: null, timingRelease: null, want: 'canary' }))).toContain('지금 canary가 없다')
+    expect(renderPanel(readView({ ...base, buildRelease: 'local', channel: null, timingRelease: null, want: 'canary' }))).toContain('지금 canary가 없다')
   })
   it('이 탭이 보던 버전이 끝났으면 그 이름을 말한다', () => {
-    const html = renderPanel(readView({ ...base, channel: null, timingRelease: null, missing: 'pv1' }))
+    const html = renderPanel(readView({ ...base, buildRelease: 'local', channel: null, timingRelease: null, missing: 'pv1' }))
     expect(html).toContain('이 탭에서 보던 pv1')
     expect(html).toContain('<div class="card" role="dialog"')
   })
   it('사내 배포로 고정했으면 stable이 눌린 상태다 (사내 배포 응답에는 고정 표시가 실려 오지 않는다)', () => {
-    const html = renderPanel(readView({ ...base, channel: null, timingRelease: null, chose: 'stable' }))
+    const html = renderPanel(readView({ ...base, buildRelease: 'local', channel: null, timingRelease: null, chose: 'stable' }))
     expect(html).toContain('data-t="stable" aria-pressed="true"')
     expect(html).toContain('data-t="off" aria-pressed="false"')
   })
   it('긴 릴리스 ID도 배지에서 서로 구분된다', () => {
-    const a = renderPanel(readView({ ...base, channel: 'preview', timingRelease: 'r20261223-154825' }))
-    const b = renderPanel(readView({ ...base, channel: 'preview', timingRelease: 'r20261223-160102' }))
+    const a = renderPanel(readView({ ...base, channel: 'preview', timingRelease: 'r20261223-154825', buildRelease: 'r20261223-154825' }))
+    const b = renderPanel(readView({ ...base, channel: 'preview', timingRelease: 'r20261223-160102', buildRelease: 'r20261223-160102' }))
     const id = (h: string) => /<span class="id">([^<]*)</.exec(h)![1]
     expect(id(a)).not.toBe(id(b))
   })
   it('열려던 버전이 지금 없으면 그렇게 말하고, 접지 않은 채로 보여 준다', () => {
-    const html = renderPanel(readView({ ...base, channel: null, timingRelease: null, missing: '?' }))
+    const html = renderPanel(readView({ ...base, buildRelease: 'local', channel: null, timingRelease: null, missing: '?' }))
     expect(html).toContain('열려던 버전은 지금 없다')
     expect(html).toContain('<div class="card" role="dialog"')
     expect(html).toContain('aria-expanded="true"')
@@ -176,7 +177,7 @@ describe('패널 화면', () => {
   it('대상 지정으로 받은 화면이면 대상 이름을 보여 준다', () => {
     const html = renderPanel(readView({ ...base, channel: 'canary', segment: 'internal' }))
     expect(html).toContain('대상 지정: internal')
-    expect(renderPanel(readView({ ...base, channel: 'fixed', segment: 'app-old', timingRelease: '0ldapp1' }))).toContain('data-ch="fixed"')
+    expect(renderPanel(readView({ ...base, channel: 'fixed', segment: 'app-old', timingRelease: '0ldapp1', buildRelease: '0ldapp1' }))).toContain('data-ch="fixed"')
   })
   it('헤더 값을 그대로 HTML에 넣지 않는다', () => {
     const html = renderPanel(readView({ ...base, channel: 'stable', timingRelease: '<img src=x onerror=alert(1)>' }))
@@ -200,5 +201,27 @@ describe('isPinned', () => {
       getEntriesByType: () => [{ serverTiming: [{ name: 'canary-channel', description: 'stable' }] }],
     })
     expect(isPinned()).toBe(false)
+  })
+})
+
+describe('빠른 롤백: 헤더는 옛 릴리스인데 화면은 사내 배포다', () => {
+  const env = { channel: 'canary' as const, timingRelease: 'a1b2c3d', buildRelease: 'local', pinned: true, navigationType: 'navigate', want: null }
+  it('패널은 헤더가 아니라 빌드를 믿는다: stable이고, 그 릴리스가 방금 끝났다고 알린다', () => {
+    const v = readView(env)
+    expect(v).toMatchObject({ channel: 'stable', release: 'local', pinned: false, rolledBack: 'a1b2c3d' })
+    const html = renderPanel(v)
+    expect(html).toContain('a1b2c3d는 방금 끝났다(롤백). 지금 보는 것은 사내 배포다')
+    expect(html).not.toContain('canary로 고정됐다')
+    // 놓치지 않게 카드를 열어 둔다
+    expect(html).not.toMatch(/class="card" hidden/)
+  })
+  it('미리 보기로 보던 릴리스가 롤백돼도 같다', () => {
+    expect(readView({ ...env, channel: 'preview' }).rolledBack).toBe('a1b2c3d')
+  })
+  it('카나리 빌드가 카나리 헤더와 함께 오면 평소와 같다', () => {
+    expect(readView({ ...env, buildRelease: 'a1b2c3d' })).toMatchObject({ channel: 'canary', release: 'a1b2c3d', rolledBack: null })
+  })
+  it('사내 배포를 사내 배포라고 한 응답(카나리 중 뽑히지 않음)도 평소와 같다', () => {
+    expect(readView({ ...env, channel: 'stable', timingRelease: 'root', pinned: false }).rolledBack).toBe(null)
   })
 })

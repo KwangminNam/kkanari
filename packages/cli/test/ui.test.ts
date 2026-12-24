@@ -3,7 +3,7 @@ import { request } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { startUi, type UiServer } from '../src/ui/server.js'
-import { A, B, MIN, cli, live, makeCtx, makeDist, type TestCtx } from './helpers.js'
+import { A, B, MIN, cli, live, makeCtx, makeDist, type TestCtx, fastRolledBack } from './helpers.js'
 
 const TOKEN = 'test-token-0123456789'
 /** 화면이 지금 보고 있는 것 (비율과 시작 표시) */
@@ -138,7 +138,7 @@ describe('ui: 본 것과 같은 일만 한다', () => {
     const u = await ui(ctx)
     const r = await u.post({ type: 'rollback', reason: '결제 오류' })
     expect(r.status).toBe(200)
-    expect(r.body.visitors).toBe('방문자: 모두 사내 배포를 본다 (앱 shop)')
+    expect(r.body.visitors).toBe(fastRolledBack('방문자: 모두 사내 배포를 본다 (앱 shop)', A))
     expect(ctx.storage.history.at(-1)).toMatchObject({ action: 'rollback', reason: '결제 오류', actor: 'tester (ui)' })
   })
   it('U-14 조작한 뒤의 첫 읽기는 KVS API로 다시 읽는다 (엣지는 한동안 옛 값이다)', async () => {
@@ -169,6 +169,8 @@ describe('ui: 본 것과 같은 일만 한다', () => {
     const ctx = await started()
     const u = await ui(ctx)
     const seen = (await u.get('/api/now')).body.status
+    // 예전 방식으로 올린 릴리스다. 롤백이 첫 화면을 덮어쓰지 않아 다시 쓸 수 있다
+    ctx.storage.cachedForever.add(A)
     await cli(ctx, `rollback ${A}`)
     ctx.clock.advance(MIN)
     await cli(ctx, `canary --release ${A} --weight 5`)

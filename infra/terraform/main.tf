@@ -141,7 +141,7 @@ data "aws_iam_policy_document" "deploy" {
   }
 }
 
-# set, rollback, finish, status, history. 릴리스 파일은 쓰지 못한다
+# set, rollback, finish, status, history. 릴리스 파일은 쓰지 못한다 (롤백할 때 첫 화면을 사내 배포의 것으로 덮어쓰는 것만 예외)
 data "aws_iam_policy_document" "control" {
   count = local.iam_enabled ? 1 : 0
 
@@ -166,6 +166,61 @@ data "aws_iam_policy_document" "control" {
     condition {
       test     = "Null"
       variable = "s3:if-none-match"
+      values   = ["false"]
+    }
+  }
+
+  # 빠른 롤백: 릴리스의 첫 화면을 버킷 루트의 index.html로 덮어쓴다. 그것만 된다.
+  # 일반 업로드와 다른 원본의 복사는 조건에 걸리지 않아 거절된다 (실제 AWS에서 확인, docs/fast-rollback.md)
+  statement {
+    sid       = "RestoreEntryFromRoot"
+    actions   = ["s3:PutObject"]
+    resources = ["${local.bucket_arn}/${var.prefix}/*/index.html"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "s3:x-amz-copy-source"
+      values   = ["${var.bucket_name}/index.html"]
+    }
+  }
+
+  # 위 허용만으로는 내용은 못 바꿔도 Content-Type을 바꿔 화면을 깨뜨릴 수 있다. 복사는 원본 그대로만 한다
+  statement {
+    sid       = "CopyAsIsOnly"
+    effect    = "Deny"
+    actions   = ["s3:PutObject"]
+    resources = ["${local.bucket_arn}/*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "s3:x-amz-metadata-directive"
+      values   = ["REPLACE"]
+    }
+  }
+
+  statement {
+    sid       = "NoRedirect"
+    effect    = "Deny"
+    actions   = ["s3:PutObject"]
+    resources = ["${local.bucket_arn}/*"]
+
+    condition {
+      test     = "Null"
+      variable = "s3:x-amz-website-redirect-location"
+      values   = ["false"]
+    }
+  }
+
+  # `*`는 `/`도 맞춘다. 복사는 릴리스 폴더 바로 아래의 index.html에만 한다 (이력 쓰기는 복사가 아니라서 막지 않는다)
+  statement {
+    sid       = "CopyOneLevelOnly"
+    effect    = "Deny"
+    actions   = ["s3:PutObject"]
+    resources = ["${local.bucket_arn}/${var.prefix}/*/*/index.html", "${local.bucket_arn}/${var.prefix}/_canary/*"]
+
+    condition {
+      test     = "Null"
+      variable = "s3:x-amz-copy-source"
       values   = ["false"]
     }
   }

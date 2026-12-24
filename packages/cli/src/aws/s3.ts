@@ -2,7 +2,9 @@ import { createHash, randomBytes } from 'node:crypto'
 import { HISTORY_WRITE_MS, limits } from './limits.js'
 import { createReadStream } from 'node:fs'
 import { extname } from 'node:path'
-import { DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client,
+  CopyObjectCommand,
+} from '@aws-sdk/client-s3'
 import {
   ConflictError,
   ReleaseExistsError,
@@ -20,10 +22,13 @@ const CONCURRENCY = 16
 /** 릴리스 폴더는 불변이다. 경로에 버전이 있으니 영원히 캐시해도 된다 */
 const IMMUTABLE = 'public, max-age=31536000, immutable'
 /**
- * HTML은 보이는 주소(/products)로 브라우저에 캐시된다. 브라우저에는 캐시하지 말라고 하고 CDN만 오래 둔다.
- * (viewer-response 함수도 같은 일을 하지만, 함수가 떨어져 있을 때를 대비해 객체에도 적어 둔다)
+ * HTML은 CDN에도 오래 두지 않는다. 롤백할 때 이 파일을 사내 배포의 것으로 덮어쓰는데(restoreEntry),
+ * CDN이 옛 파일을 들고 있으면 덮어써도 소용이 없다. 엣지는 요청마다 S3에 바뀌었는지만 묻는다(304).
+ * 캐시 정책의 최소 캐시 시간이 0보다 크면 그 시간만큼은 캐시된다 (실측: CachingOptimized의 1초)
  */
-const HTML = 'public, max-age=0, s-maxage=31536000'
+const HTML = 'no-cache'
+/** 예전 방식으로 올린 릴리스의 HTML 헤더. 이것이 남아 있으면 덮어써도 CDN이 옛 파일을 준다 */
+const OLD_HTML = /s-maxage=\d{4,}/
 /** stable 미러는 promote 때마다 덮어쓰는 폴더다. 짧게만 둔다 */
 
 const TYPES: Record<string, string> = {
@@ -94,6 +99,8 @@ async function pool<T>(items: T[], limit: number, work: (item: T) => Promise<voi
 export class S3ReleaseStorage implements ReleaseStorage {
   private readonly client: S3Client
 
+  private readonly quick: S3Client
+
   constructor(
     private readonly bucket: string,
     private readonly prefix: string,
@@ -102,6 +109,8 @@ export class S3ReleaseStorage implements ReleaseStorage {
   ) {
     // 응답이 없을 때 오래 붙잡지 않는다. 롤백은 S3 없이도 끝나야 한다
     this.client = client ?? new S3Client({ region, maxAttempts: 2, requestHandler: limits(10_000, 5_000) })
+    // 빠른 롤백의 복사는 보조 수단이다. 롤백을 붙잡지 않게 짧게 끊는다
+    this.quick = client ?? new S3Client({ region, maxAttempts: 1, requestHandler: limits(3_000, 2_000) })
   }
 
   private key(...parts: string[]): string {
@@ -243,6 +252,20 @@ export class S3ReleaseStorage implements ReleaseStorage {
       if (isMissing(e)) return null
       throw e
     }
+  }
+
+  /**
+   * 릴리스의 첫 화면을 버킷 루트의 index.html로 덮어쓴다 (빠른 롤백).
+   * KVS가 엣지에 퍼지는 동안에도 그 릴리스로 보내진 방문자가 사내 배포의 화면을 받게 한다.
+   * 원본의 메타데이터를 그대로 가져온다(MetadataDirective COPY). Content-Encoding을 잃으면 파일이 깨진다.
+   * 원본 값은 `<버킷>/index.html` 그대로 쓴다. IAM 정책이 이 글자와 비교한다 (앞에 /를 붙이면 거절된다, 실측)
+   */
+  async restoreEntry(releaseId: string): Promise<'restored' | 'cached-forever'> {
+    const Key = this.key(releaseId, 'index.html')
+    const head = await this.quick.send(new HeadObjectCommand({ Bucket: this.bucket, Key }))
+    if (OLD_HTML.test(head.CacheControl ?? '')) return 'cached-forever'
+    await this.quick.send(new CopyObjectCommand({ Bucket: this.bucket, Key, CopySource: `${this.bucket}/index.html`, MetadataDirective: 'COPY' }))
+    return 'restored'
   }
 
   private get ownerKey(): string {

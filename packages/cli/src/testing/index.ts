@@ -164,6 +164,25 @@ export class MemoryReleaseStorage implements ReleaseStorage {
     return { uploaded, skipped }
   }
 
+  /** 첫 화면을 사내 배포의 것으로 덮어쓴 릴리스 */
+  restored = new Set<string>()
+  /** 켜면 덮어쓰기가 실패한다 (권한 없음, 조건부 쓰기를 강제한 버킷 등) */
+  failRestore: Error | null = null
+  /** 예전 방식(CDN 1년 캐시)으로 올린 릴리스 */
+  cachedForever = new Set<string>()
+
+  async restoreEntry(releaseId: string) {
+    this.check()
+    if (this.failRestore) throw this.failRestore
+    // 실제 S3처럼, 그 릴리스의 첫 화면이 없으면 실패한다
+    if (!this.releases.get(releaseId)?.has('index.html')) throw Object.assign(new Error('The specified key does not exist.'), { name: 'NotFound' })
+    if (this.cachedForever.has(releaseId)) return 'cached-forever' as const
+    this.restored.add(releaseId)
+    // 내용이 바뀌었다. 파일 목록의 MD5도 달라진다
+    this.releases.get(releaseId)?.set('index.html', 'restored-from-root')
+    return 'restored' as const
+  }
+
   async getMeta(releaseId: string) {
     this.check()
     return this.metas.get(releaseId) ?? null

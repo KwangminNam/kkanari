@@ -198,3 +198,8 @@ export async function cli(ctx: TestCtx, line: string | string[], io: Partial<Cli
 export function justChanged(line: string): string {
   return line.replace('모두 사내 배포를 본다', '모두 사내 배포를 보게 된다').replace(/ \(앱 ([^)]+)\)$/, '. 엣지 전체에 퍼지는 데 1~2분 걸린다 (앱 $1)')
 }
+
+/** 빠른 롤백이 된 뒤의 마지막 줄. "모두 사내 배포를 본다 (앱 shop)" 꼴의 줄에 덮어쓴 릴리스를 적는다 */
+export function fastRolledBack(line: string, release: string): string {
+  return line.replace(/ \(앱 ([^)]+)\)$/, `. 카나리 ${release}의 첫 화면을 사내 배포의 것으로 덮었다. 엣지에 퍼지는 1~2분 동안에도 새로 여는 화면은 사내 배포다 (앱 $1)`)
+}
