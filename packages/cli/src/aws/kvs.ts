@@ -1,5 +1,6 @@
 // KVS 데이터 API는 SigV4A 서명을 쓴다. 이 패키지를 불러 두어야 SDK가 서명할 수 있다.
 import { limits } from './limits.js'
+import { awsExplained, explainAwsError } from './errors.js'
 import '@aws-sdk/signature-v4a'
 import {
   CloudFrontKeyValueStoreClient,
@@ -18,6 +19,7 @@ function errorName(e: unknown): string {
  * KVS가 주는 "Authentication failed"는 권한 부족이 아닐 때가 많다.
  * 실측: 정책이 허용해도, **전역 STS 주소(sts.amazonaws.com)에서 받은 임시 자격**이면 이 오류가 난다. 지역 주소에서 받으면 된다.
  */
+
 export function explainKvsError(e: unknown): unknown {
   if (e instanceof Error && /^Authentication failed\.?$/i.test(e.message.trim())) {
     e.message =
@@ -84,12 +86,13 @@ export class KvsChannelStore implements ChannelStore {
 
   /** KVS API를 부른 횟수. 1,000번에 1달러라서 지켜보기가 끝날 때 알려 준다 */
   calls = 0
+  writes = 0
 
   private counted() {
     this.calls++
     const client = this.client
     // 오류에 원인을 붙여 다시 던진다. 이름과 상태 코드는 그대로 둔다(충돌 판단에 쓴다)
-    return { send: ((command: never) => (client.send(command) as Promise<unknown>).catch((e) => { throw explainKvsError(e) })) as typeof client.send }
+    return { send: ((command: never) => (client.send(command) as Promise<unknown>).catch((e) => { throw explainAwsError(explainKvsError(e), { doing: 'KVS를 읽거나 쓰다가' }) })) as typeof client.send }
   }
 
   async read(opts: { idleOnce?: boolean } = {}): Promise<KvsView> {
@@ -114,6 +117,7 @@ export class KvsChannelStore implements ChannelStore {
   }
 
   async write(channel: ChannelState, run: RunState | null, etag: string): Promise<void> {
+    this.writes++
     try {
       await this.counted().send(
         new UpdateKeysCommand({
@@ -129,8 +133,11 @@ export class KvsChannelStore implements ChannelStore {
       const status = httpStatus(e)
       const message = (e as Error)?.message ?? ''
       if (errorName(e) === 'ConflictException' || status === 409 || status === 412 || /pre-?condition|if-?match|etag/i.test(message)) {
+        this.writes--
         throw new ConflictError()
       }
+      // 로그인이나 권한 때문에 거절됐으면 쓰이지 않은 것이 분명하다
+      if (awsExplained(e)) this.writes--
       throw e
     }
   }

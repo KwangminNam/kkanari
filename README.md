@@ -177,7 +177,9 @@ import { canary } from '@kkanari/vite'
 export default defineConfig({ plugins: [canary()] })
 ```
 
-**5. Check, then run a canary.**
+**5. Sign in to AWS, check, then run a canary.**
+
+kkanari uses the AWS credentials already on your machine (`aws sso login`, or the profile named by `AWS_PROFILE`) and never asks for or stores a key. If you are not signed in, or your role lacks a permission, each command says which one and which Terraform output to attach. See "권한" in [docs/adoption.md](docs/adoption.md).
 
 ```bash
 kkanari doctor                # nothing is changed. Fix what it reports first

@@ -20,6 +20,8 @@ export interface KvsView {
 export interface ChannelStore {
   /** 지금까지 KVS API를 부른 횟수 (Describe, GetKey, UpdateKeys 각각 한 번) */
   readonly calls: number
+  /** 쓰기를 보낸 횟수. 로그인이나 권한 때문에 거절된 것은 세지 않는다(쓰이지 않은 것이 분명하다). 응답이 없던 것은 센다 */
+  readonly writes?: number
   /**
    * 읽기만 할 때. GetKey 두 번. ETag를 얻는 Describe는 부르지 않는다.
    * `idleOnce`를 주면 첫 키를 먼저 읽고, 카나리가 없으면 진행 상태 키는 읽지 않는다(GetKey 한 번).

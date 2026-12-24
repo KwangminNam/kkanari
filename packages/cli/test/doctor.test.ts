@@ -110,7 +110,9 @@ describe('doctor: KVS', () => {
     expect(r.of('kvs.read')?.level).toBe('unknown')
     expect(r.findings.some((f) => f.id === 'kvs.value')).toBe(false)
     const text = await cli(ctx, 'doctor', { cwd: mkdtempSync(join(tmpdir(), 'kk-doc-')) })
-    expect(text.last).toContain('확인하지 못한 것이 있다')
+    // KVS를 못 읽었으면 점검이 끝난 것이 아니다. 성공(0)으로 끝나지 않는다
+    expect(text.last).toContain('KVS나 버킷을 읽지 못해 점검이 끝나지 않았다')
+    expect(text.code).toBe(1)
   })
   it('D-17 다른 앱의 키를 보고 있으면 실패다', async () => {
     const ctx = makeCtx({ channel: live(A, 5, { app: 'blog' }) })

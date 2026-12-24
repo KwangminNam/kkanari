@@ -1,4 +1,5 @@
 import { rootAt, rootName } from '../core/config.js'
+import { awsExplained, awsHelp, explainAwsError } from '../aws/errors.js'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { FUNCTION_SIZE_LIMIT, extractOptions, type EdgeOptions } from '@kkanari/edge'
@@ -34,10 +35,21 @@ export interface DoctorArgs {
 
 export interface DoctorResult {
   ok: boolean
+  /** KVS나 버킷을 읽지 못했다(로그인이 없는 것도 여기다). 실패가 없어도 종료 코드는 1이다 */
+  blind: boolean
   findings: Finding[]
 }
 
+/** 이것을 읽지 못했으면 점검이 끝난 것이 아니다. 배포 설정이나 버킷 정책은 권한이 좁아 못 읽을 수 있어 넣지 않는다 */
+const MUST_READ = new Set(['aws.login', 'kvs.read', 'bucket.read'])
+
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+
+/** 로그인이나 권한 문제면 할 일을 적는다. 아니면 원래의 안내를 쓴다 */
+function fixFor(e: unknown, command: string, otherwise?: string): string | undefined {
+  const help = awsHelp(e, command).filter((l) => !l.startsWith('자세히'))
+  return help.length ? help.join('\n      ') : otherwise
+}
 
 // ───────────────────────── KVS ─────────────────────────
 
@@ -625,7 +637,8 @@ async function checkSite(ctx: Ctx, view: KvsView | null, preflight: boolean): Pr
         })
         spreading = true
       } else {
-        findings.push({ id: 'site.now', level: 'ok', message: '함수가 이 설정으로 만든 것이고, 엣지가 KVS와 같은 값을 본다' })
+        // KVS를 읽지 못했으면 비교한 것이 없다. 같다고 말하지 않는다
+        findings.push({ id: 'site.now', level: 'ok', message: ch ? '함수가 이 설정으로 만든 것이고, 엣지가 KVS와 같은 값을 본다' : `함수가 이 설정으로 만든 것이다. 엣지는 ${body.c ? `카나리 ${String(body.c)} ${Number(body.w) / 100}%를 내보낸다` : '카나리가 없다'}고 한다 (KVS를 읽지 못해 비교하지 못했다)` })
       }
     }
   }
@@ -776,15 +789,23 @@ export async function doctor(ctx: Ctx, args: DoctorArgs): Promise<DoctorResult> 
 
   // KVS
   let view: KvsView | null = null
+  let noLogin = false
   try {
     view = await ctx.store.read()
     findings.push(...inspectKvs(view, { app: config.app, key: config.provider.key, nowMs: ctx.clock.now().getTime() }))
   } catch (e) {
-    findings.push({ id: 'kvs.read', level: 'unknown', message: `KVS를 읽지 못해 지금 상태를 확인하지 못했다: ${message(e)}`, fix: 'AWS 자격 증명과 provider.kvsArn, cloudfront-keyvaluestore:GetKey 권한을 확인한다' })
+    const aws = awsExplained(explainAwsError(e))
+    if (aws && aws.problem !== 'denied') {
+      // 로그인이 없으면 아래의 AWS 항목도 모두 같은 이유로 실패한다. 한 번만 적는다
+      noLogin = true
+      findings.push({ id: 'aws.login', level: 'fail', message: `${message(e)}. KVS, 버킷, 배포 설정은 보지 못했다. 로그인 없이 되는 사이트 검사만 했다`, fix: fixFor(e, 'doctor') })
+    } else {
+      findings.push({ id: 'kvs.read', level: 'unknown', message: `KVS를 읽지 못해 지금 상태를 확인하지 못했다: ${message(e)}`, fix: fixFor(e, 'status', 'provider.kvsArn과 네트워크를 확인한다') })
+    }
   }
 
   // 버킷: 사내 배포, 폴더 주인, 정책
-  try {
+  if (!noLogin) try {
     const root = await ctx.storage.getRoot()
     findings.push(
       root
@@ -803,9 +824,9 @@ export async function doctor(ctx: Ctx, args: DoctorArgs): Promise<DoctorResult> 
       })
     }
   } catch (e) {
-    findings.push({ id: 'bucket.read', level: 'unknown', message: `버킷 ${config.provider.bucket}을 읽지 못해 사내 배포와 폴더 주인을 확인하지 못했다: ${message(e)}` })
+    findings.push({ id: 'bucket.read', level: 'unknown', message: `버킷 ${config.provider.bucket}을 읽지 못해 사내 배포와 폴더 주인을 확인하지 못했다: ${message(explainAwsError(e))}`, fix: fixFor(e, 'status') })
   }
-  try {
+  if (!noLogin) try {
     findings.push(...inspectBucketPolicy(await ctx.infra.bucketPolicy(config.provider.bucket), { bucket: config.provider.bucket, prefix: config.provider.prefix }))
   } catch (e) {
     findings.push({ id: 'bucket.policy', level: 'unknown', message: `버킷 정책을 읽지 못해 내부 파일을 막는지 확인하지 못했다: ${message(e)}`, fix: 's3:GetBucketPolicy 권한이 있는 자격 증명으로 실행하거나 콘솔에서 직접 본다' })
@@ -815,7 +836,9 @@ export async function doctor(ctx: Ctx, args: DoctorArgs): Promise<DoctorResult> 
   const expected = toEdgeOptions(config, '')
   const distributionId = args.distribution ?? config.provider.distributionId
   let requestFunctionIsOurs = false
-  if (!distributionId) {
+  if (noLogin) {
+    // 위에 한 번 적었다
+  } else if (!distributionId) {
     findings.push({ id: 'dist.read', level: 'unknown', message: '어느 배포인지 몰라 함수 연결과 캐시 설정을 확인하지 못했다', fix: '설정의 provider에 distributionId를 넣는다 (또는 kkanari doctor --distribution <배포 ID>)' })
   } else {
     try {
@@ -890,7 +913,7 @@ export async function doctor(ctx: Ctx, args: DoctorArgs): Promise<DoctorResult> 
     }
   }
 
-  return { ok: !findings.some((f) => f.level === 'fail'), findings }
+  return { ok: !findings.some((f) => f.level === 'fail'), blind: findings.some((f) => MUST_READ.has(f.id) && f.level !== 'ok'), findings }
 }
 
 /** 실제 계정에서 끝까지 돌려 보지 못한 지표 연결. 확인하면 여기서 뺀다 */
@@ -955,7 +978,9 @@ export function formatFindings(findings: Finding[]): string {
   const count = (level: Finding['level']) => findings.filter((f) => f.level === level).length
   const fail = count('fail')
   const unknown = count('unknown')
-  const head = fail ? '고칠 것이 있다' : unknown ? '실패는 없지만 확인하지 못한 것이 있다' : '문제없다'
+  // KVS나 버킷을 읽지 못했으면 실패가 없어도 점검이 끝난 것이 아니다
+  const blind = findings.some((f) => MUST_READ.has(f.id) && f.level === 'unknown')
+  const head = fail ? '고칠 것이 있다' : blind ? 'KVS나 버킷을 읽지 못해 점검이 끝나지 않았다 (종료 코드 1)' : unknown ? '실패는 없지만 확인하지 못한 것이 있다' : '문제없다'
   lines.push('', `${head}: 실패 ${fail} · 경고 ${count('warn')} · 확인 못 함 ${unknown} · 정상 ${count('ok')}`)
   return lines.join('\n')
 }

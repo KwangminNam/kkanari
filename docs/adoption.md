@@ -142,7 +142,18 @@ kkanari rollback
 
 **역할로 실행할 때는 지역 STS 주소에서 자격을 받는다.** 전역 주소(`sts.amazonaws.com`)에서 받은 임시 자격은 KeyValueStore가 `Authentication failed`로 거절한다(실측). `AWS_REGION`을 정하면 된다. GitHub Actions의 `configure-aws-credentials`는 `aws-region`을 주면 된다.
 
-`doctor`는 배포 설정, 함수 코드, 버킷 정책을 읽으므로 위 정책보다 넓은 읽기 권한이 필요하다. 사람이 자기 자격으로 돌리는 것을 전제로 한다.
+`doctor`는 배포 설정, 함수 코드, 버킷 정책을 읽으므로 위 정책보다 넓은 읽기 권한이 필요하다. 사람이 자기 자격으로 돌리는 것을 전제로 한다. 위 정책만 가진 역할로 돌리면 그 항목만 "확인하지 못했다"가 되고 종료 코드는 0이다. KVS나 버킷을 읽지 못하면 1이다.
+
+**로그인이나 권한이 없을 때.** kkanari는 자격 증명을 묻거나 저장하지 않고, 권한을 스스로 붙이지도 않는다. 대신 명령이 다음을 알려 준다.
+
+| 화면 | 할 일 |
+|---|---|
+| `AWS 로그인 정보가 없다` | 내 컴퓨터: `aws sso login`, 또는 `AWS_PROFILE`. GitHub Actions: `aws-actions/configure-aws-credentials` |
+| `AWS 로그인이 만료됐다` | 다시 로그인한다 |
+| `AWS 로그인 정보가 틀렸다` | 쓰는 프로필이 맞는지 본다. 옛 `AWS_ACCESS_KEY_ID` 환경변수가 남아 있는지 본다 |
+| `지금 역할에 필요한 권한이 없다` | 화면의 "지금 역할"에 위 표의 정책을 붙인다. 넓은 권한(`s3:*`, 관리자)을 붙이지 않는다 |
+
+파일은 올렸는데 KVS에 쓰지 못했으면 방문자에게 나간 것은 없다. 권한을 붙인 뒤 같은 명령을 다시 치면 올린 파일을 그대로 쓴다.
 
 빌드 명령(`build.command`)에는 AWS 자격 증명 환경변수를 넘기지 않는다. 빌드는 npm 패키지의 코드를 돌리기 때문이다. 빌드가 AWS를 직접 불러야 하면 `build.passAwsCredentials: true`로 켠다.
 

@@ -16,6 +16,7 @@ import { bytes, formatHistory, formatPrunePlan, formatReleases, formatStatus, ne
 export { withConfig }
 import { list, prune, prunePlan } from './commands/releases.js'
 import { ConfigLoadError, findConfigPath, loadConfig } from './load-config.js'
+import { awsExplained, awsHelp, awsHelpIn, explainAwsError, forgetAwsError } from './aws/errors.js'
 
 export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼저 내보낸다 (정적 프론트엔드, S3 + CloudFront)
 
@@ -145,6 +146,8 @@ const WAIT_TIMEOUT_MS = 180_000
 const GENERIC_VISITORS = '방문자: 이 명령으로 바뀐 것이 없다'
 /** KVS를 읽지 못해 방문자가 보는 것을 말하지 못할 때의 마지막 줄. runCli가 엣지에 물어 더 나은 줄로 바꾼다 */
 const UNKNOWN_VISITORS = '방문자: 확인하지 못했다. kkanari status로 다시 본다'
+/** 로그인이나 권한 때문에 막혔을 때의 마지막 줄. status도 같은 이유로 막히므로 status를 치라고 하지 않는다. runCli가 엣지에 물어 더 나은 줄로 바꾼다 */
+const BLOCKED_VISITORS = '방문자: 확인하지 못했다. 위의 문제를 고친 뒤 다시 친다'
 /** 방문자와 상관없는 명령. 이것들 말고는(모르는 명령 포함) 실패로 끝날 때 마지막 줄이 방문자가 보는 것이어야 한다 */
 const OTHER_COMMANDS = new Set(['doctor', 'list', 'history', 'prune', 'ui', 'help'])
 /** 방문자가 보는 것을 바꾸는(또는 보여 주는) 명령. 이 명령이 실패로 끝나면 마지막 줄은 방문자가 보는 것이어야 한다 (R3) */
@@ -167,6 +170,7 @@ export async function runCli(argv: string[], rawIo: CliIo, deps: CliDeps = {}): 
     for (const line of text.split('\n')) {
       if (line.startsWith(GENERIC_VISITORS)) held = { line, did: 'nothing', to }
       else if (line.startsWith(UNKNOWN_VISITORS)) held = { line, did: 'unknown', to }
+      else if (line.startsWith(BLOCKED_VISITORS)) held = { line, did: 'nothing', to }
       else {
         if (line.startsWith('방문자:')) said = true
         kept.push(line)
@@ -188,12 +192,12 @@ export async function runCli(argv: string[], rawIo: CliIo, deps: CliDeps = {}): 
     const at = deps.createCtx
       ? await deps.createCtx({ dryRun: flags['dry-run'] === true, log: quiet })
       : { config: await loadConfig(findConfigPath(rawIo.cwd, configFlag), { essentialsOnly: () => undefined }), fetch: siteFetch, clock: { now: () => new Date(), sleep: async () => undefined } }
-    line = await edgeLine(at, h ? h.did : 'nothing')
+    line = await edgeLine(at, h && command === 'status' ? 'read' : h ? h.did : 'nothing')
   } catch {
     // 설정을 읽지 못했다. 아래의 일반 문구로 간다
     noConfig = true
   }
-  const fallback = h && h.did === 'unknown' ? h.line : `${h ? h.line : GENERIC_VISITORS}. 지금 방문자가 보는 것은 kkanari status로 본다`
+  const fallback = h && (h.did === 'unknown' || h.line.startsWith(BLOCKED_VISITORS)) ? h.line : `${h ? h.line : GENERIC_VISITORS}. 지금 방문자가 보는 것은 kkanari status로 본다`
   // 설정 파일을 읽지 못했으면 status도 같은 오류로 끝난다. 치라고 안내하지 않는다
   const blind = '방문자: 확인하지 못했다. 설정 파일을 읽지 못해 사이트에 물어볼 수 없었다. 이 명령으로 바뀐 것은 없다. 설정 파일을 고치거나 --config로 맞는 파일을 준다'
   const last = line ?? (noConfig ? blind : fallback)
@@ -208,6 +212,7 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
   const [command, ...rest] = positionals
   const json = flags.json === true
   const ci = !!io.env.CI
+  forgetAwsError()
 
   if (!command || flags.help || command === 'help') {
     io.stdout(HELP)
@@ -216,7 +221,11 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
 
   const fail = (exitCode: number, message: string, visitors?: string, extra: Record<string, unknown> = {}): number => {
     if (json) io.stdout(JSON.stringify({ ok: false, exitCode, message, ...extra, ...(visitors ? { visitors } : {}) }) + '\n')
-    else io.stderr(`오류: ${message}\n${visitors ? visitors + '\n' : ''}`)
+    else {
+      // 명령이 오류를 잡아 문장 안에 넣어 돌려준 경우에도 할 일을 붙인다
+      const help = awsHelpIn(message, command).map((l) => `\n  ${l}`).join('')
+      io.stderr(`오류: ${message}${help}\n${visitors ? visitors + '\n' : ''}`)
+    }
     return exitCode
   }
   /** 친 명령에서 ID만 바꾼 것. 옵션(--config 포함)은 그대로 둔다 */
@@ -438,7 +447,7 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
         })
         if (json) io.stdout(JSON.stringify(r) + '\n')
         else io.stdout(formatFindings(r.findings) + '\n')
-        return r.ok ? 0 : 1
+        return r.ok && !r.blind ? 0 : 1
       }
       case 'ui': {
         if (rest.length) return fail(2, '사용법: kkanari ui [--port <n>] [--no-open]')
@@ -730,11 +739,19 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
     const app = ctx ? ctx.config.app : config ? config.app : null
     // status도 마지막 줄을 낸다. 급할 때 읽는 줄이 실패했을 때만 없으면 안 된다
     const mutating = command !== 'history' && command !== 'doctor' && command !== 'ui' && command !== 'list'
-    // 도중에 실패했다. 썼는지 알 수 없으므로 "바뀌지 않았다"고 말하지 않는다
-    return fail(
-      1,
-      `${(e as Error).message || String(e)}`,
-      mutating ? `${UNKNOWN_VISITORS}${app ? ` (앱 ${app})` : ''}` : undefined,
-    )
+    // 로그인이 없다, 만료됐다, 권한이 없다. 할 일을 함께 적는다
+    const aws = awsExplained(explainAwsError(e))
+    const lines = [`${(e as Error).message || String(e)}`, ...awsHelp(e, command).map((l) => `  ${l}`)]
+    // KVS에 쓰기를 보낸 적이 없으면 바뀐 것이 없는 것이 분명하다
+    const untouched = aws !== null && (ctx?.store.writes ?? 0) === 0
+    if (aws && untouched) {
+      // 급한 사람이 껐다고 착각하면 안 된다
+      if (command === 'rollback') lines.push('롤백하지 못했다. 카나리가 아직 나가고 있을 수 있다. 아래 "방문자" 줄이 지금 상태다')
+      else if (command === 'canary') lines.push('카나리를 시작하지 못했다. 방문자에게 나간 것은 없다. 올린 파일이 있으면 그대로 두고, 위의 문제를 고친 뒤 같은 명령을 다시 친다')
+      else if (mutating && command !== 'status' && command !== 'watch') lines.push('아무것도 바꾸지 않았다')
+    }
+    // 도중에 실패했다. 썼는지 알 수 없으면 "바뀌지 않았다"고 말하지 않는다
+    const last = untouched ? BLOCKED_VISITORS : UNKNOWN_VISITORS
+    return fail(1, lines.join('\n'), mutating ? `${last}${app ? ` (앱 ${app})` : ''}` : undefined, aws ? { aws: { problem: aws.problem, ...(aws.who ? { who: aws.who } : {}), ...(aws.action ? { action: aws.action } : {}), original: aws.original } } : {})
   }
 }

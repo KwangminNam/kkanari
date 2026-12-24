@@ -1,5 +1,6 @@
 import { CloudFrontClient, DescribeFunctionCommand, GetCachePolicyCommand, GetDistributionConfigCommand, GetFunctionCommand } from '@aws-sdk/client-cloudfront'
 import { limits } from './limits.js'
+import { describeS3, explaining } from './errors.js'
 import { GetBucketPolicyCommand, S3Client } from '@aws-sdk/client-s3'
 import type { CachePolicyLike, DeployedFunction, DistributionConfigLike, Infra } from '../ports/infra.js'
 
@@ -13,11 +14,11 @@ function isNotFound(e: unknown): boolean {
 
 export class AwsInfra implements Infra {
   // CloudFront는 전역 서비스다. 제어 API는 us-east-1로 간다
-  private readonly cf = new CloudFrontClient({ region: 'us-east-1', requestHandler: LIMITS })
+  private readonly cf = explaining(new CloudFrontClient({ region: 'us-east-1', requestHandler: LIMITS }))
   private readonly s3: S3Client
 
   constructor(region: string) {
-    this.s3 = new S3Client({ region, requestHandler: LIMITS })
+    this.s3 = explaining(new S3Client({ region, requestHandler: LIMITS }), describeS3)
   }
 
   async distribution(id: string): Promise<DistributionConfigLike> {

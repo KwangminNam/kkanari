@@ -189,7 +189,7 @@ export async function waitEdge(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, rev
  * 명령이 아무것도 하지 않고 끝났을 때의 마지막 줄. KVS API(요금이 든다)를 부르지 않고 사이트의 엣지에만 묻는다.
  * 옵션 오타나 틀린 설정으로 끝나도 새벽의 온콜은 마지막 줄만 읽는다. 물을 수 없으면 null.
  */
-export async function edgeLine(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, did: 'nothing' | 'unknown' | 'stopped' = 'nothing'): Promise<string | null> {
+export async function edgeLine(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, did: 'nothing' | 'unknown' | 'stopped' | 'read' = 'nothing'): Promise<string | null> {
   const answers = await askEdge(ctx)
   if (!answers.length) return null
   // 가장 새 값을 받은 서버의 답. 나머지 서버도 곧 이 값이 된다
@@ -203,7 +203,7 @@ export async function edgeLine(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, did
   }
   // 엣지 서버마다 값이 도착하는 때가 다르다. 방금 누가 바꿨다면 이 답은 1~2분 동안 틀릴 수 있다
   // 도중에 실패한 명령은 썼는지 알 수 없다. "바뀐 것이 없다"고 하지 않는다
-  const what = did === 'nothing' ? '이 명령으로 바뀐 것은 없다' : did === 'stopped' ? '지켜보기만 그만뒀다. 카나리는 그대로 나간다' : '이 명령이 반영됐는지는 확인하지 못했다. 다시 본다: kkanari status'
+  const what = did === 'nothing' ? '이 명령으로 바뀐 것은 없다' : did === 'read' ? 'KVS는 확인하지 못했다' : did === 'stopped' ? '지켜보기만 그만뒀다. 카나리는 그대로 나간다' : '이 명령이 반영됐는지는 확인하지 못했다. 다시 본다: kkanari status'
   // 카나리와 상관없이 다른 릴리스를 보는 사람. 빼면 "모두 사내 배포를 본다"가 거짓이 된다
   const fixed = fixedOf(body.f)
   const except = fixed ? `예외: 고정된 대상 ${fixed}. ` : ''

@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { HISTORY_WRITE_MS, limits } from './limits.js'
+import { describeS3, explaining } from './errors.js'
 import { createReadStream } from 'node:fs'
 import { extname } from 'node:path'
 import { DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client,
@@ -117,9 +118,11 @@ export class S3ReleaseStorage implements ReleaseStorage {
     private readonly fastRollback = false,
   ) {
     // 응답이 없을 때 오래 붙잡지 않는다. 롤백은 S3 없이도 끝나야 한다
-    this.client = client ?? new S3Client({ region, maxAttempts: 2, requestHandler: limits(10_000, 5_000) })
+    // 올리다가 거절되면 SDK가 파일마다 영어 경고를 화면에 적는다. 마지막 줄(방문자) 뒤에도 나와서 끈다. 오류는 그대로 던져진다
+    const quiet = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined }
+    this.client = explaining(client ?? new S3Client({ region, maxAttempts: 2, requestHandler: limits(10_000, 5_000), logger: quiet }), describeS3)
     // 빠른 롤백의 복사는 보조 수단이다. 롤백을 붙잡지 않게 짧게 끊는다
-    this.quick = client ?? new S3Client({ region, maxAttempts: 1, requestHandler: limits(3_000, 2_000) })
+    this.quick = explaining(client ?? new S3Client({ region, maxAttempts: 1, requestHandler: limits(3_000, 2_000) }), describeS3)
   }
 
   private key(...parts: string[]): string {

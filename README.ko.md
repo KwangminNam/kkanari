@@ -175,7 +175,9 @@ import { canary } from '@kkanari/vite'
 export default defineConfig({ plugins: [canary()] })
 ```
 
-**5. 점검하고 카나리 실행.**
+**5. AWS에 로그인하고, 점검하고, 카나리 실행.**
+
+kkanari는 내 컴퓨터에 이미 있는 AWS 로그인(`aws sso login`, 또는 `AWS_PROFILE`로 정한 프로필)을 쓴다. 키를 묻거나 저장하지 않는다. 로그인이 없거나 역할에 권한이 빠져 있으면, 명령이 무엇이 빠졌고 Terraform의 어느 출력을 붙이면 되는지 알려 준다. 자세히는 [docs/adoption.md](docs/adoption.md)의 "권한".
 
 ```bash
 kkanari doctor                # 아무것도 바꾸지 않는다. 알려 주는 것부터 고친다

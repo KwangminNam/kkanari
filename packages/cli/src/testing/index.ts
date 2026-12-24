@@ -26,6 +26,7 @@ export class MemoryChannelStore implements ChannelStore {
   private counter = 0
   /** KVS API 호출 수 (Describe, GetKey, UpdateKeys 각각 한 번) */
   calls = 0
+  writes = 0
   /** 실패한 것까지 센 호출 수. 장애 때 호출이 불어나는지 볼 때 쓴다 */
   attempts = 0
   log: string[] = []
@@ -100,6 +101,7 @@ export class MemoryChannelStore implements ChannelStore {
     }
     this.call('UpdateKeys')
     if (etag !== String(this.counter)) throw new ConflictError()
+    this.writes++
     this.put(channel, run)
   }
 }
