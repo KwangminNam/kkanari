@@ -137,6 +137,27 @@ kkanari prune --dry-run # 보여 주기만
 
 **확실하지 않으면 아무것도 지우지 않는다.** KVS나 이력을 읽지 못했거나, 폴더의 주인이 다른 앱이면 끝난다. 다른 앱이 올린 릴리스와 릴리스 정보가 없는 폴더는 남기고 알린다. 지우는 권한은 모듈의 `prune_policy_json`에 따로 있다.
 
+**폴더 수는 신경 쓰지 않아도 된다.** 방문자에게 나가는 것은 늘 사내 배포와 카나리 하나뿐이고, 옛 릴리스 폴더는 열어 둔 화면이 자기 버전의 파일을 계속 받게 하려고 남겨 둔다. `finish`가 끝날 때 지울 수 있는 릴리스가 있으면 수와 명령을 한 줄로 알린다(읽지 못하거나 2초가 넘으면 말하지 않는다. KVS API는 부르지 않는다). 급할 때 늦어지면 안 되므로 `rollback`에는 붙이지 않는다.
+
+**kkanari는 스스로 지우지 않는다.** 그러려면 배포하는 역할에 삭제 권한을 줘야 한다. 자동으로 정리하고 싶으면 `prune_policy_json`만 붙인 역할을 따로 만들어 CI에서 주기적으로 돌린다. 한 번에 KVS API를 4번쯤 부른다(주 1회면 한 달에 2센트가 안 된다).
+
+```yaml
+# .github/workflows/kkanari-prune.yml
+on:
+  schedule: [{ cron: '0 18 * * 0' }]   # 매주 월요일 03:00 (한국 시간)
+permissions: { id-token: write, contents: read }
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with: { role-to-assume: <prune 역할 ARN>, aws-region: ap-northeast-2 }
+      - run: npm ci && npx kkanari prune --yes
+```
+
+이 워크플로는 예시다. 실제로 돌려 보지 않았다.
+
 ## 이력
 
 ```bash

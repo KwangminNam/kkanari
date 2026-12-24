@@ -1,6 +1,6 @@
 import type { ChannelState } from '@kkanari/edge'
 import type { ReleaseMeta } from '../ports/index.js'
-import type { CommandResult, Ctx } from './context.js'
+import type { CommandResult, Ctx, Status } from './context.js'
 
 /** 올라가 있는 폴더 하나 */
 export interface ReleaseRow {
@@ -166,6 +166,36 @@ export async function prunePlan(ctx: Ctx): Promise<CommandResult<PruneItem[]>> {
     return refuse(1, `버킷의 ${config.provider.prefix}/ 폴더를 읽지 못했다: ${(e as Error).message}`)
   }
   return { ok: true, data: planPrune({ rows, app: config.app, channel: view.channel, recentlyUsed, now, retention: config.retention }), notes: [] }
+}
+
+/** 정리 안내가 기다리는 가장 긴 시간. 명령이 이것 때문에 늦게 끝나면 안 된다 */
+const HINT_MS = 2_000
+
+/**
+ * `finish` 뒤에 붙이는 한 줄: `prune`으로 지울 수 있는 릴리스가 있으면 수와 명령을 알린다.
+ * 요금이 드는 KVS API는 부르지 않는다(방금 쓴 상태를 받는다). 읽지 못하거나 오래 걸리면 말하지 않는다.
+ */
+export async function pruneHint(ctx: Ctx, status: Pick<Status, 'canary' | 'expires' | 'previews' | 'fixed'>): Promise<string | null> {
+  const { config } = ctx
+  const now = ctx.clock.now()
+  const count = async (): Promise<number> => {
+    const owner = await ctx.storage.getOwner()
+    if (owner !== null && owner !== config.app) return 0
+    const since = new Date(now.getTime() - config.retention.minAgeDays * 86_400_000)
+    const recentlyUsed = new Set((await ctx.storage.listHistorySince(since)).map((h) => h.release))
+    const rows = await readRows(ctx)
+    const channel = { canary: status.canary, expires: status.expires, previews: status.previews, fixed: status.fixed } as ChannelState
+    return planPrune({ rows, app: config.app, channel, recentlyUsed, now, retention: config.retention }).filter((i) => i.keep === null).length
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const n = await Promise.race([count(), new Promise<number>((done) => (timer = setTimeout(() => done(0), HINT_MS)))])
+    return n > 0 ? `지울 수 있는 옛 릴리스가 ${n}개 있다. 무엇을 지우는지 보려면: kkanari prune (묻고 나서 지운다)` : null
+  } catch {
+    return null
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 /** 계획대로 지운다. 지우기 직전에 KVS를 다시 읽어, 그새 쓰이기 시작한 릴리스는 건너뛴다 */

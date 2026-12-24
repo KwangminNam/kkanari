@@ -2,6 +2,7 @@ import { rootName } from '../core/config.js'
 import type { HistoryEntry } from '../ports/index.js'
 import type { CommandResult, Ctx, Status } from './context.js'
 import { missingFiles } from './canary.js'
+import { pruneHint } from './releases.js'
 import { awsExplained } from '../aws/errors.js'
 import { buildStatus, crossCheck, runAction, type ActionResult } from './run.js'
 
@@ -85,11 +86,15 @@ export async function finish(ctx: Ctx, opts: Saw & { force?: boolean; reason?: s
       }
     }
   }
-  return runAction(
+  const r = await runAction(
     ctx,
     { type: 'finish', root, ...(opts.force ? { force: true } : {}), ...(opts.reason ? { reason: opts.reason } : {}) },
     expecting(opts),
   )
+  if (!r.ok || r.data.noop || ctx.dryRun) return r
+  // 폴더 수를 사용자가 신경 쓰지 않게 한다. 롤백에는 붙이지 않는다(급할 때 늦어지면 안 된다)
+  const hint = await pruneHint(ctx, r.data.status)
+  return hint ? { ...r, notes: [...r.notes, hint] } : r
 }
 
 export async function history(ctx: Ctx, limit = 30): Promise<CommandResult<HistoryEntry[]>> {

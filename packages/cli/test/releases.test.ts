@@ -240,3 +240,59 @@ describe('prune: 확실하지 않으면 아무것도 지우지 않는다', () =>
     void B
   })
 })
+
+/** 계획 12번: 폴더 수를 사용자가 신경 쓰지 않게 한다 */
+describe('finish 뒤의 정리 안내', () => {
+  async function finished(ctx: TestCtx): Promise<Awaited<ReturnType<typeof cli>>> {
+    expect((await cli(ctx, 'canary --release new2 --weight 5')).code).toBe(0)
+    ctx.storage.deployRoot()
+    return cli(ctx, 'finish --yes')
+  }
+  it('RH-01 지울 수 있는 릴리스가 있으면 수와 명령을 한 줄로 알린다. KVS API는 더 부르지 않는다', async () => {
+    const ctx = await stocked()
+    expect((await cli(ctx, 'canary --release new2 --weight 5')).code).toBe(0)
+    ctx.storage.deployRoot()
+    const plain = makeCtx()
+    const before = ctx.store.calls
+    const r = await cli(ctx, 'finish --yes')
+    expect(r.code).toBe(0)
+    expect(r.out + r.err).toContain('지울 수 있는 옛 릴리스가 4개 있다. 무엇을 지우는지 보려면: kkanari prune')
+    // 안내가 없는 finish와 호출 수가 같다
+    await cli(plain, `canary --id ${A} --skip-build --weight 5`, { cwd: makeDist(A).cwd })
+    plain.storage.deployRoot()
+    const base = plain.store.calls
+    await cli(plain, 'finish --yes')
+    expect(ctx.store.calls - before).toBe(plain.store.calls - base)
+    // 마지막 줄은 그대로 방문자다
+    expect(r.last).toMatch(/^방문자: /)
+    // 지우지는 않는다
+    expect(ctx.storage.deleted).toEqual([])
+  })
+  it('RH-02 지울 것이 없으면 말하지 않는다', async () => {
+    const ctx = make()
+    await upload(ctx, 'new1', 2)
+    await upload(ctx, 'new2', 1)
+    const r = await finished(ctx)
+    expect(r.code).toBe(0)
+    expect(r.out + r.err).not.toContain('kkanari prune')
+  })
+  it('RH-03 목록을 읽지 못하면 말하지 않고 넘어간다. finish는 성공이다', async () => {
+    const ctx = await stocked()
+    ctx.storage.listFolders = async () => {
+      throw new Error('AccessDenied')
+    }
+    const r = await finished(ctx)
+    expect(r.code).toBe(0)
+    expect(r.out + r.err).not.toContain('kkanari prune')
+    expect(ctx.store.channel?.canary).toBeNull()
+  })
+  it('RH-04 rollback과 --dry-run에는 붙이지 않는다', async () => {
+    const ctx = await stocked()
+    expect((await cli(ctx, 'canary --release new2 --weight 5')).code).toBe(0)
+    ctx.storage.deployRoot()
+    expect((await cli(ctx, 'finish --yes --dry-run')).out).not.toContain('kkanari prune')
+    const r = await cli(ctx, 'rollback')
+    expect(r.code).toBe(0)
+    expect(r.out + r.err).not.toContain('kkanari prune')
+  })
+})
