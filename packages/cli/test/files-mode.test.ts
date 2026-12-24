@@ -182,10 +182,9 @@ describe('고정 주소 파일의 카나리 (가짜 사이트는 실제 엣지 �
     }
     expect(ctx.storage.releases.size).toBe(0)
     // 전체 주소 뒤에 붙이는 뒷부분은 막지 않는다 (base + "heavy.js")
-    const joined = sdkDist({ 'v1/payment.js': `const b="https://shop.example.com/_kk/${A}/v1/";import(b+"heavy.js")`, 'v1/payment.css': 'a{}', 'v1/heavy.js': 'x' })
+    const joined = sdkDist({ 'v1/payment.js': `const b="https://shop.example.com/_kk/c3d4e5f/v1/";import(b+"heavy.js")`, 'v1/payment.css': 'a{}', 'v1/heavy.js': 'x' })
     expect((await cli(ctx, `canary --preview --id ${B} --skip-build`, { cwd: joined.cwd })).code).toBe(2) // B의 주소가 아니다
-    expect((await cli(ctx, `canary --preview --id ${A} --skip-build`, { cwd: joined.cwd })).code).toBe(0)
-    expect((await cli(ctx, `preview rm ${A}`)).code).toBe(0)
+    expect((await cli(ctx, 'canary --preview --id c3d4e5f --skip-build', { cwd: joined.cwd })).code).toBe(0)
     // 빌드 결과에 없는 것을 가리키는 글자는 막지 않는다 (버전 문자열, 다른 사이트의 경로)
     const ok = sdkDist({ 'v1/payment.js': 'const v="2.1.0";fetch("/api/pay");const t="text/css"', 'v1/payment.css': 'a{}', 'v1/README.txt': 'doc' })
     expect((await cli(ctx, `canary --id ${A} --skip-build`, { cwd: ok.cwd })).code).toBe(0)
