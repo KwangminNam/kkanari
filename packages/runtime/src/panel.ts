@@ -183,8 +183,12 @@ export function renderPanel(view: PanelView): string {
     `<button type="button" data-t="${t}" aria-pressed="${active === t}">${text}</button>`
   const notes: string[] = []
   if (view.missing) {
-    const what = view.missing === '?' ? '열려던 버전은 지금 없다' : `이 탭에서 보던 ${escape(view.missing)}는 지금 나오지 않는다`
-    notes.push(`<p class="note warn">${what}. 끝났거나 아직 퍼지는 중이다(1~2분). 지금 보는 것은 위에 적힌 버전이다. 새 버전을 보려면 받은 링크를 다시 연다</p>`)
+    if (view.pinned && view.missing !== '?') {
+      notes.push(`<p class="note warn">이 탭에서 보던 ${escape(view.missing)}가 아니다. 지금은 ${escape(view.release)}를 보고 있다. 직접 바꾼 것이 아니면 ${escape(view.missing)}는 끝났거나, 다른 탭에서 다른 링크를 열었다</p>`)
+    } else {
+      const what = view.missing === '?' ? '열려던 버전은 지금 없다' : `이 탭에서 보던 ${escape(view.missing)}는 지금 나오지 않는다`
+      notes.push(`<p class="note warn">${what}. 끝났거나 아직 퍼지는 중이다(1~2분). 지금 보는 것은 위에 적힌 버전이다. 새 버전을 보려면 받은 링크를 다시 연다</p>`)
+    }
   }
   if (view.noCanary) notes.push('<p class="note warn">지금 canary가 없다</p>')
   if (view.assumed) notes.push('<p class="note">사내 배포 빌드다 (엣지 헤더는 없다. 깊은 주소이거나 로컬 개발이다)</p>')

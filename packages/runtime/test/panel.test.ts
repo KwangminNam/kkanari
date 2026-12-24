@@ -26,6 +26,28 @@ describe('탭마다 보던 버전을 기억한다 (끝난 버전을 탭이 스�
     expect(trackTab(tab, 'pv2', false)).toBe(null)
     expect(trackTab(tab, null, false)).toBe('pv2')
   })
+  it('보던 것과 다른 버전으로 고정되면 알리고, 닫아 둔 패널도 다시 띄운다', () => {
+    const tab = memory()
+    trackTab(tab, 'pv1', false)
+    tab.setItem('__kkanari_panel', '0')
+    expect(trackTab(tab, 'pv2', false)).toBe('pv1')
+    expect(tab.getItem('__kkanari_panel')).toBe('')
+    // 닫을 때까지 계속 알린다
+    expect(trackTab(tab, 'pv2', false)).toBe('pv1')
+    expect(renderPanel(readView({ channel: 'preview', timingRelease: 'pv2', buildRelease: 'pv2', pinned: true, navigationType: 'navigate', want: null, missing: 'pv1' }))).toContain('이 탭에서 보던 pv1가 아니다. 지금은 pv2를 보고 있다')
+  })
+
+  it('닫아 둔 탭에서 새 링크를 열면 패널이 다시 뜬다', () => {
+    const tab = memory()
+    tab.setItem('__kkanari_panel', '0')
+    expect(trackTab(tab, 'pv1', false)).toBe(null)
+    expect(decidePanel({ search: '', storage: tab, pinned: true })).toBe(true)
+    // 같은 버전을 보는 동안 닫으면 닫힌 채로 있다
+    tab.setItem('__kkanari_panel', '0')
+    trackTab(tab, 'pv1', false)
+    expect(decidePanel({ search: '', storage: tab, pinned: true })).toBe(false)
+  })
+
   it('본 적 없는 탭: 엣지가 남긴 표시(쿠키)가 있으면 알리고, 그 탭은 새로고침해도 계속 알린다', () => {
     const tab = memory()
     expect(trackTab(tab, null, false)).toBe(null)

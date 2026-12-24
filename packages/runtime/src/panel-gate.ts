@@ -46,17 +46,23 @@ export const GONE_KEY = '__kkanari_gone'
 /**
  * 탭마다 "무엇을 고정해 보고 있었는지"를 기억해, 그것이 끝났는지 탭이 스스로 알아챈다.
  * 엣지의 표시(쿠키)는 브라우저 전체에 하나라서 먼저 새로고침한 탭이 읽고 지운다. 다른 탭은 말없이 옛 버전을 보게 된다.
- * 돌려주는 값: 끝난 릴리스 ID, 모르면 '?', 알릴 것이 없으면 null. 다시 고정되거나 사람이 닫을 때까지 계속 알린다.
+ * 돌려주는 값: 끝난 릴리스 ID, 모르면 '?', 알릴 것이 없으면 null. 사람이 닫거나 패널에서 버전을 고를 때까지 계속 알린다.
+ * 보던 것과 다른 버전으로 고정됐을 때도 알린다(같은 쿠키를 쓰는 다른 탭이 다른 링크를 열면 이 탭도 그 버전을 받는다).
  */
 export function trackTab(storage: Pick<Storage, 'getItem' | 'setItem'> | null, pinnedRelease: string | null, cookieMissing: boolean): string | null {
   try {
     if (!storage) return cookieMissing ? '?' : null
-    if (pinnedRelease) {
-      storage.setItem(SEEN_KEY, pinnedRelease)
-      storage.setItem(GONE_KEY, '')
-      return null
-    }
     const was = storage.getItem(SEEN_KEY)
+    if (pinnedRelease) {
+      if (was !== pinnedRelease) {
+        // 보던 것과 다른 버전으로 고정됐다(다른 탭이 링크를 열었거나, 같은 이름으로 다른 버전이 올라왔다). 말없이 바꿔 보여 주지 않는다
+        storage.setItem(GONE_KEY, was || '')
+        // 새로 고정된 화면에서는 닫아 둔 패널도 다시 띄운다. 무엇을 보는지 보여야 한다
+        if (storage.getItem(PANEL_KEY) === '0') storage.setItem(PANEL_KEY, '')
+      }
+      storage.setItem(SEEN_KEY, pinnedRelease)
+      return storage.getItem(GONE_KEY) || null
+    }
     if (was) {
       storage.setItem(GONE_KEY, was)
       storage.setItem(SEEN_KEY, '')
