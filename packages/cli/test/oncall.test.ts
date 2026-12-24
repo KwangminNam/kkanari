@@ -256,6 +256,12 @@ describe('입력이 틀려 아무것도 하지 않았을 때도 마지막 줄은
     expect(lastOf(r)).toContain(`방문자: 아직 5%가 카나리 ${A}`)
     expect(lastOf(r)).toContain('예외: 고정된 대상 qa → fx1')
   })
+  it('O-59 엣지에 물어 만든 줄은 미리 보기 링크를 알 수 없다고 적는다 (상태 주소에 미리 보기가 없다)', async () => {
+    const ctx = makeCtx({ channel: live(A, 0, { canary: null, previews: ['pv1'] }) })
+    const r = await cli(ctx, 'statsu')
+    expect(lastOf(r)).toContain('방문자: 모두 사내 배포를 본다')
+    expect(lastOf(r)).toContain('미리 보기 링크는 여기 나오지 않는다')
+  })
   it('O-52 사이트에 물을 수 없으면 바뀐 것이 없다는 것만 말하고, 상태를 보는 명령을 알려 준다', async () => {
     const ctx = makeCtx({ channel: live(A, 5) })
     ctx.site.down = new Error('ENOTFOUND')

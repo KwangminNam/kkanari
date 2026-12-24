@@ -325,12 +325,15 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
     }
     process.once('SIGINT', interrupted)
     process.once('SIGTERM', interrupted)
-    const r: WatchResult = await watch(c, {
+    /** 지켜보는 동안 마지막으로 비율을 바꾼 시각. 직후에 끝나면 엣지에 퍼지는 중이다 */
+    let wroteAt = 0
+    let r: WatchResult = await watch(c, {
       release,
       ...(salt !== undefined ? { salt } : {}),
       intervalMs,
       timeoutMs,
       onTick: (t) => {
+        if (t.did === 'advance' || t.did === 'rollback') wroteAt = c.clock.now().getTime()
         if (json) return
         for (const e of t.events) io.stderr(`${clockNow(c)}  ${describeEvent(e)}\n`)
         if (t.error) io.stderr(`${clockNow(c)}  경고: ${t.error}\n`)
@@ -339,8 +342,23 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
     })
     process.removeListener('SIGINT', interrupted)
     process.removeListener('SIGTERM', interrupted)
-    // 자동 롤백 직후에는 엣지 일부가 아직 카나리를 내보낸다
-    const visitors = r.status ? visitorsLine(r.outcome === 'rolled-back' ? { ...r.status, justChanged: true } : r.status) : `${UNKNOWN_VISITORS} (앱 ${c.config.app})`
+    // 지켜보는 동안에는 요금 때문에 엣지의 값을 믿는다. 엣지는 1~2분 늦다.
+    // 시간이 다 돼 끝날 때는 KVS를 한 번 직접 읽어, 그새 남이 끈 카나리를 "그대로 나간다"고 하지 않는다
+    if (r.outcome === 'timeout') {
+      try {
+        const read = await status(c)
+        const fresh = read.ok ? read.data : null
+        if (fresh) {
+          const mine = fresh.kvs === 'ok' && fresh.live && fresh.canary === release
+          r = mine ? { ...r, status: fresh } : { outcome: 'ended', exitCode: 7, status: fresh, detail: `지켜보는 시간이 다 됐다. 지켜보던 카나리 ${release}는 그새 꺼졌거나 바뀌었다` }
+        }
+      } catch {
+        // 읽지 못하면 지켜보며 알던 값으로 끝낸다
+      }
+    }
+    // 방금 올렸거나 롤백했으면 엣지 일부는 아직 그 전의 것을 내보낸다
+    const justWrote = r.outcome === 'rolled-back' || (wroteAt > 0 && c.clock.now().getTime() - wroteAt < 120_000)
+    const visitors = r.status ? visitorsLine(justWrote ? { ...r.status, justChanged: true } : r.status) : `${UNKNOWN_VISITORS} (앱 ${c.config.app})`
     if (json) io.stdout(JSON.stringify({ ok: r.exitCode === 0, outcome: r.outcome, exitCode: r.exitCode, detail: r.detail, kvsApiCalls: c.store.calls - callsBefore, ...(r.status ?? {}), visitors: r.status ? visitors : null }) + '\n')
     else {
       io.stderr(`지켜보는 동안 KVS API를 ${c.store.calls - callsBefore}번 불렀다 (약 ${((c.store.calls - callsBefore) * KVS_API_USD_PER_CALL).toFixed(3)}달러)\n`)

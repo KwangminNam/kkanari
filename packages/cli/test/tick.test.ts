@@ -635,7 +635,25 @@ describe('명령줄: canary --watch, watch, tick', () => {
     const r = await cli(ctx, `canary --id ${A} --skip-build --watch`, { cwd })
     expect(r.code).toBe(0)
     expect(r.err).toContain('100%로 올렸다')
-    expect(r.last).toBe(`방문자: 모두 카나리 ${A}를 본다 (앱 shop)`)
+    // 방금 100%로 올리고 끝났다. 엣지 일부는 아직 5%다
+    expect(r.last).toBe(justChanged(`방문자: 모두 카나리 ${A}를 본다 (앱 shop)`))
+  })
+  it('T-105 지켜보는 동안 남이 롤백했는데 엣지가 아직 옛 값이면, 시간이 다 돼 끝날 때 KVS를 직접 읽어 꺼졌다고 말한다', async () => {
+    const ctx = await started({ guard: false, steps: null })
+    const real = ctx.fetch
+    const stale = JSON.stringify({ c: A, w: 500, e: null, g: [], f: {}, h: ctx.site.options.id, r: ctx.store.channel!.rev })
+    const t0 = ctx.clock.now().getTime()
+    ctx.fetch = async (url, h) => {
+      if (!url.endsWith('/_canary/now')) return real(url, h)
+      // 지켜보기 시작하고 15초 뒤 다른 사람이 롤백했다. 엣지는 아직 모른다
+      if (ctx.store.channel!.canary && ctx.clock.now().getTime() - t0 >= 15_000) ctx.store.put({ ...ctx.store.channel!, canary: null, weight: 0, rev: ctx.store.channel!.rev + 1 }, null)
+      return { status: 200, headers: {}, body: Buffer.from(stale) }
+    }
+    const r = await cli(ctx, `watch ${A} --interval 10s --timeout 40s`)
+    expect(r.code).toBe(7)
+    expect(r.out).toContain('그새 꺼졌거나 바뀌었다')
+    expect(r.last).toContain('모두 사내 배포를 보게 된다')
+    expect(r.last).toContain(`아직 카나리 ${A} 5%`)
   })
   it('T-101 자동 롤백되면 5로 끝나고 마지막 줄이 사내 배포다', async () => {
     const ctx = makeCtx({ config: { rollout: { steps: STEPS as never }, guard: GUARD } })
