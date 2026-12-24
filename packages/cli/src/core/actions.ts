@@ -388,7 +388,15 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
         return invalid(`올릴 비율을 적어야 한다. 지금 ${channel.weight}%이고 다음 단계는 ${target.weight}%다. 아무것도 바꾸지 않았다.\n승인하려면: kkanari approve ${channel.canary} --to ${target.weight}`)
       }
       if (action.to !== target.weight) {
-        if (action.to === channel.weight) return conflict(`이미 ${channel.weight}%다. 아무것도 바꾸지 않았다. 다음 단계(${target.weight}%)로 올리려면: kkanari approve ${channel.canary} --to ${target.weight}`)
+        if (action.to === channel.weight) {
+          // 안내한 명령은 그대로 쳐서 되어야 한다. 승인이 필요 없는 단계에 approve를 권하면 그 명령도 거절된다
+          const needs = prev.phase === 'awaiting-approval' || target.approval
+          return conflict(
+            needs
+              ? `이미 ${channel.weight}%다. 아무것도 바꾸지 않았다. 다음 단계(${target.weight}%)로 올리려면: kkanari approve ${channel.canary} --to ${target.weight}`
+              : `이미 ${channel.weight}%다. 아무것도 바꾸지 않았다. 다음 단계(${target.weight}%)는 승인이 필요 없다. 대기 시간이 지나면 저절로 올라간다`,
+          )
+        }
         return conflict(`다음 단계는 ${target.weight}%다. ${action.to}%가 아니다. 아무것도 바꾸지 않았다. 일정에 없는 비율은 kkanari set으로 바꾼다`)
       }
       if (prev.phase !== 'awaiting-approval' && !target.approval) return conflict(`다음 단계(${target.weight}%)는 승인이 필요 없다. 대기 시간이 지나면 저절로 올라간다`)
@@ -413,8 +421,12 @@ export function applyAction(view: Pick<KvsView, 'channel' | 'channelState'> & { 
       const prev = runOf(view.run, channel)
       const notes: string[] = []
       if (!prev) notes.push('진행 상태를 읽을 수 없어 시작 정보를 새로 적었다 (시작 시각과 실행자는 이 명령의 것이다)')
+      // 지금 비율 그대로면 유효 시간만 늘린다. 일정에서 빼지 않는다(자동 진행이 그새 올린 값을 친 것일 수 있다)
+      const same = action.weight === channel.weight
       const run: RunState = prev
-        ? {
+        ? same
+          ? { ...prev, leaseSec: lease }
+          : {
             ...prev,
             // 사람이 비율을 정했으니 일정을 따르지 않는다. 멈춤 중이면 멈춤은 그대로 두고, 풀면 진행으로 간다
             step: null,
