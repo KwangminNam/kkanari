@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline/promises'
 import { createAwsContext, siteFetch } from './aws/context.js'
-import { edgeLine } from './commands/run.js'
+import { edgeLine, waitEdge } from './commands/run.js'
 import { approve, finish, fix, history, pause, previewAdd, previewRemove, resume, rollback, segment, set, status, unfix } from './commands/basic.js'
 import { doctor, formatFindings } from './commands/doctor.js'
 import { startUi } from './ui/server.js'
@@ -58,6 +58,10 @@ export const HELP = `kkanari — 위험한 기능만 일부 방문자에게 먼�
                       설정·KVS·버킷·배포·사이트가 서로 맞는지 점검한다. 바꾸지 않는다
                       --preflight는 함수를 붙이기 전이나 뗀 뒤에 쓴다
                       --fix는 KVS에 첫 값이 없을 때 넣는 것만 한다
+
+바꾸는 명령(canary, set, approve, pause, resume, rollback, finish, segment, fix, unfix, preview)에 붙이는 옵션
+  --wait              바꾼 것이 엣지에 퍼질 때까지 기다리고 몇 초 걸렸는지 적는다 (최대 3분).
+                      사이트의 상태 주소만 읽어 KVS API 요금이 들지 않는다
 
 공통 옵션
   --config <path>     설정 파일 (기본 ./kkanari.config.ts)
@@ -134,6 +138,8 @@ async function terminalConfirm(question: string): Promise<boolean> {
   }
 }
 
+/** --wait가 기다리는 가장 긴 시간 */
+const WAIT_TIMEOUT_MS = 180_000
 /** 아무것도 읽지 못한 채 끝날 때의 마지막 줄. runCli가 엣지에 물어 더 나은 줄로 바꾼다 */
 const GENERIC_VISITORS = '방문자: 이 명령으로 바뀐 것이 없다'
 /** KVS를 읽지 못해 방문자가 보는 것을 말하지 못할 때의 마지막 줄. runCli가 엣지에 물어 더 나은 줄로 바꾼다 */
@@ -252,7 +258,7 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
   }
 
   /** 바꾸는 명령의 결과를 출력한다. 마지막 줄은 항상 방문자가 무엇을 보는지다 */
-  const finishMutation = <T extends { status: Status }>(ctx: Ctx, r: CommandResult<T>, head: (data: T) => string | null, changed: (data: T) => boolean): number => {
+  const finishMutation = async <T extends { status: Status }>(ctx: Ctx, r: CommandResult<T>, head: (data: T) => string | null, changed: (data: T) => boolean): Promise<number> => {
     if (!r.ok) {
       // 읽은 상태가 있으면 "바뀐 것이 없다"가 아니라 지금 방문자가 보는 것을 말한다
       const visitors = r.status ? stillLine(r.status) : `방문자: 이 명령으로 바뀐 것이 없다 (앱 ${ctx.config.app})`
@@ -263,7 +269,20 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
     }
     const would = (r.data as { would?: Status }).would
     // 방금 바꿨으면 마지막 줄에 퍼지는 중이라고 적는다. 엣지 서버마다 도착하는 때가 달라, 물어봐서는 놓칠 때가 있다
-    const s: Status = changed(r.data) && !would && !r.data.status.unverified ? { ...r.data.status, justChanged: true } : r.data.status
+    let s: Status = changed(r.data) && !would && !r.data.status.unverified ? { ...r.data.status, justChanged: true } : r.data.status
+    // --wait: 바꾼 값이 엣지에 퍼질 때까지 기다린다. 상태 주소만 읽으므로 KVS API 요금이 들지 않는다
+    let waited: Awaited<ReturnType<typeof waitEdge>> = null
+    if (flags.wait === true && s.justChanged && s.rev !== null) {
+      if (!json) io.stderr('엣지에 퍼지기를 기다린다 (최대 3분. Ctrl+C로 그만둬도 바꾼 것은 그대로다)\n')
+      let told = -10
+      waited = await waitEdge(ctx, s.rev, WAIT_TIMEOUT_MS, (w) => {
+        if (json || w.seconds - told < 10) return
+        told = w.seconds
+        io.stderr(`  ${w.seconds}초: 엣지 응답 ${w.asked}개 중 ${w.behind}개가 아직 옛 값\n`)
+      })
+      // 다 퍼졌으면 "퍼지는 중"을 뗀다. 방문자가 지금 보는 것을 그대로 말할 수 있다
+      if (waited?.done) s = { ...s, justChanged: false, spreading: null }
+    }
     // 카나리가 없다고 말할 수 없으면 성공이 아니다. 스크립트가 0으로 읽고 넘어가지 않게 한다
     const code = s.unverified ? 1 : r.recordFailed && ci ? 6 : 0
     if (json) {
@@ -275,6 +294,7 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
           notes: r.notes,
           ...(r.recordFailed ? { recordFailed: r.recordFailed } : {}),
           ...(would ? { wouldBe: { ...would, visitors: visitorsLine(would) } } : {}),
+          ...(waited ? { edge: waited } : {}),
           visitors: visitorsLine(s),
         }) + '\n',
       )
@@ -286,6 +306,15 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
     for (const note of r.notes) lines.push(`참고: ${note}`)
     if (would) lines.push(`실행하면: ${visitorsLine(would)}`)
     if (r.recordFailed) lines.push(`경고: ${r.recordFailed}. 방문자에게는 반영됐다`)
+    if (flags.wait === true && s.rev !== null && changed(r.data) && !would) {
+      lines.push(
+        waited === null
+          ? '참고: 엣지에 물어볼 수 없어 기다리지 않았다 (설정의 provider.siteUrl과 publicStatus를 본다)'
+          : waited.done
+            ? `엣지에 퍼졌다: ${waited.seconds}초. 엣지에 연달아 물은 답이 모두 새 값이다 (방문자 전체를 센 것은 아니다. 열어 둔 화면은 새로고침해야 바뀐다)`
+            : `${waited.seconds}초를 기다렸지만 엣지 일부가 아직 옛 값이다 (응답 ${waited.asked}개 중 ${waited.behind}개). kkanari status로 다시 본다`,
+      )
+    }
     lines.push(formatStatus(s, Math.floor(ctx.clock.now().getTime() / 1000)))
     io.stdout(lines.join('\n') + '\n')
     return code
@@ -485,7 +514,7 @@ async function runCommand(argv: string[], rawIo: CliIo, deps: CliDeps = {}): Pro
           replace: flags.replace === true,
           ...(typeof flags.reason === 'string' ? { reason: flags.reason } : {}),
         })
-        const code = finishMutation(
+        const code = await finishMutation(
           ctx,
           r,
           (d) => `릴리스 ${d.release}  올림 ${d.uploaded} / 건너뜀 ${d.skipped}${preview ? `\n${previewHint(ctx as Ctx, d.release)}` : ''}`,

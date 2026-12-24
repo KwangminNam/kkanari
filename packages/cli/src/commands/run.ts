@@ -34,6 +34,7 @@ export function buildStatus(ctx: Pick<Ctx, 'config' | 'clock'>, view: Pick<KvsVi
     planName: mine ? mine.planName : null,
     guarded: !!mine && mine.guard !== null,
     unverified: null,
+    rev: ch ? ch.rev : null,
     spreading: null,
   }
 }
@@ -139,6 +140,48 @@ export async function crossCheck(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, s
     return { ...status, unverified: `KVS API는 카나리가 없다고 하는데 ${siteUrl}의 엣지는 카나리 ${serving}를 내보내고 있다. 함수에 연결된 KVS가 설정의 것인지 본다: kkanari doctor` }
   }
   return status
+}
+
+export interface EdgeWait {
+  /** 연달아 물은 답이 모두 새 값이었다 */
+  done: boolean
+  /** 기다린 시간(초) */
+  seconds: number
+  /** 마지막으로 물은 답의 수와 그중 옛 값인 것 */
+  asked: number
+  behind: number
+}
+
+const WAIT_EVERY_MS = 2_000
+/** 이만큼 연달아 모든 답이 새 값이면 다 퍼진 것으로 본다. 엣지 서버가 여럿이라 한 번으로는 모자라다 */
+const WAIT_ROUNDS = 4
+
+/**
+ * 방금 쓴 값(쓰기 번호 rev)이 엣지에 퍼질 때까지 기다린다 (`--wait`).
+ * 사이트의 상태 주소만 읽는다. KVS API를 부르지 않아 요금이 들지 않는다.
+ * 방문자 전체를 센 것이 아니라 엣지의 답을 여러 번 본 것이다. 물을 수 없으면(siteUrl 없음, 상태 주소 꺼짐) null.
+ */
+export async function waitEdge(ctx: Pick<Ctx, 'config' | 'fetch' | 'clock'>, rev: number, timeoutMs: number, onRound?: (w: EdgeWait) => void): Promise<EdgeWait | null> {
+  const start = ctx.clock.now().getTime()
+  let streak = 0
+  let last: EdgeWait | null = null
+  for (;;) {
+    const answers = await askEdge(ctx)
+    const seconds = Math.round((ctx.clock.now().getTime() - start) / 1000)
+    if (!answers.length) {
+      // 처음부터 답이 없으면 기다려도 알 수 없다
+      if (!last) return null
+      streak = 0
+    } else {
+      const behind = answers.filter((a) => a.h !== configId(ctx.config) || revOf(a) < rev).length
+      streak = behind === 0 && answers.length === EDGE_SAMPLES ? streak + 1 : 0
+      last = { done: streak >= WAIT_ROUNDS, seconds, asked: answers.length, behind }
+      if (last.done) return last
+      onRound?.(last)
+    }
+    if (ctx.clock.now().getTime() - start >= timeoutMs) return last ?? { done: false, seconds, asked: 0, behind: 0 }
+    await ctx.clock.sleep(WAIT_EVERY_MS)
+  }
 }
 
 /**
