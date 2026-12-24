@@ -280,7 +280,8 @@ export class S3ReleaseStorage implements ReleaseStorage {
     const Key = this.key(releaseId, 'index.html')
     const head = await this.quick.send(new HeadObjectCommand({ Bucket: this.bucket, Key }))
     if (OLD_HTML.test(head.CacheControl ?? '')) return 'cached-forever'
-    await this.quick.send(new CopyObjectCommand({ Bucket: this.bucket, Key, CopySource: `${this.bucket}/index.html`, MetadataDirective: 'COPY' }))
+    // 태그는 복사하지 않는다. 루트 파일에 태그가 있으면 기본값(COPY)은 태그 권한이 더 필요해 거절된다 (실측)
+    await this.quick.send(new CopyObjectCommand({ Bucket: this.bucket, Key, CopySource: `${this.bucket}/index.html`, MetadataDirective: 'COPY', TaggingDirective: 'REPLACE' }))
     return 'restored'
   }
 

@@ -60,7 +60,9 @@ export async function rollback(ctx: Ctx, opts: { reason?: string; id?: string; f
     return { ...r, notes: [...r.notes, `릴리스 ${release}는 빠른 롤백을 켜기 전에 올린 것이라(CDN이 첫 화면을 오래 캐시한다) 첫 화면을 덮어쓰지 않았다. 엣지에 퍼지는 대로(1분쯤) 꺼진다`] }
   }
   const denied = awsExplained(how)?.problem === 'denied' || how.name === 'AccessDenied' || /access ?denied/i.test(how.message)
-  const why = denied ? '복사가 거절됐다: 권한이 없다. Terraform 모듈에 fast_rollback = true를 주고 제어 역할의 정책을 다시 붙인다' : `${how.name || 'Error'}: ${how.message}`
+  const why = denied
+    ? '복사가 거절됐다: 권한이 없다. Terraform 모듈에 fast_rollback = true를 주고 제어 역할의 정책을 다시 붙인다. 이미 그렇게 했다면 버킷이 KMS 암호화나 조건부 쓰기를 써서 권한이 더 필요한 것이다(docs/fast-rollback.md)'
+    : `${how.name || 'Error'}: ${how.message}`
   return { ...r, notes: [...r.notes, `카나리의 첫 화면을 사내 배포의 것으로 덮어쓰지 못했다 (${why}). 롤백은 됐고, 엣지에 퍼지는 대로(1분쯤) 꺼진다`] }
 }
 
